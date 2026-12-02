@@ -734,6 +734,7 @@ fn now_millis() -> i64 {
 /// exponentially (capped at [`MAX_BACKOFF`]) when Postgres is unreachable, and on cancellation
 /// stops claiming new work and waits up to [`SHUTDOWN_GRACE`] for an in-flight crawl before
 /// abandoning it.
+#[allow(clippy::too_many_arguments)] // the process's handles and settings, passed once
 pub async fn worker_loop(
     pool: &PgPool,
     crawl_queue: &CrawlQueue,

@@ -77,7 +77,7 @@ pub enum VerifyOutcome {
 
 /// One answer, or why there was none.
 enum Fetched {
-    Answer(FetchResult),
+    Answer(Box<FetchResult>),
     /// A redirect to another host (or down to `http`): not followed.
     OffSite(Url),
     Failed(String),
@@ -213,7 +213,7 @@ async fn get_on_site(fetcher: &Fetcher, scope: &AccessScope, url: &Url, cap: usi
             Err(e) => return Fetched::Failed(failure(&e)),
         };
         if !(300..400).contains(&res.status) {
-            return Fetched::Answer(res);
+            return Fetched::Answer(Box::new(res));
         }
         let Some(next) = res
             .headers
@@ -221,7 +221,7 @@ async fn get_on_site(fetcher: &Fetcher, scope: &AccessScope, url: &Url, cap: usi
             .and_then(|l| l.to_str().ok())
             .and_then(|l| current.join(l).ok())
         else {
-            return Fetched::Answer(res);
+            return Fetched::Answer(Box::new(res));
         };
         if !scope.applies(&next) {
             return Fetched::OffSite(next);
@@ -271,11 +271,10 @@ fn meta_holds(body: &[u8], token: &str) -> bool {
         }));
     let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
     if rewriter.write(body).is_err() {
-        return *found.borrow();
+        return found.take();
     }
     let _ = rewriter.end();
-    let found = *found.borrow();
-    found
+    found.take()
 }
 
 #[cfg(test)]

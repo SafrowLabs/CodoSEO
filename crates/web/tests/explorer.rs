@@ -701,6 +701,7 @@ async fn checks_past_bit_63_found_on_a_fake_site_are_stored_filtered_and_exporte
             site_signals: false,
             extra_seeds: Vec::new(),
             settings: Default::default(),
+            access: Default::default(),
         },
         |_| {},
     )

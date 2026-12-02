@@ -93,6 +93,9 @@ impl AccessView {
     }
 }
 
+/// A form as it was sent, with the reasons it can't be saved.
+type Sent<'a> = (&'a [(String, String)], &'a [SettingsError]);
+
 /// What the form sent, read against what is saved.
 struct Parsed {
     credentials: Credentials,
@@ -271,7 +274,7 @@ pub(crate) async fn view(
     state: &AppState,
     user: &CurrentUser,
     site: &Site,
-    sent: Option<(&[(String, String)], &[SettingsError])>,
+    sent: Option<Sent<'_>>,
 ) -> Result<AccessView, AppError> {
     let stored = load(state, user, site).await?;
     Ok(build_view(state, site, &stored, sent))
@@ -281,7 +284,7 @@ fn build_view(
     state: &AppState,
     site: &Site,
     stored: &SiteAccess,
-    sent: Option<(&[(String, String)], &[SettingsError])>,
+    sent: Option<Sent<'_>>,
 ) -> AccessView {
     let cloud = state.config.mode == Mode::Cloud;
     let v = &stored.verification;

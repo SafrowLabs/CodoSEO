@@ -100,6 +100,7 @@ impl ProbeSettings {
 /// pages that finished, with `stop` set to `budget`. `None` when there is nothing to probe (no
 /// robots verdicts, no HTML 200 page), or when the run panicked or did not stop at its deadline.
 /// Each page is passed to `on_url` as soon as every bot has its verdict there.
+#[allow(clippy::too_many_arguments)] // one probe run's inputs, all from the crawl that ran
 pub async fn probe(
     report: &AccessReport,
     out: &CrawlOutput,
