@@ -290,7 +290,7 @@ fn address(policy: &SitePolicy, input: &PolicyInput, origin: Option<&Url>, out: 
     }
 
     for &i in &flagged {
-        out.bits[i].set_check(CheckId::PolicyAddress);
+        out.bits[i].insert(CheckId::PolicyAddress);
     }
     let ending = match rule.trailing_slash {
         Slash::Without => ", no trailing slash",
@@ -437,11 +437,11 @@ fn index_row(
         IndexStance::KeepOut => {
             let bad = &t.indexable;
             for &i in bad {
-                out.bits[i].set_check(CheckId::PolicyIndexMismatch);
+                out.bits[i].insert(CheckId::PolicyIndexMismatch);
                 push_url(urls, &pages[i].url);
             }
             for &i in &t.blocked {
-                out.bits[i].set_check(CheckId::PolicyKeepOutPartial);
+                out.bits[i].insert(CheckId::PolicyKeepOutPartial);
                 push_url(urls, &pages[i].url);
             }
             if !bad.is_empty() {
@@ -525,7 +525,7 @@ fn index_row(
         IndexStance::Index => {
             let bad: Vec<usize> = t.noindex.iter().chain(&t.blocked).copied().collect();
             for &i in &bad {
-                out.bits[i].set_check(CheckId::PolicyIndexMismatch);
+                out.bits[i].insert(CheckId::PolicyIndexMismatch);
                 push_url(urls, &pages[i].url);
             }
             let ok = t.indexable.len() + t.canonicalised.len();
@@ -769,7 +769,7 @@ fn params(policy: &SitePolicy, input: &PolicyInput, out: &mut SeoOutcome) {
                 } else {
                     e.1 += 1;
                 }
-                out.bits[i].set_check(CheckId::PolicyParamCanonical);
+                out.bits[i].insert(CheckId::PolicyParamCanonical);
                 push_url(&mut urls, &p.url);
             }
         }
@@ -1065,7 +1065,7 @@ fn must_work(policy: &SitePolicy, input: &PolicyInput, origin: Option<&Url>, out
         match r.status {
             Status::Gaps => {
                 if let Some(i) = r.page {
-                    out.bits[i].set_check(CheckId::MustWorkFailed);
+                    out.bits[i].insert(CheckId::MustWorkFailed);
                 }
                 push_url(&mut urls, &r.url);
                 let text = r.text.trim_end_matches('.');

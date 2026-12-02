@@ -339,14 +339,15 @@ impl CrawlQueue {
             .map(|s| s.stop_reason)
             .unwrap_or(StopReason::Completed);
 
-        let page_rows = sqlx::query(
+        let page_rows = sqlx::query(&format!(
             "SELECT id, crawl_id, site_id, url, url_hash, status, redirect_chain, response_ms, \
                     size_bytes, content_type, depth, in_sitemap, indexability::text AS indexability, \
                     title, meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
                     word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
-                    inlinks, outlinks_internal, outlinks_external, issues, key_hash, redirect_target, ai_meta \
+                    inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, ai_meta \
              FROM pages WHERE crawl_id = $1",
-        )
+            crate::issues::columns(""),
+        ))
         .bind(crawl_id)
         .fetch_all(&self.pool)
         .await?;
@@ -420,7 +421,9 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
         .unwrap_or_default();
 
     let status: i16 = row.get("status");
-    let issues: i64 = row.get("issues");
+    let issues: IssueBits = crate::issues::IssueWords::from_row(&row)
+        .expect("the query selects every issue column")
+        .into();
     let key_hash: Option<i64> = row.get("key_hash");
     let url_hash: i64 = row.get("url_hash");
     let content_hash: Option<i64> = row.get("content_hash");
@@ -461,7 +464,7 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
         inlinks: row.get::<i32, _>("inlinks") as u32,
         outlinks_internal: row.get::<i32, _>("outlinks_internal") as u32,
         outlinks_external: row.get::<i32, _>("outlinks_external") as u32,
-        issues: IssueBits(crate::hash::from_db(issues)),
+        issues,
         key_hash: key_hash.map(crate::hash::from_db).unwrap_or(0),
         redirect_target,
         outlinks_nofollow: 0,

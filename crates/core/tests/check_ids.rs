@@ -3,13 +3,19 @@ use std::collections::HashSet;
 use codoseo_core::check::{CheckId, IssueBits};
 
 #[test]
-fn check_ids_are_dense_unique_and_below_64() {
+fn check_ids_are_dense_unique_and_fit_issue_bits() {
     let bits: Vec<u8> = CheckId::ALL.iter().map(|c| c.bit()).collect();
     assert_eq!(bits, (0..56).collect::<Vec<u8>>());
     for c in CheckId::ALL {
         assert_eq!(CheckId::from_bit(c.bit()), Some(c));
     }
     assert_eq!(CheckId::from_bit(56), None);
+    assert!(
+        CheckId::ALL
+            .iter()
+            .all(|c| usize::from(c.bit()) < IssueBits::BITS)
+    );
+    const { assert!(IssueBits::BITS >= 256) };
     let slugs: HashSet<_> = CheckId::ALL.iter().map(|c| c.slug()).collect();
     assert_eq!(slugs.len(), 56);
     assert_eq!(
@@ -109,6 +115,7 @@ fn stable_values_never_move() {
 #[test]
 fn issue_bits_by_check() {
     let mut b = IssueBits::default();
-    b.set_check(CheckId::Orphan);
-    assert!(b.has_check(CheckId::Orphan) && !b.has_check(CheckId::Noindex));
+    b.insert(CheckId::Orphan);
+    assert!(b.contains(CheckId::Orphan) && !b.contains(CheckId::Noindex));
+    assert_eq!(b.words(), [1 << 29, 0, 0, 0]);
 }

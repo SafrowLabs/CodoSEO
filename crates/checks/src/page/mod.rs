@@ -49,10 +49,8 @@ pub const THRESHOLD_CHECK_IDS: [CheckId; 8] = {
 };
 
 /// The issue bits of [`THRESHOLD_CHECK_IDS`].
-pub fn threshold_mask() -> u64 {
-    THRESHOLD_CHECK_IDS
-        .iter()
-        .fold(0, |m, id| m | (1u64 << id.bit()))
+pub fn threshold_mask() -> IssueBits {
+    IssueBits::from_checks(&THRESHOLD_CHECK_IDS)
 }
 
 /// The threshold checks ([`THRESHOLD_CHECK_IDS`]) that fail on this page under `t`.
@@ -60,7 +58,7 @@ pub fn threshold_issues(page: &PageRecord, t: &Thresholds) -> IssueBits {
     let mut bits = IssueBits::default();
     for (id, check) in THRESHOLD_CHECKS {
         if check(page, t) {
-            bits.set_check(id);
+            bits.insert(id);
         }
     }
     bits
@@ -106,7 +104,7 @@ pub fn page_issues_with(page: &PageRecord, t: &Thresholds) -> IssueBits {
     let mut bits = threshold_issues(page, t);
     for (id, check) in PAGE_CHECKS {
         if check(page) {
-            bits.set_check(id);
+            bits.insert(id);
         }
     }
     bits

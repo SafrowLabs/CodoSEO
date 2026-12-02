@@ -46,7 +46,7 @@ fn clean() -> PageRecord {
         inlinks: 2,
         outlinks_internal: 3,
         outlinks_external: 0,
-        issues: IssueBits(0),
+        issues: IssueBits::EMPTY,
         key_hash: 0,
         redirect_target: None,
         outlinks_nofollow: 0,
@@ -57,7 +57,7 @@ fn clean() -> PageRecord {
 }
 
 fn has(p: &PageRecord, id: CheckId) -> bool {
-    page_issues(p).has_check(id)
+    page_issues(p).contains(id)
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn registry_lists_every_check_once_in_order() {
 
 #[test]
 fn clean_page_has_no_issues() {
-    assert_eq!(page_issues(&clean()), IssueBits(0));
+    assert_eq!(page_issues(&clean()), IssueBits::EMPTY);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn page_issues_never_sets_site_scope_checks() {
     p.fields = PageFields::default();
     let bits = page_issues(&p);
     for d in CHECKS.iter().filter(|d| d.scope != Scope::Page) {
-        assert!(!bits.has_check(d.id), "{:?} is not a page check", d.id);
+        assert!(!bits.contains(d.id), "{:?} is not a page check", d.id);
     }
 }
 
@@ -196,7 +196,7 @@ fn boundaries() {
     };
     for n in [30, 60] {
         let b = page_issues(&title(n));
-        assert!(!b.has_check(CheckId::TitleTooLong) && !b.has_check(CheckId::TitleTooShort));
+        assert!(!b.contains(CheckId::TitleTooLong) && !b.contains(CheckId::TitleTooShort));
     }
     assert!(has(&title(29), CheckId::TitleTooShort));
     assert!(has(&title(61), CheckId::TitleTooLong));
@@ -209,7 +209,7 @@ fn boundaries() {
     for n in [70, 160] {
         let b = page_issues(&desc(n));
         assert!(
-            !b.has_check(CheckId::DescriptionTooLong) && !b.has_check(CheckId::DescriptionTooShort)
+            !b.contains(CheckId::DescriptionTooLong) && !b.contains(CheckId::DescriptionTooShort)
         );
     }
     assert!(has(&desc(161), CheckId::DescriptionTooLong));
@@ -234,7 +234,7 @@ fn boundaries() {
     p.fields.h1.clear();
     p.fields.meta_description = None;
     let b = page_issues(&p);
-    assert!(b.has_check(CheckId::Http4xx));
+    assert!(b.contains(CheckId::Http4xx));
     for id in [
         CheckId::TitleMissing,
         CheckId::DescriptionMissing,
@@ -242,7 +242,7 @@ fn boundaries() {
         CheckId::ThinContent,
         CheckId::NoInternalOutlinks,
     ] {
-        assert!(!b.has_check(id), "{id:?} must not fire on a 404");
+        assert!(!b.contains(id), "{id:?} must not fire on a 404");
     }
 }
 
@@ -280,13 +280,13 @@ fn indexability_gates_apply() {
     p.fields.og = OgTags::default();
     p.fields.word_count = 10;
     let b = page_issues(&p);
-    assert!(b.has_check(CheckId::Noindex));
+    assert!(b.contains(CheckId::Noindex));
     for id in [
         CheckId::CanonicalMissing,
         CheckId::OgMissing,
         CheckId::ThinContent,
     ] {
-        assert!(!b.has_check(id), "{id:?} only applies to indexable pages");
+        assert!(!b.contains(id), "{id:?} only applies to indexable pages");
     }
 }
 

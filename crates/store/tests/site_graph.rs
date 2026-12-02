@@ -122,7 +122,7 @@ async fn overlap_folders_and_depths_count_the_pages() {
     let db = TestDb::new().await;
     let site = site(&db.pool).await;
     let mut orphan = page("/lp/a", None, 0);
-    orphan.issues.set_check(CheckId::Orphan);
+    orphan.issues.insert(CheckId::Orphan);
     let pages = vec![
         page("/", Some(0), 0),
         page("/blog/", Some(1), 1),

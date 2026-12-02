@@ -18,7 +18,7 @@ use std::fmt;
 use codoseo_checks::{Scope, def};
 use codoseo_core::audit::Audit;
 use codoseo_core::change::Change;
-use codoseo_core::check::{CheckId, Severity};
+use codoseo_core::check::{CheckId, IssueBits, Severity};
 use codoseo_diff::{diff, key_pages};
 use codoseo_geo::eligibility::DirectiveSlug;
 use codoseo_geo::findings::{Finding, FindingKind};
@@ -534,11 +534,11 @@ fn or_none(s: &str) -> &str {
 /// Page-check pairs failing now that did not fail in the baseline. A page the baseline lacks
 /// counts only when the baseline crawl was complete (else it may simply not have reached it).
 fn new_issues(audit: &Audit, base: &Audit) -> HashSet<(CheckId, Option<String>)> {
-    let before: HashMap<&str, u64> = base
+    let before: HashMap<&str, IssueBits> = base
         .snapshot
         .pages
         .iter()
-        .map(|p| (p.url.as_str(), p.issues.0))
+        .map(|p| (p.url.as_str(), p.issues))
         .collect();
     let base_complete = base.snapshot.stop.is_complete();
     let mut out = HashSet::new();
@@ -547,8 +547,8 @@ fn new_issues(audit: &Audit, base: &Audit) -> HashSet<(CheckId, Option<String>)>
         if had.is_none() && !base_complete {
             continue;
         }
-        for id in page.issues.iter().filter_map(CheckId::from_bit) {
-            if had.is_none_or(|bits| bits & (1u64 << id.bit()) == 0) {
+        for id in page.issues.checks() {
+            if had.is_none_or(|bits| !bits.contains(id)) {
                 out.insert((id, Some(page.url.as_str().to_owned())));
             }
         }

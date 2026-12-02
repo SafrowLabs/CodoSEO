@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use codoseo_checks::def;
-use codoseo_core::check::{CheckId, IssueBits, Severity};
+use codoseo_core::check::{CheckId, Severity};
 use codoseo_core::plan::PlanLimits;
 use codoseo_geo::eligibility::{Effect, engines};
 use codoseo_geo::findings::Grade;
@@ -693,9 +693,9 @@ impl<'a> AgentService<'a> {
         let thresholds = codoseo_store::policy::get(pool, site.id)
             .await?
             .thresholds();
-        let mut issues: Vec<PageIssue> = IssueBits(page.issues)
-            .iter()
-            .filter_map(CheckId::from_bit)
+        let mut issues: Vec<PageIssue> = page
+            .issues
+            .checks()
             .map(|check| PageIssue {
                 check,
                 title: codoseo_checks::title_for(check, &thresholds).into_owned(),
