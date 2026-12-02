@@ -760,7 +760,11 @@ fn filter_groups(
                 .features
                 .iter()
                 .filter_map(|(slug, pages, _)| {
-                    Some(link(PageFilter::Rich(Feature::from_slug(slug)?), i64::from(*pages), "bg-blue"))
+                    Some(link(
+                        PageFilter::Rich(Feature::from_slug(slug)?),
+                        i64::from(*pages),
+                        "bg-blue",
+                    ))
                 })
                 .collect()
         })
@@ -1129,14 +1133,24 @@ pub fn structured_tab(
                     format!(
                         "and {} more {}",
                         item.more,
-                        if item.more == 1 { "problem" } else { "problems" }
+                        if item.more == 1 {
+                            "problem"
+                        } else {
+                            "problems"
+                        }
                     )
                 }),
             }
         })
         .collect();
     let mut notes = Vec::new();
-    if usize::from(s.items) > tab.items.iter().filter(|i| i.title != "Markup that can't be read").count() {
+    if usize::from(s.items)
+        > tab
+            .items
+            .iter()
+            .filter(|i| i.title != "Markup that can't be read")
+            .count()
+    {
         notes.push(format!(
             "{} items on the page; the first {} are shown.",
             s.items,

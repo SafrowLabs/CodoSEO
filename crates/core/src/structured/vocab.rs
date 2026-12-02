@@ -212,7 +212,10 @@ mod tests {
     #[test]
     fn every_name_round_trips() {
         let (types, props) = sizes();
-        assert!(types > 800 && props > 1400, "{types} types, {props} properties");
+        assert!(
+            types > 800 && props > 1400,
+            "{types} types, {props} properties"
+        );
         for i in 0..types {
             let name = name_at(TYPE_NAMES, &TYPE_ENDS, i);
             assert_eq!(TypeId::named(name).map(TypeId::name), Some(name));
@@ -233,7 +236,10 @@ mod tests {
         assert!(t("Restaurant").is_a(t("Organization")) && t("Restaurant").is_a(t("Place")));
         assert!(t("BlogPosting").is_a(t("SocialMediaPosting")));
         assert!(!t("Product").is_a(t("CreativeWork")));
-        assert!(TypeId::named("product").is_none(), "names are case-sensitive");
+        assert!(
+            TypeId::named("product").is_none(),
+            "names are case-sensitive"
+        );
         assert!(TypeId::named("Prodcut").is_none());
     }
 

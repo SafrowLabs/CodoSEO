@@ -109,6 +109,7 @@ fn empty_output(pages: Vec<PageRecord>, stop: StopReason) -> CrawlOutput {
         duration_ms: 500,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
         structured: Default::default(),
     }
@@ -1264,7 +1265,10 @@ async fn a_page_stored_before_page_flags_reads_as_nothing_found() {
     }
 }
 
-fn structured_item(types: &str, problems: Vec<codoseo_core::structured::Problem>) -> codoseo_core::structured::ItemReport {
+fn structured_item(
+    types: &str,
+    problems: Vec<codoseo_core::structured::Problem>,
+) -> codoseo_core::structured::ItemReport {
     use codoseo_core::structured::{Feature, Format, ItemReport};
     ItemReport {
         format: Format::JsonLd,
@@ -1303,7 +1307,10 @@ async fn finalize_writes_the_structured_data_items_and_summary() {
         // A tab, a backslash and a quote must survive the COPY.
         on: Some("Pro\tduct \\ \"x\"".into()),
     };
-    let mut out = empty_output(vec![sample_page(2), with_data.clone()], StopReason::Completed);
+    let mut out = empty_output(
+        vec![sample_page(2), with_data.clone()],
+        StopReason::Completed,
+    );
     out.structured.add(
         1,
         vec![
@@ -1311,9 +1318,18 @@ async fn finalize_writes_the_structured_data_items_and_summary() {
             structured_item("BreadcrumbList", Vec::new()),
         ],
     );
-    finalize(&db.pool, crawl_id, site_id, WORKER_ID, &out, &empty_report(), &[], None)
-        .await
-        .expect("finalize");
+    finalize(
+        &db.pool,
+        crawl_id,
+        site_id,
+        WORKER_ID,
+        &out,
+        &empty_report(),
+        &[],
+        None,
+    )
+    .await
+    .expect("finalize");
 
     let items = codoseo_store::explorer::structured_items(&db.pool, crawl_id, 1, 20)
         .await
@@ -1324,10 +1340,12 @@ async fn finalize_writes_the_structured_data_items_and_summary() {
     assert_eq!(items[0].more, 2);
     assert_eq!(items[1].types, "BreadcrumbList");
     assert!(items[1].problems.is_empty());
-    assert!(codoseo_store::explorer::structured_items(&db.pool, crawl_id, 2, 20)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        codoseo_store::explorer::structured_items(&db.pool, crawl_id, 2, 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // The page summary round-trips through the columns, for the next crawl's checks and the
     // page detail; the page without structured data reads empty.
@@ -1366,10 +1384,20 @@ async fn structured_items_go_with_the_crawls_retention_drops() {
     for _ in 0..3 {
         let crawl_id = make_crawl(&db.pool, site_id, "keep.example").await;
         let mut out = empty_output(vec![sample_page(1)], StopReason::Completed);
-        out.structured.add(0, vec![structured_item("Product", Vec::new())]);
-        finalize(&db.pool, crawl_id, site_id, WORKER_ID, &out, &empty_report(), &[], None)
-            .await
-            .expect("finalize");
+        out.structured
+            .add(0, vec![structured_item("Product", Vec::new())]);
+        finalize(
+            &db.pool,
+            crawl_id,
+            site_id,
+            WORKER_ID,
+            &out,
+            &empty_report(),
+            &[],
+            None,
+        )
+        .await
+        .expect("finalize");
         crawls.push(crawl_id);
     }
     let kept: Vec<Uuid> =
@@ -1378,5 +1406,8 @@ async fn structured_items_go_with_the_crawls_retention_drops() {
             .await
             .unwrap();
     assert_eq!(kept.len(), 2);
-    assert!(!kept.contains(&crawls[0]), "the oldest crawl's items are gone");
+    assert!(
+        !kept.contains(&crawls[0]),
+        "the oldest crawl's items are gone"
+    );
 }

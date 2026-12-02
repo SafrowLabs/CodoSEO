@@ -219,7 +219,12 @@ pub struct Problem {
     #[serde(rename = "k", with = "kind_slug")]
     pub kind: ProblemKind,
     /// The rich result feature the rule belongs to.
-    #[serde(rename = "f", default, skip_serializing_if = "Option::is_none", with = "feature_slug")]
+    #[serde(
+        rename = "f",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "feature_slug"
+    )]
     pub feature: Option<Feature>,
     /// The type, property or property path concerned, or the unreadable markup's code.
     #[serde(rename = "s")]
@@ -386,7 +391,9 @@ pub struct SiteStructured {
 }
 
 impl SiteStructured {
-    pub fn from_summaries<'a>(pages: impl Iterator<Item = &'a StructuredSummary>) -> SiteStructured {
+    pub fn from_summaries<'a>(
+        pages: impl Iterator<Item = &'a StructuredSummary>,
+    ) -> SiteStructured {
         let mut out = SiteStructured::default();
         let mut found = [0u32; Feature::ALL.len()];
         let mut eligible = [0u32; Feature::ALL.len()];
@@ -397,7 +404,10 @@ impl SiteStructured {
             if s.items > 0 {
                 out.pages += 1;
             }
-            for (i, f) in [Format::JsonLd, Format::Microdata, Format::Rdfa].iter().enumerate() {
+            for (i, f) in [Format::JsonLd, Format::Microdata, Format::Rdfa]
+                .iter()
+                .enumerate()
+            {
                 if s.flags.contains(f.flag()) {
                     out.formats[i] += 1;
                 }
@@ -413,7 +423,8 @@ impl SiteStructured {
         }
         for (i, f) in Feature::ALL.iter().enumerate() {
             if found[i] > 0 {
-                out.features.push((f.slug().to_owned(), found[i], eligible[i]));
+                out.features
+                    .push((f.slug().to_owned(), found[i], eligible[i]));
             }
         }
         out
@@ -446,10 +457,7 @@ mod tests {
             features: u32::MAX,
             eligible: u32::MAX,
         };
-        assert_eq!(
-            StructuredSummary::from_packed(full.packed(), -1, -1),
-            full
-        );
+        assert_eq!(StructuredSummary::from_packed(full.packed(), -1, -1), full);
     }
 
     #[test]
@@ -462,7 +470,10 @@ mod tests {
             on: None,
         };
         let json = serde_json::to_string(&p).unwrap();
-        assert_eq!(json, r#"{"k":"required","f":"product_snippet","s":"offers.price"}"#);
+        assert_eq!(
+            json,
+            r#"{"k":"required","f":"product_snippet","s":"offers.price"}"#
+        );
         assert_eq!(serde_json::from_str::<Problem>(&json).unwrap(), p);
         // A feature this version doesn't know reads as none.
         let later: Problem =
@@ -480,7 +491,10 @@ mod tests {
             on: None,
         };
         let m = p.message("Product");
-        assert!(m.starts_with("Product: missing 'offers' or 'review' or 'aggregateRating'"), "{m}");
+        assert!(
+            m.starts_with("Product: missing 'offers' or 'review' or 'aggregateRating'"),
+            "{m}"
+        );
         for kind in [
             ProblemKind::UnknownType,
             ProblemKind::UnknownProperty,

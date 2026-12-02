@@ -140,6 +140,9 @@ pub async fn request_recheck(
         Err(RecheckError::CrawlActive) => Err(Refusal::Conflict(
             "A crawl is running; it will judge this.".to_owned(),
         )),
+        Err(RecheckError::ListCheckActive) => Err(Refusal::Conflict(
+            "A list check of this site is running. Recheck when it finishes.".to_owned(),
+        )),
         Err(RecheckError::Db(e)) => Err(Refusal::Db(e)),
     }
 }

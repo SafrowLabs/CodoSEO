@@ -65,7 +65,11 @@ fn article_complete_has_nothing_to_say() {
             "author":[{"@type":"Person","name":"Jane Doe","url":"https://example.com/profile/janedoe123"}]}"#,
     );
     assert!(eligible(&ps, Feature::Article));
-    assert!(errors(&ps).is_empty() && recommended(&ps).is_empty(), "{:?}", ps.items);
+    assert!(
+        errors(&ps).is_empty() && recommended(&ps).is_empty(),
+        "{:?}",
+        ps.items
+    );
     assert_eq!(ps.summary.items, 1);
     assert!(ps.summary.flags.contains(StructuredFlags::JSON_LD));
 }
@@ -185,7 +189,10 @@ fn offer_without_price_fires_and_price_specification_counts() {
     );
     assert_eq!(
         required(&ps),
-        ["product_snippet:offers.price", "merchant_listing:offers.price"]
+        [
+            "product_snippet:offers.price",
+            "merchant_listing:offers.price"
+        ]
     );
     let ps = check(
         r#"{"@context":"https://schema.org","@type":"Product","name":"Anvil","image":"a.jpg",
@@ -325,7 +332,8 @@ fn an_aggregate_rating_on_its_own() {
 
 #[test]
 fn fact_checks_are_not_review_snippets() {
-    let ps = check(r#"{"@context":"https://schema.org","@type":"ClaimReview","url":"https://e.com"}"#);
+    let ps =
+        check(r#"{"@context":"https://schema.org","@type":"ClaimReview","url":"https://e.com"}"#);
     assert_eq!(ps.summary.features, 0);
 }
 
@@ -336,10 +344,7 @@ fn organization_has_recommendations_only() {
     let ps = check(r#"{"@context":"https://schema.org","@type":"Organization","name":"Acme"}"#);
     assert!(eligible(&ps, Feature::Organization));
     assert!(required(&ps).is_empty());
-    assert_eq!(
-        recommended(&ps),
-        ["organization:url", "organization:logo"]
-    );
+    assert_eq!(recommended(&ps), ["organization:url", "organization:logo"]);
     let ps = check(
         r#"{"@context":"https://schema.org","@type":"Organization","name":"Acme","url":"https://acme.com",
             "logo":"https://acme.com/logo.png","sameAs":["https://x.com/acme"]}"#,
@@ -362,14 +367,22 @@ fn local_business_needs_name_and_address() {
     assert!(eligible(&ps, Feature::LocalBusiness));
     // A local business is not also judged as an organization.
     assert!(!ps.summary.has_feature(Feature::Organization));
-    assert!(errors(&ps).is_empty() && recommended(&ps).is_empty(), "{:?}", ps.items);
+    assert!(
+        errors(&ps).is_empty() && recommended(&ps).is_empty(),
+        "{:?}",
+        ps.items
+    );
     let ps = check(
         r#"{"@context":"https://schema.org","@type":"Dentist","name":"Smile","telephone":"1",
             "url":"https://e.com","geo":{"@type":"GeoCoordinates","latitude":1,"longitude":2},
             "openingHours":"Mo-Fr 09:00-17:00"}"#,
     );
     assert_eq!(required(&ps), ["local_business:address"]);
-    assert!(recommended(&ps).is_empty(), "openingHours counts: {:?}", recommended(&ps));
+    assert!(
+        recommended(&ps).is_empty(),
+        "openingHours counts: {:?}",
+        recommended(&ps)
+    );
 }
 
 // ---- Event ----
@@ -389,16 +402,17 @@ fn event_needs_a_place_with_an_address() {
         "organizer":{"@type":"Organization","name":"Kira and Morrison Music","url":"https://kiraandmorrisonmusic.com"}}"#;
     let ps = check(full);
     assert!(eligible(&ps, Feature::Event));
-    assert!(errors(&ps).is_empty() && recommended(&ps).is_empty(), "{:?}", ps.items);
+    assert!(
+        errors(&ps).is_empty() && recommended(&ps).is_empty(),
+        "{:?}",
+        ps.items
+    );
 
     let ps = check(
         r#"{"@context":"https://schema.org","@type":"MusicEvent","name":"Gig",
             "location":{"@type":"Place","name":"The Hall"}}"#,
     );
-    assert_eq!(
-        required(&ps),
-        ["event:startDate", "event:location.address"]
-    );
+    assert_eq!(required(&ps), ["event:startDate", "event:location.address"]);
 }
 
 #[test]
@@ -412,7 +426,11 @@ fn event_locations_that_are_not_judged() {
         let ps = check(&format!(
             r#"{{"@context":"https://schema.org","@type":"Event","name":"E","startDate":"2025-01-01","location":{location}}}"#
         ));
-        assert!(eligible(&ps, Feature::Event), "{location}: {:?}", required(&ps));
+        assert!(
+            eligible(&ps, Feature::Event),
+            "{location}: {:?}",
+            required(&ps)
+        );
     }
 }
 
@@ -438,7 +456,11 @@ fn recipe_needs_a_name_and_an_image() {
                 "expires":"2024-02-05T08:00:00+08:00"}}"#,
     );
     assert!(eligible(&ps, Feature::Recipe));
-    assert!(errors(&ps).is_empty() && recommended(&ps).is_empty(), "{:?}", ps.items);
+    assert!(
+        errors(&ps).is_empty() && recommended(&ps).is_empty(),
+        "{:?}",
+        ps.items
+    );
     let ps = check(r#"{"@context":"https://schema.org/","@type":"Recipe","name":"Soup"}"#);
     assert_eq!(required(&ps), ["recipe:image"]);
     assert!(recommended(&ps).contains(&"recipe:recipeIngredient".to_owned()));
@@ -480,7 +502,11 @@ const JOB: &str = r#"{"@context":"https://schema.org/","@type":"JobPosting","tit
 fn job_posting_complete() {
     let ps = check(JOB);
     assert!(eligible(&ps, Feature::JobPosting));
-    assert!(errors(&ps).is_empty() && recommended(&ps).is_empty(), "{:?}", ps.items);
+    assert!(
+        errors(&ps).is_empty() && recommended(&ps).is_empty(),
+        "{:?}",
+        ps.items
+    );
 }
 
 #[test]
@@ -516,10 +542,7 @@ fn software_app_needs_a_price_and_a_rating() {
     );
     assert_eq!(
         required(&ps),
-        [
-            "software_app:offers",
-            "software_app:aggregateRating|review"
-        ]
+        ["software_app:offers", "software_app:aggregateRating|review"]
     );
 }
 
@@ -527,7 +550,9 @@ fn software_app_needs_a_price_and_a_rating() {
 fn a_video_game_alone_gets_no_app_result() {
     let ps = check(r#"{"@context":"https://schema.org","@type":"VideoGame","name":"G"}"#);
     assert!(!ps.summary.has_feature(Feature::SoftwareApp));
-    let ps = check(r#"{"@context":"https://schema.org","@type":["VideoGame","MobileApplication"],"name":"G"}"#);
+    let ps = check(
+        r#"{"@context":"https://schema.org","@type":["VideoGame","MobileApplication"],"name":"G"}"#,
+    );
     assert!(ps.summary.has_feature(Feature::SoftwareApp));
 }
 
@@ -581,7 +606,11 @@ fn qa_page_needs_an_answered_question() {
             "acceptedAnswer":{"@type":"Answer","text":"1 pound (lb) is equal to 16 ounces (oz).","upvoteCount":1337}}}"#,
     );
     assert!(eligible(&ps, Feature::QaPage));
-    assert!(errors(&ps).is_empty() && recommended(&ps).is_empty(), "{:?}", ps.items);
+    assert!(
+        errors(&ps).is_empty() && recommended(&ps).is_empty(),
+        "{:?}",
+        ps.items
+    );
     let ps = check(
         r#"{"@context":"https://schema.org","@type":"QAPage","mainEntity":{"@type":"Question","name":"Q",
             "author":{"@type":"Person","name":"M"},"datePublished":"2024-01-01",
@@ -647,7 +676,14 @@ fn employer_rating_needs_a_count() {
 
 #[test]
 fn retired_features_are_not_checked() {
-    for t in ["FAQPage", "HowTo", "SpecialAnnouncement", "Dataset", "Movie", "Book"] {
+    for t in [
+        "FAQPage",
+        "HowTo",
+        "SpecialAnnouncement",
+        "Dataset",
+        "Movie",
+        "Book",
+    ] {
         let ps = check(&format!(
             r#"{{"@context":"https://schema.org","@type":"{t}","name":"x"}}"#
         ));
@@ -690,7 +726,9 @@ fn a_type_schema_org_does_not_have() {
     // An unknown type's properties aren't judged, and it is for no rich result.
     assert!(of(&ps, ProblemKind::PropertyNotForType).is_empty());
     assert_eq!(ps.summary.features, 0);
-    let ps = check(r#"{"@context":"https://schema.org","@type":"Product","name":"Anvil","offers":{"@type":"Offer","price":1}}"#);
+    let ps = check(
+        r#"{"@context":"https://schema.org","@type":"Product","name":"Anvil","offers":{"@type":"Offer","price":1}}"#,
+    );
     assert!(of(&ps, ProblemKind::UnknownType).is_empty());
 }
 
@@ -751,8 +789,16 @@ fn markup_conventions_that_are_not_mistakes() {
             {"@type":"Product","additionalType":"http://www.productontology.org/id/Hammer","name":"H","color":"red","hammerWeight":"2kg"},
             {"@type":["Book","Product"],"name":"B","isbn":"1","offers":{"@type":"Offer","price":1}}]}"#,
     );
-    assert!(of(&ps, ProblemKind::PropertyNotForType).is_empty(), "{:?}", ps.items);
-    assert!(of(&ps, ProblemKind::UnknownProperty).is_empty(), "{:?}", ps.items);
+    assert!(
+        of(&ps, ProblemKind::PropertyNotForType).is_empty(),
+        "{:?}",
+        ps.items
+    );
+    assert!(
+        of(&ps, ProblemKind::UnknownProperty).is_empty(),
+        "{:?}",
+        ps.items
+    );
 }
 
 #[test]
@@ -762,7 +808,9 @@ fn other_vocabularies_are_not_judged() {
             "@type":"Article","headline":"H","dc:creator":"X","custom":"y"}"#,
     );
     assert!(errors(&ps).is_empty(), "{:?}", errors(&ps));
-    let ps = check(r#"{"@context":"https://w3id.org/openbadges/v2","@type":"Assertion","recipient":"x"}"#);
+    let ps = check(
+        r#"{"@context":"https://w3id.org/openbadges/v2","@type":"Assertion","recipient":"x"}"#,
+    );
     assert!(errors(&ps).is_empty());
     assert_eq!(ps.summary.items, 0);
 }
@@ -795,7 +843,11 @@ fn an_item_cut_short_is_never_said_to_miss_anything() {
     .unwrap();
     read_block(&mut g, &value, &limits);
     let ps = validate(&g);
-    assert!(required(&ps).is_empty() && recommended(&ps).is_empty(), "{:?}", ps.items);
+    assert!(
+        required(&ps).is_empty() && recommended(&ps).is_empty(),
+        "{:?}",
+        ps.items
+    );
 }
 
 #[test]

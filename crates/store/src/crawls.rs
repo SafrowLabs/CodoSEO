@@ -281,35 +281,43 @@ pub async fn history(pool: &PgPool, site_id: Uuid, limit: i64) -> Result<Vec<Cra
     .await
 }
 
-/// Manual crawls queued for the site since `since` (for the plan's manual allowance).
+/// What counts against the plan's manual allowance for site `$1` since `$2`, as a subquery
+/// with one column, `at`: the manual crawls queued (Run crawl, the API, deploy hooks) and the list
+/// checks started ([`crate::list_checks`]), which are work the owner asked for too, except those
+/// cancelled or given up before they ran. With no list
+/// check ever started, the second half is empty and the count is the manual crawls alone.
+pub const MANUAL_STARTS: &str = "(SELECT created_at AS at FROM crawls \
+       WHERE site_id = $1 AND trigger = 'manual' AND created_at >= $2 \
+     UNION ALL \
+     SELECT at FROM list_check_starts \
+       WHERE site_id = $1 AND at >= $2 AND refunded_at IS NULL) manual_starts";
+
+/// Manual crawls queued and list checks started for the site since `since` (for the plan's
+/// manual allowance; see [`MANUAL_STARTS`]).
 pub async fn manual_count_since(
     pool: &PgPool,
     site_id: Uuid,
     since: OffsetDateTime,
 ) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM crawls WHERE site_id = $1 AND trigger = 'manual' AND created_at >= $2",
-    )
-    .bind(site_id)
-    .bind(since)
-    .fetch_one(pool)
-    .await
+    sqlx::query_scalar(&format!("SELECT count(*) FROM {MANUAL_STARTS}"))
+        .bind(site_id)
+        .bind(since)
+        .fetch_one(pool)
+        .await
 }
 
-/// The oldest manual crawl since `since`: the allowance frees up one window after it.
+/// The oldest manual crawl or list check since `since`: the allowance frees up one window after
+/// it.
 pub async fn oldest_manual_since(
     pool: &PgPool,
     site_id: Uuid,
     since: OffsetDateTime,
 ) -> Result<Option<OffsetDateTime>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT min(created_at) FROM crawls \
-         WHERE site_id = $1 AND trigger = 'manual' AND created_at >= $2",
-    )
-    .bind(site_id)
-    .bind(since)
-    .fetch_one(pool)
-    .await
+    sqlx::query_scalar(&format!("SELECT min(at) FROM {MANUAL_STARTS}"))
+        .bind(site_id)
+        .bind(since)
+        .fetch_one(pool)
+        .await
 }
 
 /// A plan's manual-crawl allowance for one site, as a sliding window: at most `max` manual
@@ -350,7 +358,8 @@ pub enum ManualOutcome {
 }
 
 /// Queues a manual crawl unless the site already has one queued or running, or `allowance`
-/// is used up (`None` means unlimited; only `trigger = 'manual'` crawls count against it).
+/// is used up (`None` means unlimited; only `trigger = 'manual'` crawls and list checks count
+/// against it, see [`MANUAL_STARTS`]).
 ///
 /// The site row is locked (`FOR UPDATE`) around the checks and the insert, so two Run crawl
 /// clicks at once queue one crawl: the second waits for the first to commit, then sees it.
@@ -409,14 +418,12 @@ async fn enqueue_manual(
 
     if let Some(allowance) = allowance {
         let now = OffsetDateTime::now_utc();
-        let (used, oldest): (i64, Option<OffsetDateTime>) = sqlx::query_as(
-            "SELECT count(*), min(created_at) FROM crawls \
-             WHERE site_id = $1 AND trigger = 'manual' AND created_at >= $2",
-        )
-        .bind(site_id)
-        .bind(now - allowance.window)
-        .fetch_one(&mut *tx)
-        .await?;
+        let (used, oldest): (i64, Option<OffsetDateTime>) =
+            sqlx::query_as(&format!("SELECT count(*), min(at) FROM {MANUAL_STARTS}"))
+                .bind(site_id)
+                .bind(now - allowance.window)
+                .fetch_one(&mut *tx)
+                .await?;
         if used >= allowance.max {
             let frees_at = oldest.unwrap_or(now) + allowance.window;
             return Ok(ManualOutcome::LimitReached { frees_at });

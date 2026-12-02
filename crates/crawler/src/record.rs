@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use codoseo_core::check::IssueBits;
-use codoseo_core::structured::ItemReport;
 use codoseo_core::page::{
     FetchFailure, Indexability, PageFields, PageFlags, PageRecord, indexability,
 };
+use codoseo_core::structured::ItemReport;
 use codoseo_core::url::{normalize, url_hash};
 use reqwest::header::HeaderMap;
 use url::Url;
@@ -21,6 +21,8 @@ pub(crate) struct Built {
     pub links: Vec<Link>,
     /// The images, scripts and stylesheets the page loads.
     pub resources: Vec<Resource>,
+    /// Links and other targets on the page left out for being too long, by URL hash.
+    pub too_long: Vec<u64>,
     /// False when the page's links must not be queued: the response is not a readable HTML
     /// page. A `nofollow` in the page's robots meta or header does not stop the crawl, since
     /// the links still have to be checked.
@@ -63,6 +65,7 @@ pub(crate) fn from_fetch(
         record,
         links: Vec::new(),
         resources: Vec::new(),
+        too_long: Vec::new(),
         follow_links: false,
         structured: Vec::new(),
     }];
@@ -97,14 +100,19 @@ fn page(
     record.size_bytes = res.size_bytes;
     record.content_type = res.content_type.clone();
 
-    let (mut links, resources, structured) = match &res.body {
+    let (mut links, resources, too_long, structured) = match &res.body {
         Some(body) => {
             let extracted = extract(url, res.content_type.as_deref(), body);
             record.fields = extracted.fields;
             apply_headers(&mut record.fields.flags, &res.headers);
-            (extracted.links, extracted.resources, extracted.structured)
+            (
+                extracted.links,
+                extracted.resources,
+                extracted.too_long,
+                extracted.structured,
+            )
         }
-        None => (Vec::new(), Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
     // Internal links in the form the crawl keeps (the settings may drop query parameters), so
     // the variants of a page are one URL in the counts, the queue and the link graph.
@@ -139,6 +147,7 @@ fn page(
         record,
         links,
         resources,
+        too_long,
         follow_links,
         structured,
     }
@@ -158,6 +167,7 @@ pub(crate) fn from_error(
         FetchError::TooManyRedirects { chain } => (FetchFailure::TooManyRedirects, Some(chain)),
         FetchError::RedirectLoop { chain } => (FetchFailure::RedirectLoop, Some(chain)),
         FetchError::InvalidRedirect { .. } => (FetchFailure::InvalidRedirect, None),
+        FetchError::RedirectTooLong { chain } => (FetchFailure::InvalidRedirect, Some(chain)),
         FetchError::Http(_) | FetchError::Client(_) => (FetchFailure::Other, None),
     };
     if let Some(chain) = chain {

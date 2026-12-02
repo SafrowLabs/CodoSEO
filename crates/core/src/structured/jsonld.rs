@@ -265,7 +265,11 @@ mod tests {
 
     fn read(json: &str) -> Graph {
         let mut g = Graph::default();
-        read_block(&mut g, &serde_json::from_str(json).unwrap(), &Limits::DEFAULT);
+        read_block(
+            &mut g,
+            &serde_json::from_str(json).unwrap(),
+            &Limits::DEFAULT,
+        );
         g
     }
 
@@ -287,7 +291,11 @@ mod tests {
         ] {
             assert!(is_schema_context(c), "{c}");
         }
-        for c in ["https://example.com", "https://schema.org.evil.com", "https://schema.org/Product"] {
+        for c in [
+            "https://example.com",
+            "https://schema.org.evil.com",
+            "https://schema.org/Product",
+        ] {
             assert!(!is_schema_context(c), "{c}");
         }
     }
@@ -376,7 +384,8 @@ mod tests {
         assert!(g.truncated);
 
         // Deep nesting stops at the depth limit.
-        let mut deep = String::from(r#"{"@context":"https://schema.org","@type":"Thing","subjectOf":"#);
+        let mut deep =
+            String::from(r#"{"@context":"https://schema.org","@type":"Thing","subjectOf":"#);
         for _ in 0..60 {
             deep.push_str(r#"{"@type":"Thing","subjectOf":"#);
         }

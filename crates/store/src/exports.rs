@@ -178,11 +178,7 @@ impl From<IssuePageDb> for IssuePage {
             jsonld_status: r.jsonld_status,
             hreflang: unsigned(r.hreflang),
             issues: r.issues.into(),
-            structured: StructuredSummary::from_packed(
-                r.structured,
-                r.rich_found,
-                r.rich_eligible,
-            ),
+            structured: StructuredSummary::from_packed(r.structured, r.rich_found, r.rich_eligible),
             structured_items: structured_items_of(r.structured_items),
         }
     }

@@ -792,6 +792,14 @@ pub async fn worker_loop(
             }
             Ok(None) => {
                 backoff = Duration::from_secs(1);
+                // No crawl to run: a list check, if one waits. It never runs beside a crawl of
+                // its domain (the claims see each other).
+                if run_list_check_once(pool, worker_id, policy, &settings, &shutdown).await {
+                    if shutdown.is_cancelled() {
+                        break;
+                    }
+                    continue;
+                }
                 tokio::select! {
                     _ = tokio::time::sleep(POLL_INTERVAL) => {}
                     _ = shutdown.cancelled() => break,
@@ -813,10 +821,57 @@ pub async fn worker_loop(
     }
 }
 
+/// Claims and runs one list check, if one waits, draining it on shutdown as a crawl is drained.
+/// True when one was claimed. A claim that fails is logged and reads as none waiting: the crawl
+/// claim just before it decides whether Postgres is down.
+async fn run_list_check_once(
+    pool: &PgPool,
+    worker_id: &str,
+    policy: AddressPolicy,
+    settings: &WorkerSettings,
+    shutdown: &CancellationToken,
+) -> bool {
+    let (id, mut handle) =
+        match crate::worker::list::claim_and_spawn(pool, worker_id, policy, settings).await {
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => return false,
+            Err(e) => {
+                if !is_benign_claim_race_worker(&e) {
+                    tracing::warn!(error = %e, "worker: could not claim a list check");
+                }
+                return false;
+            }
+        };
+    tokio::select! {
+        result = &mut handle => {
+            crate::worker::list::handle_outcome(pool, id, worker_id, result).await;
+        }
+        _ = shutdown.cancelled() => {
+            match tokio::time::timeout(SHUTDOWN_GRACE, &mut handle).await {
+                Ok(result) => crate::worker::list::handle_outcome(pool, id, worker_id, result).await,
+                Err(_elapsed) => {
+                    // Left `running`: the stale sweep queues it again.
+                    tracing::warn!(list_check_id = %id, "worker: abandoning an in-flight list check");
+                    handle.abort();
+                }
+            }
+        }
+    }
+    true
+}
+
+fn is_benign_claim_race_worker(e: &WorkerError) -> bool {
+    match e {
+        WorkerError::Store(e) => is_benign_claim_race(e),
+    }
+}
+
 /// A sibling background task to [`worker_loop`]: every [`SWEEP_PERIOD`], moves `running` crawls
 /// whose heartbeat is older than [`STALE_AFTER`] back to `queued`, rescuing crawls left behind
 /// by a worker that died without a graceful shutdown (SIGKILL, not SIGTERM — `worker_loop`
-/// itself already handles the graceful case via `SHUTDOWN_GRACE`). Runs until `shutdown` fires.
+/// itself already handles the graceful case via `SHUTDOWN_GRACE`). Stale list checks get the same
+/// sweep ([`codoseo_store::list_checks::requeue_stale`]), and list checks queued too long are
+/// given up ([`codoseo_store::list_checks::expire_queued`]). Runs until `shutdown` fires.
 pub async fn requeue_stale_sweep(crawl_queue: CrawlQueue, shutdown: CancellationToken) {
     loop {
         tokio::select! {
@@ -825,6 +880,16 @@ pub async fn requeue_stale_sweep(crawl_queue: CrawlQueue, shutdown: Cancellation
                     Ok(0) => {}
                     Ok(n) => tracing::warn!(count = n, "worker: requeued stale crawl(s)"),
                     Err(e) => tracing::error!(error = %e, "worker: requeue_stale sweep failed"),
+                }
+                match codoseo_store::list_checks::requeue_stale(crawl_queue.pool(), STALE_AFTER).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::warn!(count = n, "worker: requeued stale list check(s)"),
+                    Err(e) => tracing::error!(error = %e, "worker: list check sweep failed"),
+                }
+                match codoseo_store::list_checks::expire_queued(crawl_queue.pool()).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::warn!(count = n, "worker: gave up list check(s) queued too long"),
+                    Err(e) => tracing::error!(error = %e, "worker: list check expiry failed"),
                 }
             }
             _ = shutdown.cancelled() => break,

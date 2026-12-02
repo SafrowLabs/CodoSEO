@@ -3,6 +3,7 @@
 mod all;
 mod bots;
 mod check;
+mod check_list;
 mod crawl;
 mod diff;
 mod gate;
@@ -96,6 +97,10 @@ enum Command {
     LlmsTxt(llms::LlmsArgs),
     /// Follow a URL's redirects and show each hop
     Redirects(redirects::RedirectsArgs),
+    /// Check a list of URLs (one per line, or a .csv's first column): where each one redirects
+    /// and whether it lands on a live page, without following links (list mode)
+    #[command(name = "check-list")]
+    CheckList(check_list::CheckListArgs),
     /// Compare two saved audits (`crawl --format json`)
     Diff(diff::DiffArgs),
     /// The site policy file (codoseo.toml): init, validate, export, import
@@ -123,6 +128,7 @@ pub async fn run(cli: Cli) -> Outcome {
         Command::Probe(args) => probe::run(args).await,
         Command::LlmsTxt(args) => llms::run(args).await,
         Command::Redirects(args) => redirects::run(args).await,
+        Command::CheckList(args) => check_list::run(args).await,
         Command::Diff(args) => diff::run(args),
         Command::Policy(args) => policy::run(args).await,
         Command::Mcp(args) => mcp::run(args).await,

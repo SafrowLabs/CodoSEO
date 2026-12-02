@@ -19,12 +19,12 @@ use codoseo_core::access::AccessScope;
 use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
-    CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, StructuredItems, Progress,
-    RobotsIgnored, SiteSignals, StopReason,
+    CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, Progress,
+    RobotsIgnored, SiteSignals, StopReason, StructuredItems,
 };
 use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::sitemap::SitemapFile;
-use codoseo_core::url::{normalize, url_hash};
+use codoseo_core::url::{MAX_URL_LEN, normalize, too_long, url_hash};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use tokio::sync::Semaphore;
@@ -47,6 +47,8 @@ use crate::scope::SiteScope;
 
 /// This many 401/403/429 responses in a row stop the crawl as `Blocked`.
 const MAX_BLOCKED_STREAK: u32 = 10;
+/// The longest error text kept as a stop reason, in bytes.
+pub(crate) const MAX_ERROR_TEXT: usize = 1000;
 /// URLs kept out by the crawl settings are remembered up to this many, so a faceted shop's
 /// endless filter links can't grow the set without bound; past it, each new one is counted once
 /// per sighting (the count is then at least the true number).
@@ -150,6 +152,7 @@ pub async fn crawl_shared(
             skipped_by_settings: 0,
             robots_ignored: None,
             structured: Default::default(),
+            urls_too_long: 0,
         });
     };
     let Preflight {
@@ -158,6 +161,7 @@ pub async fn crawl_shared(
         rules,
         robots,
         sitemap_urls,
+        sitemap_too_long,
         sitemap,
         sitemap_files,
         mut signals,
@@ -199,6 +203,7 @@ pub async fn crawl_shared(
 
     let mut run = Run::new(&cfg, &origin, rules, &sitemap_urls, started);
     run.stop = stop;
+    run.too_long_untracked = sitemap_too_long;
     // Before the start page's links are queued, so they can't take the reserved places.
     let scope = &run.scope;
     let extras: Vec<Url> = cfg
@@ -318,8 +323,18 @@ fn valid_start(cfg: &CrawlConfig) -> Result<Url, CrawlError> {
         .ok_or_else(|| CrawlError::InvalidStart(cfg.start_url.to_string()))
 }
 
-fn fetcher_for(cfg: &CrawlConfig) -> Result<Fetcher, CrawlError> {
+/// The crawl's fetcher: a redirect to an address over [`MAX_URL_LEN`] ends the chain.
+pub(crate) fn fetcher_for(cfg: &CrawlConfig) -> Result<Fetcher, CrawlError> {
+    fetcher_with(cfg, Some(MAX_URL_LEN))
+}
+
+/// [`fetcher_for`], refusing redirects to addresses longer than `max_url_len`.
+pub(crate) fn fetcher_with(
+    cfg: &CrawlConfig,
+    max_url_len: Option<usize>,
+) -> Result<Fetcher, CrawlError> {
     let mut fetcher_cfg = FetcherConfig::new(cfg.address_policy);
+    fetcher_cfg.max_url_len = max_url_len;
     fetcher_cfg.user_agent = cfg.user_agent.clone();
     fetcher_cfg.request_timeout = cfg.limits.request_timeout;
     fetcher_cfg.connect_timeout = fetcher_cfg.connect_timeout.min(cfg.limits.request_timeout);
@@ -377,6 +392,10 @@ struct Run {
     /// URLs the settings kept out, by hash (see [`MAX_SKIPPED_TRACKED`]).
     skipped: HashSet<u64>,
     skipped_untracked: u32,
+    /// URLs found but left out for being over [`MAX_URL_LEN`] (links, resources, canonical and
+    /// hreflang targets, sitemap entries), by hash, tracked as `skipped` is.
+    too_long: HashSet<u64>,
+    too_long_untracked: u32,
     frontier: Frontier,
     in_sitemap: HashSet<u64>,
     pages: Vec<PageRecord>,
@@ -436,6 +455,8 @@ impl Run {
             settings: cfg.settings.clone(),
             skipped: HashSet::new(),
             skipped_untracked: 0,
+            too_long: HashSet::new(),
+            too_long_untracked: 0,
             frontier: Frontier::new(cfg.limits.max_pages),
             in_sitemap,
             pages: Vec::new(),
@@ -511,6 +532,10 @@ impl Run {
                 }
                 if let Some(urls) = sitemap_urls.take() {
                     self.frontier.queue_reserved();
+                    let (long, urls): (Vec<Url>, Vec<Url>) = urls.into_iter().partition(too_long);
+                    for u in &long {
+                        self.note_too_long(url_hash(u));
+                    }
                     let scope = &self.scope;
                     let (urls, kept_out): (Vec<Url>, Vec<Url>) = urls
                         .into_iter()
@@ -626,6 +651,9 @@ impl Run {
     /// A page that links the same URL several times gets one edge: it keeps the first
     /// anchor text, and is `nofollow` only when every one of those links is.
     fn add(&mut self, b: Built) {
+        for h in &b.too_long {
+            self.note_too_long(*h);
+        }
         let from = u32::try_from(self.pages.len()).unwrap_or(u32::MAX);
         let depth = b.record.depth;
         if let Some(d) = depth {
@@ -677,6 +705,15 @@ impl Run {
             });
         }
         self.pages.push(b.record);
+    }
+
+    /// Notes a URL left out for its length, once.
+    fn note_too_long(&mut self, hash: u64) {
+        if self.too_long.len() < MAX_SKIPPED_TRACKED {
+            self.too_long.insert(hash);
+        } else if !self.too_long.contains(&hash) {
+            self.too_long_untracked = self.too_long_untracked.saturating_add(1);
+        }
     }
 
     /// Notes a URL the settings kept out. One the crawl already has is not skipped.
@@ -734,7 +771,8 @@ impl Run {
     fn fail(&mut self, error: String) {
         self.consecutive_failures += 1;
         self.failures += 1;
-        self.last_error = error;
+        // It can end up as the crawl's stop reason, stored with the crawl: kept short.
+        self.last_error = crate::fetch::clip(&error, MAX_ERROR_TEXT).to_owned();
     }
 
     fn check_stops(&mut self) {
@@ -820,6 +858,9 @@ impl Run {
             .saturating_add(self.skipped_untracked);
         let robots_ignored =
             robots_ignored(&self.rules, &self.host_rules, &self.scope, &self.pages);
+        let urls_too_long = u32::try_from(self.too_long.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.too_long_untracked);
         CrawlOutput {
             origin,
             pages: self.pages,
@@ -834,6 +875,7 @@ impl Run {
             skipped_by_settings,
             robots_ignored,
             structured: self.structured,
+            urls_too_long,
         }
     }
 }
@@ -894,7 +936,7 @@ fn file_allows(
 }
 
 /// The key of a host's robots.txt: the host without a leading `www.`, and the port.
-fn host_of(url: &Url) -> String {
+pub(crate) fn host_of(url: &Url) -> String {
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     format!("{host}:{}", url.port_or_known_default().unwrap_or(0))

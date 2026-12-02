@@ -144,7 +144,10 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
         "Schema",
         &[
             h("Invalid JSON-LD", "a"),
-            h("Rich result requirements (stars, prices, breadcrumbs)", "n0"),
+            h(
+                "Rich result requirements (stars, prices, breadcrumbs)",
+                "n0",
+            ),
             h("Schema.org types and properties", "n0"),
             h("hreflang missing self-reference", "n0"),
         ],

@@ -3,11 +3,13 @@
 
 pub mod access;
 pub mod budget;
+pub mod list;
 pub mod live;
 pub mod probes;
 pub mod run;
 pub mod site_policy;
 
+pub use list::list_check_loop_once;
 pub use probes::ProbeSettings;
 pub use run::{
     DEFAULT_MEMORY_BUDGET, WorkerError, WorkerSettings, address_policy_for_mode,

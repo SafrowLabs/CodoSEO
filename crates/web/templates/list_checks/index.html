@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="page lc-page">
+  <div class="page-head">
+    <h1>Check a list of URLs</h1>
+    <span class="badge t-muted lc-kind">List check, not a crawl</span>
+    <span class="grow"></span>
+    <a class="btn" href="{{ base }}/crawls">Crawls</a>
+  </div>
+  <p class="page-sub">Moved your site or changed its addresses? Paste the old addresses here. We open exactly those, follow every redirect to the end and tell you which ones land on a live page. Links on the pages are not followed, and a list check never changes your audit, scores, changes or alerts.</p>
+  {% if let Some(note) = allowance %}<p class="lc-allow" id="lc-allowance">{{ note }}</p>{% endif %}
+  {% if let Some(e) = error %}<div class="lc-alert" role="alert">{{ e }}</div>{% endif %}
+
+  {% if let Some(a) = active %}
+  <a class="card lc-active" href="{{ a.href }}">
+    <i class="dot {{ a.state }}"></i>
+    <span class="lc-active-text"><b>A list check is under way</b><span class="muted">{{ a.urls }}{% if !a.detail.is_empty() %} · {{ a.detail }}{% endif %}</span></span>
+    <span class="grow"></span>
+    <span class="lc-active-go">See progress</span>
+  </a>
+  {% endif %}
+
+  {% if let Some(p) = preview %}
+  <section class="card lc-preview" aria-labelledby="lc-preview-title">
+    <div class="card-head">
+      <h2 class="card-title" id="lc-preview-title">{{ p.ready }}</h2>
+      {% if !p.rejected_counts.is_empty() %}<span class="card-aside">{{ p.rejected_title }}</span>{% endif %}
+    </div>
+    {% if !p.rejected.is_empty() %}
+    <div class="lc-rej">
+      <p class="lc-rej-intro">These lines will not be checked. Fix them and paste the list again, or check the rest now.</p>
+      <ul class="lc-rej-counts">{% for c in p.rejected_counts %}<li>{{ c }}</li>{% endfor %}</ul>
+      <div class="lc-scroll">
+        <table class="lc-rej-table">
+          <thead><tr><th scope="col">Line</th><th scope="col">What you entered</th><th scope="col">Why it is left out</th></tr></thead>
+          <tbody>
+          {% for r in p.rejected %}
+            <tr><td class="mono faint">{{ r.line }}</td><td class="mono lc-rej-text">{{ r.text }}</td><td><b>{{ r.reason }}</b><span class="lc-rej-hint">{{ r.hint }}</span></td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if p.rejected_more > 0 %}<p class="lc-rej-more">And {{ p.rejected_more }} more lines left out.</p>{% endif %}
+    </div>
+    {% endif %}
+    <form class="lc-start" method="post" action="{{ base }}/list-checks" hx-boost="false">
+      <textarea name="urls" hidden aria-hidden="true">{{ p.accepted_text }}</textarea>
+      {% if let Some(c) = p.confirm %}<p class="lc-confirm">{{ c }}</p>{% endif %}
+      {% if p.accepted > 0 %}
+      <details class="lc-taken"><summary>Show the addresses that will be checked</summary><pre class="mono lc-taken-list">{{ p.accepted_text }}</pre></details>
+      <div class="lc-actions">
+        {% if p.can_start %}<button class="btn btn-primary" type="submit"><span class="play"></span>{{ p.start_label }}</button>{% endif %}
+        <a class="btn" href="{{ base }}/list-checks">{% if p.rejected.is_empty() %}Back{% else %}Edit the list{% endif %}</a>
+      </div>
+      {% else %}
+      <div class="lc-actions"><a class="btn btn-primary" href="{{ base }}/list-checks">Edit the list</a></div>
+      {% endif %}
+    </form>
+  </section>
+  {% else %}
+  <section class="card lc-form-card" aria-labelledby="lc-form-title">
+    <form class="lc-form" method="post" action="{{ base }}/list-checks/preview" enctype="multipart/form-data" hx-boost="false">
+      <h2 class="card-title" id="lc-form-title">Addresses to check</h2>
+      <p class="lc-help">One address per line. A path like <code>/old-page</code> is checked on {{ domain }}, or write the whole address, like <code>https://{{ domain }}/old-page</code>. Anything after a space on a line is ignored.</p>
+      <p class="lc-hint">Each address is checked exactly as you list it. Your crawl settings' pages to skip and pages to keep to don't apply to a list check.</p>
+      <label class="lc-label" for="lc-urls">Paste addresses</label>
+      <textarea class="input mono lc-textarea" id="lc-urls" name="urls" rows="10" spellcheck="false" autocomplete="off" placeholder="/old-page&#10;https://{{ domain }}/another-old-page">{{ text }}</textarea>
+      <div class="lc-or"><span>or</span></div>
+      <label class="lc-label" for="lc-file">Upload a .txt or .csv file</label>
+      <input class="lc-file" id="lc-file" name="file" type="file" accept=".txt,.csv,text/plain,text/csv">
+      <p class="lc-hint">In a .csv file the first column is read. Up to {{ cap }} addresses and {{ max_kb }} KB per check. The file itself is not kept.</p>
+      <div class="lc-actions"><button class="btn btn-primary" type="submit"><span class="play"></span>Check these URLs</button></div>
+    </form>
+  </section>
+  {% endif %}
+
+  <section class="card lc-history" aria-labelledby="lc-history-title">
+    <div class="card-head"><h2 class="card-title" id="lc-history-title">Recent list checks</h2><span class="card-aside">Each site keeps its last {{ keep }}</span></div>
+    {% if history.is_empty() %}
+    <p class="empty-sm">No list check of {{ domain }} yet. Your crawls are on the Crawls page.</p>
+    {% else %}
+    <ul class="lc-hist">
+      {% for h in history %}
+      <li><a class="lc-hist-row" href="{{ h.href }}">
+        <span class="badge {{ h.badge_class }}"><i class="dot {{ h.state }}"></i>{{ h.label }}</span>
+        <span class="lc-hist-main"><b>List check of {{ h.urls }}</b><span class="muted lc-hist-detail">{{ h.detail }}</span></span>
+        <span class="muted lc-hist-when" title="{{ h.when_full }}">{{ h.when }}</span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

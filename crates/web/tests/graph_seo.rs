@@ -86,6 +86,7 @@ async fn crawl(
         .collect();
     let mut out = CrawlOutput {
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
         structured: Default::default(),
         outbound: Default::default(),

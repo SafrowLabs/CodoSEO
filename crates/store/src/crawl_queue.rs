@@ -64,6 +64,11 @@ impl CrawlQueue {
         CrawlQueue { pool }
     }
 
+    /// The pool the queue writes through.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// Queues a new crawl for `site_id`. `domain` is denormalised from `sites.domain` onto the
     /// row so the one-running-per-domain index doesn't need a join.
     pub async fn enqueue(
@@ -94,6 +99,10 @@ impl CrawlQueue {
     /// this from even attempting a row the partial unique index would reject; `FOR UPDATE SKIP
     /// LOCKED` is what makes concurrent claimers safe.
     ///
+    /// A domain with a list check running (`crate::list_checks`) is skipped the same way, so a
+    /// crawl and a list check of one site never run at once; the list check claim takes the
+    /// same lock.
+    ///
     /// At most [`MAX_CONCURRENT_QUICK`] no-signup audits run at once (spec section 8): while
     /// that many are running, queued quick crawls are skipped and the next crawl of any other
     /// kind is claimed instead. The count and the claim happen under one advisory lock, so two
@@ -115,6 +124,10 @@ impl CrawlQueue {
                    AND NOT EXISTS ( \
                      SELECT 1 FROM crawls c2 \
                      WHERE c2.domain = crawls.domain AND c2.status = 'running' \
+                   ) \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM list_checks l \
+                     WHERE l.domain = crawls.domain AND l.status = 'running' \
                    ) \
                    AND (trigger <> 'quick' OR ( \
                      SELECT count(*) FROM crawls r WHERE r.trigger = 'quick' AND r.status = 'running' \

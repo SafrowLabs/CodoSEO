@@ -467,11 +467,7 @@ impl From<PageDetailDb> for PageDetail {
             outlinks_internal: unsigned(r.outlinks_internal),
             outlinks_external: unsigned(r.outlinks_external),
             issues: r.issues.into(),
-            structured: StructuredSummary::from_packed(
-                r.structured,
-                r.rich_found,
-                r.rich_eligible,
-            ),
+            structured: StructuredSummary::from_packed(r.structured, r.rich_found, r.rich_eligible),
         }
     }
 }

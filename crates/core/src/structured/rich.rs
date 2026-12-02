@@ -88,7 +88,9 @@ impl Feature {
 
     /// The features in a mask, in order.
     pub fn in_mask(mask: u32) -> impl Iterator<Item = Feature> {
-        Feature::ALL.into_iter().filter(move |f| mask & f.mask() != 0)
+        Feature::ALL
+            .into_iter()
+            .filter(move |f| mask & f.mask() != 0)
     }
 
     /// Google's documentation for the feature.
@@ -210,7 +212,10 @@ pub(super) fn features_of(g: &Graph, n: &Node) -> u32 {
         add(Feature::JobPosting);
     }
     // A VideoGame alone gets no app result; co-typed with another app type it does.
-    let (sa, vg) = (TypeId::named("SoftwareApplication"), TypeId::named("VideoGame"));
+    let (sa, vg) = (
+        TypeId::named("SoftwareApplication"),
+        TypeId::named("VideoGame"),
+    );
     let app = n
         .schema_types()
         .filter_map(TypeId::named)
@@ -272,7 +277,11 @@ impl Out<'_> {
 
     fn recommended(&mut self, n: &Node, prefix: &str, name: &str) {
         if !name.split('|').any(|p| n.has(p)) {
-            self.push(ProblemKind::RecommendedMissing, n, format!("{prefix}{name}"));
+            self.push(
+                ProblemKind::RecommendedMissing,
+                n,
+                format!("{prefix}{name}"),
+            );
         }
     }
 }
@@ -347,8 +356,8 @@ fn breadcrumb(g: &Graph, n: &Node, out: &mut Out) {
         .fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p))));
     for (i, c) in crumbs.iter().enumerate() {
         out.required(c, "itemListElement.", "position");
-        let is_last = i + 1 == crumbs.len()
-            || (position(c).is_some() && position(c) == last_position);
+        let is_last =
+            i + 1 == crumbs.len() || (position(c).is_some() && position(c) == last_position);
         let item_named = c.values("item").any(|v| match v {
             Value::Node(j) => g.node(*j).has("name"),
             // A reference names its item elsewhere on the page.
@@ -495,7 +504,12 @@ fn organization(n: &Node, out: &mut Out) {
 fn local_business(g: &Graph, n: &Node, out: &mut Out) {
     out.required(n, "", "name");
     out.required(n, "", "address");
-    for p in ["telephone", "url", "geo", "openingHoursSpecification|openingHours"] {
+    for p in [
+        "telephone",
+        "url",
+        "geo",
+        "openingHoursSpecification|openingHours",
+    ] {
         out.recommended(n, "", p);
     }
     nested_rating(g, n, out);
@@ -515,7 +529,14 @@ fn event(g: &Graph, n: &Node, out: &mut Out) {
             out.required(l, "location.", "address");
         }
     }
-    for p in ["description", "endDate", "image", "offers", "organizer", "performer"] {
+    for p in [
+        "description",
+        "endDate",
+        "image",
+        "offers",
+        "organizer",
+        "performer",
+    ] {
         out.recommended(n, "", p);
     }
 }
@@ -696,7 +717,10 @@ mod tests {
             for text in [f.label(), f.shows(), f.slug()] {
                 assert!(!text.contains('\u{2014}'));
             }
-            assert!(f.doc_url().starts_with("https://developers.google.com/search/docs/"));
+            assert!(
+                f.doc_url()
+                    .starts_with("https://developers.google.com/search/docs/")
+            );
         }
     }
 }

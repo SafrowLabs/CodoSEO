@@ -7,6 +7,7 @@ pub mod check;
 pub mod crawl;
 pub mod crawl_settings;
 pub mod graph;
+pub mod list_check;
 pub mod output;
 pub mod page;
 pub mod pattern;

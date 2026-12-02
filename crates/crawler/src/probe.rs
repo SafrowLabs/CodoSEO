@@ -433,9 +433,9 @@ fn probe_fetch(
                     (FetchErrorKind::TooManyRedirects, chain.len())
                 }
                 FetchError::Blocked(_) => (FetchErrorKind::Blocked, 0),
-                FetchError::InvalidRedirect { .. } | FetchError::Client(_) => {
-                    (FetchErrorKind::Other, 0)
-                }
+                FetchError::InvalidRedirect { .. }
+                | FetchError::RedirectTooLong { .. }
+                | FetchError::Client(_) => (FetchErrorKind::Other, 0),
             };
             return ProbeFetch {
                 error: Some(error),
@@ -640,6 +640,7 @@ pub async fn probe_page(
         duration_ms: 0,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
         structured: Default::default(),
     };

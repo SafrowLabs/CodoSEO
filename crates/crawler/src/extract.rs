@@ -23,7 +23,7 @@ use codoseo_core::page::{
     AiMeta, JsonLdStatus, MountPoint, OgTags, PageFields, PageFlags, RawSignals,
 };
 use codoseo_core::structured::ItemReport;
-use codoseo_core::url::normalize;
+use codoseo_core::url::{MAX_URL_LEN, normalize, too_long, url_hash};
 use encoding_rs::{Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use lol_html::html_content::{Element, EndTag};
 use lol_html::{AsciiCompatibleEncoding, HandlerResult, HtmlRewriter, Settings, doc_text, element};
@@ -33,13 +33,18 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::structured::StructuredReader;
 
-const MAX_TITLE_CHARS: usize = 1_000;
-const MAX_HEADING_CHARS: usize = 300;
+pub const MAX_TITLE_CHARS: usize = 1_000;
+pub const MAX_HEADING_CHARS: usize = 300;
 const MAX_ANCHOR_CHARS: usize = 200;
-const MAX_HEADINGS: usize = 50;
+pub const MAX_HEADINGS: usize = 50;
 const MAX_LINKS: usize = 5_000;
+/// `hreflang` alternates kept per page: more languages and regions than real sites list (the
+/// largest have a hundred or so).
+pub const MAX_HREFLANG: usize = 200;
+/// The longest `hreflang` value kept, in characters (a language-region code is a few).
+pub const MAX_HREFLANG_CODE: usize = 35;
 /// Bot-named robots metas kept per page.
-const MAX_BOT_META: usize = 16;
+pub const MAX_BOT_META: usize = 16;
 /// Robots-style meta names read besides every registry token (lower-cased).
 const BOT_META_NAMES: [&str; 8] = [
     "googlebot",
@@ -103,6 +108,11 @@ pub struct Extracted {
     /// [`codoseo_core::structured`]); `fields.structured` has the summary.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub structured: Vec<ItemReport>,
+    /// Links, resources, canonical and hreflang targets left out for being longer than
+    /// [`codoseo_core::url::MAX_URL_LEN`], by URL hash (each
+    /// once per page): counted, never kept or queued.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub too_long: Vec<u64>,
 }
 
 /// Extracts everything from a complete body in one call.
@@ -908,7 +918,9 @@ impl State {
                     self.meta_description = content()
                 }
                 "referrer" => self.referrer_meta |= content().is_some_and(|c| !c.is_empty()),
-                "robots" => self.meta_robots.extend(content()),
+                "robots" if self.meta_robots.len() < MAX_BOT_META => {
+                    self.meta_robots.extend(content())
+                }
                 "tdm-reservation" if self.tdm_reservation.is_none() => {
                     self.tdm_reservation = content().filter(|c| !c.is_empty())
                 }
@@ -959,10 +971,10 @@ impl State {
                 "canonical" if self.canonical_raw.is_none() => {
                     self.canonical_raw = Some(href.clone())
                 }
-                "alternate" => {
+                "alternate" if self.hreflang_raw.len() < MAX_HREFLANG => {
                     if let Some(lang) = el.get_attribute("hreflang") {
-                        self.hreflang_raw
-                            .push((lang.trim().to_owned(), href.clone()));
+                        let lang: String = lang.trim().chars().take(MAX_HREFLANG_CODE).collect();
+                        self.hreflang_raw.push((lang, href.clone()));
                     }
                 }
                 "stylesheet" => {
@@ -1108,15 +1120,33 @@ impl State {
             .base_raw
             .as_deref()
             .and_then(|b| normalize(page_url, &unescape_attribute(b)))
+            .filter(|b| !too_long(b))
             .unwrap_or_else(|| page_url.clone());
         let resolve = |raw: &str| normalize(&base, &unescape_attribute(raw));
 
         let mut flags = self.flags;
+        // Every address read from the page goes through here: one over the limit is counted (once
+        // per page) and left out. A raw value already over it is not resolved at all, so a huge
+        // `<base>` or page address with thousands of short relative links never builds thousands
+        // of huge URLs.
+        let mut too_long_seen: HashSet<u64> = HashSet::new();
+        let mut target = |raw: &str| -> Option<Url> {
+            if raw.len() > MAX_URL_LEN {
+                too_long_seen.insert(xxhash_rust::xxh3::xxh3_64(raw.as_bytes()));
+                return None;
+            }
+            let url = resolve(raw)?;
+            if too_long(&url) {
+                too_long_seen.insert(url_hash(&url));
+                return None;
+            }
+            Some(url)
+        };
         let links = self
             .links_raw
             .drain(..)
             .filter_map(|l| {
-                let url = resolve(&l.href)?;
+                let url = target(&l.href)?;
                 if l.blank_with_opener && url.origin() != page_url.origin() {
                     flags.insert(PageFlags::UNSAFE_BLANK_LINK);
                 }
@@ -1143,7 +1173,7 @@ impl State {
             .resources_raw
             .drain(..)
             .filter_map(|(raw, kind)| {
-                let url = resolve(&raw)?;
+                let url = target(&raw)?;
                 seen.insert(url.clone()).then_some(Resource { url, kind })
             })
             .collect();
@@ -1166,11 +1196,12 @@ impl State {
             meta_description: self.meta_description.take(),
             meta_robots: (!self.meta_robots.is_empty()).then(|| self.meta_robots.join(", ")),
             x_robots_tag: None,
-            canonical: self.canonical_raw.as_deref().and_then(resolve),
+            // An address over the limit reads as no address, as one that doesn't parse does.
+            canonical: self.canonical_raw.as_deref().and_then(&mut target),
             hreflang: self
                 .hreflang_raw
                 .drain(..)
-                .filter_map(|(lang, href)| Some((lang, resolve(&href)?)))
+                .filter_map(|(lang, href)| Some((lang, target(&href)?)))
                 .collect(),
             h1: std::mem::take(&mut self.h1),
             h2: std::mem::take(&mut self.h2),
@@ -1203,6 +1234,7 @@ impl State {
             links,
             resources,
             structured: structured.items,
+            too_long: too_long_seen.into_iter().collect(),
         }
     }
 }

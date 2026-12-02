@@ -159,7 +159,10 @@ fn hostile_structured_data_stays_within_a_few_megabytes() {
         r#"<script type="application/ld+json">[{}[]]</script>"#,
         "[],".repeat(80_000)
     );
-    let html = format!("<html><head>{}</head><body>x</body></html>", block.repeat(8));
+    let html = format!(
+        "<html><head>{}</head><body>x</body></html>",
+        block.repeat(8)
+    );
     let (e, peak) = peak_during(|| extract(&url, Some("text/html"), html.as_bytes()));
     assert_eq!(e.fields.jsonld, JsonLdStatus::Valid(8));
     assert!(peak < 12 * MB, "peak {} MB", peak / MB);
@@ -173,6 +176,11 @@ fn hostile_structured_data_stays_within_a_few_megabytes() {
         ));
     }
     let (e, peak) = peak_during(|| extract(&url, Some("text/html"), html.as_bytes()));
-    assert!(e.fields.structured.flags.contains(StructuredFlags::TRUNCATED));
+    assert!(
+        e.fields
+            .structured
+            .flags
+            .contains(StructuredFlags::TRUNCATED)
+    );
     assert!(peak < 16 * MB, "peak {} MB", peak / MB);
 }

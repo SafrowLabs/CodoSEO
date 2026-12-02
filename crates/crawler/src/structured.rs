@@ -334,11 +334,19 @@ impl StructuredReader {
         };
         let mut close = None;
         if closes_p(name) {
-            close = target(&self.stack, &[Tag::P], &[Tag::Button, Tag::Table, Tag::Cell, Tag::Select]);
+            close = target(
+                &self.stack,
+                &[Tag::P],
+                &[Tag::Button, Tag::Table, Tag::Cell, Tag::Select],
+            );
         }
         let more = match t {
             Tag::Li => target(&self.stack, &[Tag::Li], &[Tag::List, Tag::Table, Tag::Cell]),
-            Tag::Dt | Tag::Dd => target(&self.stack, &[Tag::Dt, Tag::Dd], &[Tag::Dl, Tag::Table, Tag::Cell]),
+            Tag::Dt | Tag::Dd => target(
+                &self.stack,
+                &[Tag::Dt, Tag::Dd],
+                &[Tag::Dl, Tag::Table, Tag::Cell],
+            ),
             Tag::Tr => target(&self.stack, &[Tag::Tr], &[Tag::Table]),
             Tag::Cell => target(&self.stack, &[Tag::Cell], &[Tag::Tr, Tag::Table]),
             Tag::Section => target(&self.stack, &[Tag::Section], &[Tag::Table]),
@@ -434,7 +442,8 @@ impl StructuredReader {
                 for t in types.split_ascii_whitespace().take(8) {
                     if !t.contains(':') {
                         // `Product` or `/Product`: not an absolute address, so no type at all.
-                        self.graph.note(Unreadable::MicrodataBadType(short_text(t, 60)));
+                        self.graph
+                            .note(Unreadable::MicrodataBadType(short_text(t, 60)));
                         node.types.push(Term::Other);
                     } else if let (true, Some(local)) = (t.contains("://"), schema_local(t)) {
                         node.types.push(schema_term(local, true));
@@ -565,7 +574,13 @@ impl StructuredReader {
             .or_else(|| attr("resource"))
             .or_else(|| attr("href"))
             .or_else(|| attr("src"))
-            .or_else(|| if tag == "time" { attr("datetime") } else { None });
+            .or_else(|| {
+                if tag == "time" {
+                    attr("datetime")
+                } else {
+                    None
+                }
+            });
         match value {
             Some(v) => {
                 let v = short_text(&v, self.limits.text);

@@ -1,9 +1,9 @@
 //! The crawl summary shown at the top of a report.
 
-use codoseo_core::structured::SiteStructured;
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::report::{CrawlSummary, StatusCounts};
+use codoseo_core::structured::SiteStructured;
 
 /// Depth buckets: 0 to 9, then 10 and deeper.
 const DEPTH_BUCKETS: usize = 11;
@@ -53,6 +53,7 @@ pub(crate) fn summarise(out: &CrawlOutput) -> CrawlSummary {
             .cloned()
             .collect(),
         skipped_by_settings: out.skipped_by_settings,
+        urls_too_long: out.urls_too_long,
         robots_ignored: out
             .robots_ignored
             .as_ref()

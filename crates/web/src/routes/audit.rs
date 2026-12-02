@@ -646,6 +646,13 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
             fmt::thousands(summary.skipped_by_settings)
         ));
     }
+    // Addresses too long to follow: rare, and worth a look when it happens.
+    if summary.urls_too_long > 0 {
+        meta.push(format!(
+            "{} links too long to follow (over 2,048 characters)",
+            fmt::thousands(summary.urls_too_long)
+        ));
+    }
     if let Some(d) = crawl.duration() {
         meta.push(fmt::duration(d));
         meta.push(rate(summary.pages, d));

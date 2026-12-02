@@ -45,7 +45,14 @@ fn errors(e: &Extracted) -> Vec<String> {
             i.problems
                 .iter()
                 .filter(|p| p.kind.is_error())
-                .map(move |p| format!("{}: {} {}", p.on.as_deref().unwrap_or(&i.types), p.kind.slug(), p.subject))
+                .map(move |p| {
+                    format!(
+                        "{}: {} {}",
+                        p.on.as_deref().unwrap_or(&i.types),
+                        p.kind.slug(),
+                        p.subject
+                    )
+                })
         })
         .collect()
 }
@@ -148,7 +155,12 @@ fn real_local_business_in_microdata() {
     // A restaurant location page in Microdata: the restaurant with its address, geo and
     // opening hours, a breadcrumb in a list, and an FAQ (retired as a rich result).
     let e = fixture("local_business_microdata.html");
-    assert!(e.fields.structured.flags.contains(StructuredFlags::MICRODATA));
+    assert!(
+        e.fields
+            .structured
+            .flags
+            .contains(StructuredFlags::MICRODATA)
+    );
     let r = item(&e, "FastFoodRestaurant");
     assert_eq!(r.eligible, Feature::LocalBusiness.mask());
     assert_eq!(
@@ -218,10 +230,7 @@ fn microdata_paragraphs_close_like_in_a_browser() {
         r#"<p itemscope itemtype="https://schema.org/Person"><span itemprop="name">Ann</span>
            <div itemprop="jobTitle">Chef</div></p>"#,
     );
-    assert_eq!(
-        errors(&e),
-        [": unreadable microdata_prop_without_scope"]
-    );
+    assert_eq!(errors(&e), [": unreadable microdata_prop_without_scope"]);
 }
 
 #[test]
@@ -243,7 +252,12 @@ fn microdata_markup_that_cant_be_read() {
             "Microdata itemprop 'name' is outside any itemscope, so it belongs to no item.",
         ]
     );
-    assert!(e.fields.structured.flags.contains(StructuredFlags::UNREADABLE));
+    assert!(
+        e.fields
+            .structured
+            .flags
+            .contains(StructuredFlags::UNREADABLE)
+    );
 }
 
 #[test]
@@ -303,15 +317,23 @@ fn template_content_is_not_read() {
 fn a_hostile_page_stays_bounded() {
     let mut html = String::new();
     for _ in 0..3000 {
-        html.push_str(r#"<div itemscope itemtype="https://schema.org/Thing" itemprop="subjectOf">"#);
+        html.push_str(
+            r#"<div itemscope itemtype="https://schema.org/Thing" itemprop="subjectOf">"#,
+        );
     }
     html.push_str(&"x".repeat(2_000_000));
     let e = page(&html);
-    assert!(e.fields.structured.flags.contains(StructuredFlags::TRUNCATED));
+    assert!(
+        e.fields
+            .structured
+            .flags
+            .contains(StructuredFlags::TRUNCATED)
+    );
     assert!(e.structured.len() <= codoseo_core::structured::MAX_ITEMS_PER_PAGE);
 
     // A huge text value is kept short.
-    let mut html = String::from(r#"<div itemscope itemtype="https://schema.org/Recipe"><p itemprop="name">"#);
+    let mut html =
+        String::from(r#"<div itemscope itemtype="https://schema.org/Recipe"><p itemprop="name">"#);
     html.push_str(&"word ".repeat(400_000));
     html.push_str("</p></div>");
     let e = page(&html);
@@ -359,7 +381,9 @@ fn rdfa_without_vocab_and_open_graph() {
 #[test]
 fn jsonld_status_is_unchanged() {
     use codoseo_core::page::JsonLdStatus;
-    let e = page(r#"<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing"</script>"#);
+    let e = page(
+        r#"<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing"</script>"#,
+    );
     assert_eq!(e.fields.jsonld, JsonLdStatus::Invalid);
     assert_eq!(e.fields.structured.items, 0);
     let e = page(
@@ -383,7 +407,9 @@ fn microdata_and_json_ld_on_one_page() {
            </nav>"#,
     );
     let s = e.fields.structured;
-    assert!(s.flags.contains(StructuredFlags::JSON_LD) && s.flags.contains(StructuredFlags::MICRODATA));
+    assert!(
+        s.flags.contains(StructuredFlags::JSON_LD) && s.flags.contains(StructuredFlags::MICRODATA)
+    );
     assert_eq!(s.items, 2);
     assert!(s.is_eligible(Feature::Organization) && s.is_eligible(Feature::Breadcrumb));
     assert!(problems(&e).is_empty(), "{:?}", problems(&e));
@@ -400,5 +426,10 @@ fn problem_kinds_are_what_the_checks_read() {
     assert!(f.contains(StructuredFlags::RECOMMENDED_MISSING));
     assert!(f.contains(StructuredFlags::UNKNOWN_PROPERTY));
     assert!(!f.contains(StructuredFlags::UNKNOWN_TYPE));
-    assert!(e.structured[0].problems.iter().any(|p| p.kind == ProblemKind::RequiredMissing));
+    assert!(
+        e.structured[0]
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::RequiredMissing)
+    );
 }

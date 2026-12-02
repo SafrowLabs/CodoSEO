@@ -942,15 +942,27 @@ async fn structured_data_found_on_a_fake_site_is_checked_shown_and_exported() {
         )
         .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-    assert!(res.body.contains("Missing required properties"), "{}", res.body);
-    assert!(res.body.contains("Product: missing 'offers'"), "{}", res.body);
+    assert!(
+        res.body.contains("Missing required properties"),
+        "{}",
+        res.body
+    );
+    assert!(
+        res.body.contains("Product: missing 'offers'"),
+        "{}",
+        res.body
+    );
 
     // The audit's rich results card.
     let res = app
         .get(&format!("/s/{}/audit", site.id), Some(&cookie))
         .await;
     assert!(res.body.contains("Rich results"), "{}", res.body);
-    assert!(res.body.contains("2 of 3 pages have structured data"), "{}", res.body);
+    assert!(
+        res.body.contains("2 of 3 pages have structured data"),
+        "{}",
+        res.body
+    );
     assert!(res.body.contains("0 of 1 eligible"));
 }
 

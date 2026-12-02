@@ -56,6 +56,8 @@ pub struct Preflight {
     /// `None` when robots.txt could not be reached.
     pub robots: Option<RobotsFile>,
     pub sitemap_urls: Vec<Url>,
+    /// Sitemap entries left out for being longer than the crawl's URL limit.
+    pub sitemap_too_long: u32,
     pub sitemap: SitemapSummary,
     /// Every sitemap file discovery tried, with the URLs each listed.
     pub sitemap_files: Vec<SitemapFile>,
@@ -104,6 +106,7 @@ pub(crate) async fn preflight(
             rules,
             robots,
             sitemap_urls: Vec::new(),
+            sitemap_too_long: 0,
             sitemap: SitemapSummary::default(),
             sitemap_files: Vec::new(),
             signals: SiteSignals::default(),
@@ -143,7 +146,9 @@ pub(crate) async fn preflight(
         home_variants: Vec::new(),
     };
     let stop = match &result {
-        Err(e) => Some(StopReason::Unreachable(e.to_string())),
+        Err(e) => Some(StopReason::Unreachable(
+            crate::fetch::clip(&e.to_string(), crate::crawl::MAX_ERROR_TEXT).to_owned(),
+        )),
         Ok(res) => robots_stop(&rules, robots.as_ref()).or(match res.status {
             401 if fetcher.sends_basic_auth_to(&res.final_url) => {
                 Some(StopReason::Blocked(AUTH_REJECTED_MSG.to_owned()))
@@ -159,6 +164,7 @@ pub(crate) async fn preflight(
         rules,
         robots,
         sitemap_urls: Vec::new(),
+        sitemap_too_long: 0,
         sitemap: SitemapSummary::default(),
         sitemap_files: Vec::new(),
         signals,
@@ -178,6 +184,7 @@ pub(crate) async fn preflight(
         )
         .await;
         pre.sitemap_urls = found.urls;
+        pre.sitemap_too_long = found.too_long;
         pre.sitemap = found.summary;
         pre.sitemap_files = found.files;
         pre.files.sitemap_urls = Some(pre.sitemap.url_count);
@@ -294,6 +301,7 @@ fn sitemap_seeds(origin: &Url, rules: &RobotsRules) -> Vec<Url> {
         .sitemaps()
         .iter()
         .filter_map(|s| normalize(origin, s))
+        .filter(|u| !codoseo_core::url::too_long(u))
         .collect();
     if let Some(default) = normalize(origin, "/sitemap.xml") {
         seeds.push(default);

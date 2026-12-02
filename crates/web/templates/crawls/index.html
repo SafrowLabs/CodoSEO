@@ -5,6 +5,7 @@
     <h1>Crawls</h1>
     <span class="chip" id="crawl-total">{{ total }}</span>
     <span class="grow"></span>
+    <a class="btn" href="{{ base }}/list-checks" data-tip="Check where a list of addresses ends up, without crawling the site">Check a list of URLs</a>
     <button class="btn btn-primary" hx-post="{{ base }}/crawls" hx-swap="none" hx-disabled-elt="this"><span class="play"></span>Run crawl</button>
   </div>
   {% if let Some(note) = allowance %}<p class="page-sub" id="crawl-allowance">{{ note }}</p>{% endif %}

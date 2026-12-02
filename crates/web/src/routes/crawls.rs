@@ -366,7 +366,17 @@ async fn allowance_note(
             .unwrap_or(now);
         format!("next one available {}", until(oldest + window.window - now))
     };
-    Ok(Some(format!("{} plan: {phrase} · {when}", plan_name(plan))))
+    // List checks use the same allowance: say so when one did, so the count adds up.
+    let lists = codoseo_store::list_checks::starts_since(&state.pool, site.id, since).await?;
+    let lists = match lists {
+        0 => String::new(),
+        1 => " · 1 was a list check".to_owned(),
+        n => format!(" · {n} were list checks"),
+    };
+    Ok(Some(format!(
+        "{} plan: {phrase} · {when}{lists}",
+        plan_name(plan)
+    )))
 }
 
 fn trigger_label(t: CrawlTrigger) -> &'static str {

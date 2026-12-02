@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod frontier;
 pub mod guard;
 pub mod icon;
+pub mod list;
 pub mod llms;
 pub mod markdown;
 pub(crate) mod outbound;

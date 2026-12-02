@@ -417,12 +417,19 @@ impl Col {
                     .filter(|(t, _)| !t.is_empty())
                     .map(|(t, _)| t.clone()),
             ),
-            RichResults => joined(Feature::in_mask(p.structured.features).map(|f| f.label().to_owned())),
-            RichEligible => joined(Feature::in_mask(p.structured.eligible).map(|f| f.label().to_owned())),
+            RichResults => {
+                joined(Feature::in_mask(p.structured.features).map(|f| f.label().to_owned()))
+            }
+            RichEligible => {
+                joined(Feature::in_mask(p.structured.eligible).map(|f| f.label().to_owned()))
+            }
             TypeProblems => problems(p, &[ProblemKind::UnknownType]),
             PropertyProblems => problems(
                 p,
-                &[ProblemKind::UnknownProperty, ProblemKind::PropertyNotForType],
+                &[
+                    ProblemKind::UnknownProperty,
+                    ProblemKind::PropertyNotForType,
+                ],
             ),
             RequiredProblems => problems(p, &[ProblemKind::RequiredMissing]),
             RecommendedProblems => problems(p, &[ProblemKind::RecommendedMissing]),
