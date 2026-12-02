@@ -93,7 +93,7 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
             h("Missing or duplicate titles", "a"),
             h("Missing or duplicate descriptions", "a"),
             h("Missing H1s", "a"),
-            h("Length violations", "n0"),
+            h("Length, pixel width and heading order", "n0"),
         ],
     ),
     (
@@ -122,6 +122,7 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
             h("HTTP instead of HTTPS", "a"),
             h("Mixed content", "a"),
             h("Slow responses", "n0"),
+            h("Security headers and messy URLs", "n0"),
         ],
     ),
     (

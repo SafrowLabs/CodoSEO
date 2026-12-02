@@ -9,6 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+codoseo-checks.workspace = true
 codoseo-core.workspace = true
 codoseo-geo.workspace = true
 codoseo-notify.workspace = true

@@ -1,5 +1,5 @@
 use codoseo_core::Url;
-use codoseo_core::page::{JsonLdStatus, MountPoint, RawSignals};
+use codoseo_core::page::{JsonLdStatus, MountPoint, PageFlags, RawSignals};
 use codoseo_crawler::extract::{Extracted, Extractor, extract};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -568,4 +568,182 @@ fn main_words_count_main_article_and_role_main_once() {
     );
     assert_eq!(words("<article>x<script>y z</script></article>"), 1);
     assert_eq!(words("<p>no landmark at all</p>"), 0);
+}
+
+fn flags_of(html: &str) -> PageFlags {
+    flags_at("https://e.test/a", html)
+}
+
+fn flags_at(url: &str, html: &str) -> PageFlags {
+    extract(&page(url), Some("text/html"), html.as_bytes())
+        .fields
+        .flags
+}
+
+/// The flags for the markup only, the header policies aside.
+fn markup(f: PageFlags) -> PageFlags {
+    let mut f = f;
+    f.remove(PageFlags::NO_CSP);
+    f.remove(PageFlags::NO_REFERRER_POLICY);
+    f
+}
+
+#[test]
+fn a_clean_page_has_no_markup_flags() {
+    let html = r#"<!doctype html><html><head><title>T</title>
+        <meta name="description" content="D"><link rel="stylesheet" href="/s.css">
+        <script src="https://cdn.e.test/a.js"></script></head>
+        <body><h1>One</h1><h2>Two</h2><h3>Three</h3><h2>Four</h2>
+        <a href="https://other.test/" target="_blank" rel="noopener">o</a>
+        <a href="/same" target="_blank">same site</a>
+        <form action="/search"><input name="q"></form></body></html>"#;
+    assert_eq!(markup(flags_of(html)), PageFlags::EMPTY);
+}
+
+#[test]
+fn csp_and_referrer_policy_metas_count() {
+    let none = flags_of("<title>T</title>");
+    assert!(none.contains(PageFlags::NO_CSP) && none.contains(PageFlags::NO_REFERRER_POLICY));
+    let both = flags_of(
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+           <meta name="referrer" content="strict-origin-when-cross-origin"><title>T</title>"#,
+    );
+    assert!(!both.contains(PageFlags::NO_CSP) && !both.contains(PageFlags::NO_REFERRER_POLICY));
+    // An empty value sets nothing.
+    let empty = flags_of(r#"<meta name="referrer" content=" ">"#);
+    assert!(empty.contains(PageFlags::NO_REFERRER_POLICY));
+}
+
+#[test]
+fn a_second_meta_description_is_flagged() {
+    let one = r#"<meta name="description" content="A"><title>T</title>"#;
+    assert!(!flags_of(one).contains(PageFlags::MULTIPLE_DESCRIPTIONS));
+    let two = r#"<meta name="description" content="A"><meta name="Description" content="B">"#;
+    let e = extract(&page("https://e.test/a"), Some("text/html"), two.as_bytes());
+    assert!(e.fields.flags.contains(PageFlags::MULTIPLE_DESCRIPTIONS));
+    // The first one is still the description.
+    assert_eq!(e.fields.meta_description.as_deref(), Some("A"));
+}
+
+#[test]
+fn title_and_description_after_the_body_starts_are_outside_the_head() {
+    // Head elements with no <head> tag, and after </head> but before anything visible, are in
+    // the head as a browser builds it.
+    for html in [
+        r#"<title>T</title><meta name="description" content="D"><p>x</p>"#,
+        r#"<html><head></head><title>T</title><meta name="description" content="D"><body>x"#,
+        r#"<head><script>var a = "<div>";</script><noscript><img src="/p.gif"></noscript>
+           <template><div>t</div></template><title>T</title><meta name="description" content="D">"#,
+    ] {
+        let f = flags_of(html);
+        assert!(!f.contains(PageFlags::TITLE_OUTSIDE_HEAD), "{html}");
+        assert!(!f.contains(PageFlags::DESCRIPTION_OUTSIDE_HEAD), "{html}");
+    }
+    // A visible element or text ends the head.
+    for html in [
+        r#"<head><div>banner</div><title>T</title><meta name="description" content="D"></head>"#,
+        r#"<body><title>T</title><meta name="description" content="D">"#,
+        r#"Hello<title>T</title><meta name="description" content="D">"#,
+    ] {
+        let f = flags_of(html);
+        assert!(f.contains(PageFlags::TITLE_OUTSIDE_HEAD), "{html}");
+        assert!(f.contains(PageFlags::DESCRIPTION_OUTSIDE_HEAD), "{html}");
+    }
+    // An SVG's own <title> is not the page's.
+    let f = flags_of("<title>T</title><body><svg><title>icon</title></svg>");
+    assert!(!f.contains(PageFlags::TITLE_OUTSIDE_HEAD));
+}
+
+#[test]
+fn heading_order() {
+    let out_of_order = |html: &str| flags_of(html).contains(PageFlags::HEADINGS_OUT_OF_ORDER);
+    assert!(!out_of_order(
+        "<h1>a</h1><h2>b</h2><h3>c</h3><h2>d</h2><h3>e</h3><h4>f</h4>"
+    ));
+    // Going back up any number of levels is fine.
+    assert!(!out_of_order(
+        "<h1>a</h1><h2>b</h2><h3>c</h3><h4>d</h4><h2>e</h2>"
+    ));
+    // A skipped level.
+    assert!(out_of_order("<h1>a</h1><h3>b</h3>"));
+    assert!(out_of_order("<h1>a</h1><h2>b</h2><h4>c</h4>"));
+    // A heading before the H1.
+    assert!(out_of_order("<h2>site name</h2><h1>a</h1><h2>b</h2>"));
+    // No H1 at all is `h1_missing`'s business; only skips count then.
+    assert!(!out_of_order("<h2>a</h2><h3>b</h3>"));
+    assert!(out_of_order("<h2>a</h2><h4>b</h4>"));
+    // Headings in a template are not shown.
+    assert!(!out_of_order(
+        "<template><h3>x</h3></template><h1>a</h1><h2>b</h2>"
+    ));
+    // No headings, nothing to order.
+    assert!(!out_of_order("<p>text</p>"));
+}
+
+#[test]
+fn heading_levels_leave_the_h1_and_h2_text_as_it_was() {
+    // An H3 opened inside an unclosed H1 does not cut the H1's text short: the stored H1 (and
+    // the change detection that reads it) is the same as before the outline was tracked.
+    let e = extract(
+        &page("https://e.test/a"),
+        Some("text/html"),
+        b"<h1>Big <h3>small</h3> end</h1><h2>Two</h2>",
+    );
+    assert_eq!(e.fields.h1, vec!["Big small end"]);
+    assert_eq!(e.fields.h2, vec!["Two"]);
+}
+
+#[test]
+fn insecure_forms() {
+    let https = |html: &str| flags_at("https://e.test/a", html).contains(PageFlags::INSECURE_FORM);
+    let http = |html: &str| flags_at("http://e.test/a", html).contains(PageFlags::INSECURE_FORM);
+    assert!(!https(r#"<form action="/login" method="post"></form>"#));
+    assert!(!https(
+        r#"<form action="https://pay.test/"></form><form></form>"#
+    ));
+    assert!(https(
+        r#"<form action="http://e.test/subscribe" method="post"></form>"#
+    ));
+    assert!(https(r#"<form action=" HTTP://e.test/x"></form>"#));
+    // On an HTTP page every form sends in the clear.
+    assert!(http(r#"<form action="/login"></form>"#));
+    assert!(!http("<p>no form</p>"));
+}
+
+#[test]
+fn unsafe_cross_origin_links() {
+    let unsafe_link = |html: &str| flags_of(html).contains(PageFlags::UNSAFE_BLANK_LINK);
+    assert!(unsafe_link(
+        r#"<a href="https://other.test/" target="_blank">o</a>"#
+    ));
+    assert!(unsafe_link(
+        r#"<a href="//other.test/" target="_BLANK" rel="nofollow">o</a>"#
+    ));
+    for safe in [
+        r#"<a href="https://other.test/" target="_blank" rel="noopener">o</a>"#,
+        r#"<a href="https://other.test/" target="_blank" rel="nofollow noreferrer">o</a>"#,
+        r#"<a href="https://other.test/">same tab</a>"#,
+        r#"<a href="/inside" target="_blank">same origin</a>"#,
+        r#"<a href="https://e.test/x" target="_blank">same origin, absolute</a>"#,
+        r#"<a href="mailto:a@e.test" target="_blank">mail</a>"#,
+    ] {
+        assert!(!unsafe_link(safe), "{safe}");
+    }
+}
+
+#[test]
+fn protocol_relative_addresses() {
+    let rel = |html: &str| flags_of(html).contains(PageFlags::PROTOCOL_RELATIVE);
+    assert!(rel(r#"<script src="//cdn.test/a.js"></script>"#));
+    assert!(rel(r#"<link rel="stylesheet" href="//cdn.test/a.css">"#));
+    assert!(rel(r#"<img src=" //cdn.test/a.png">"#));
+    assert!(rel(r#"<a href="//other.test/">o</a>"#));
+    assert!(rel(r#"<iframe src="//player.test/1"></iframe>"#));
+    // dns-prefetch and preconnect only name a host; `//host` is how they are written.
+    assert!(!rel(
+        r#"<link rel="dns-prefetch" href="//s.w.org"><link rel="preconnect" href="//fonts.test">"#
+    ));
+    assert!(!rel(
+        r#"<script src="/a.js"></script><a href="https://o.test/">o</a>"#
+    ));
 }

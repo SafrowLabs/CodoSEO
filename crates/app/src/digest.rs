@@ -127,6 +127,7 @@ async fn site_digest(ctx: &JobContext, week: &SiteWeek) -> Result<SiteDigest, St
         checks_total: u32::try_from(week.latest.checks_total).unwrap_or(0),
         new_issues: titled(&week.new_issues),
         resolved_issues: titled(&week.resolved_issues),
+        added_checks_failing: u32::try_from(week.first_run.len()).unwrap_or(u32::MAX),
         changes_by_severity: SeverityCounts {
             critical: week.changes.critical,
             warning: week.changes.warning,

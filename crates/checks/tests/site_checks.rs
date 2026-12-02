@@ -3,7 +3,7 @@ mod common;
 use codoseo_checks::{MAX_INLINK_SAMPLES, check_page, run_checks};
 use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::output::{Edge, StopReason};
-use codoseo_core::page::{FetchFailure, Indexability};
+use codoseo_core::page::{FetchFailure, Indexability, PageRecord};
 use common::{home, out, pg, u};
 
 fn broken(path: &str) -> codoseo_core::page::PageRecord {
@@ -393,8 +393,8 @@ fn counts_are_in_check_id_order_and_checks_passed_follows() {
     let ids: Vec<u8> = r.counts.iter().map(|(c, _)| c.bit()).collect();
     assert!(ids.windows(2).all(|w| w[0] < w[1]));
     assert!(r.counts.iter().all(|(_, n)| *n > 0));
-    assert_eq!(r.checks_total, 51);
-    assert_eq!(usize::from(r.checks_passed), 51 - r.counts.len());
+    assert_eq!(r.checks_total, 80);
+    assert_eq!(usize::from(r.checks_passed), 80 - r.counts.len());
 }
 
 #[test]
@@ -544,4 +544,46 @@ fn hreflang_alternates_must_load_be_indexable_and_link_back() {
     assert!(!has(3, CheckId::HreflangNoReturn), "/fr names only itself");
     assert!(has(6, CheckId::HreflangInvalidCode));
     assert!(!has(1, CheckId::HreflangInvalidCode));
+}
+
+#[test]
+fn pages_with_the_same_h2_outline_are_duplicates_and_a_shared_section_is_not() {
+    let outline = |p: &mut PageRecord, h2: &[&str]| {
+        p.fields.h2 = h2.iter().map(|h| (*h).to_owned()).collect();
+    };
+    let (mut a, mut b, mut c, mut d) = (pg("/a"), pg("/b"), pg("/c"), pg("/d"));
+    // /a and /b say the same thing, case and spacing aside.
+    outline(&mut a, &["Sizes", "Delivery"]);
+    outline(&mut b, &["sizes", " Delivery "]);
+    // /c and /d open with the same template section, then go their own way.
+    outline(&mut c, &["The short version", "Trail shoes"]);
+    outline(&mut d, &["The short version", "Road shoes"]);
+    let mut o = out(vec![home(), a, b, c, d], &[(0, 1), (0, 2), (0, 3), (0, 4)]);
+    run_checks(&mut o);
+    let has = |i: usize| o.pages[i].issues.contains(CheckId::H2Duplicate);
+    assert!(has(1) && has(2));
+    assert!(
+        !has(3) && !has(4),
+        "a shared first H2 is a template, not a duplicate"
+    );
+    assert!(!has(0));
+}
+
+#[test]
+fn pages_without_h2_or_kept_out_of_search_are_not_h2_duplicates() {
+    let (mut a, mut b, mut c, mut d) = (pg("/a"), pg("/b"), pg("/c"), pg("/d"));
+    a.fields.h2.clear();
+    b.fields.h2.clear();
+    c.fields.h2 = vec!["Same".into()];
+    d.fields.h2 = vec!["Same".into()];
+    d.indexability = Indexability::Noindex;
+    let mut o = out(vec![home(), a, b, c, d], &[(0, 1), (0, 2), (0, 3), (0, 4)]);
+    run_checks(&mut o);
+    for i in 0..5 {
+        assert!(
+            !o.pages[i].issues.contains(CheckId::H2Duplicate),
+            "page {i}"
+        );
+    }
+    assert!(o.pages[1].issues.contains(CheckId::H2Missing));
 }

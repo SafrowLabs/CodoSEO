@@ -3,8 +3,11 @@
 use std::collections::HashSet;
 
 use codoseo_core::check::IssueBits;
-use codoseo_core::page::{FetchFailure, Indexability, PageFields, PageRecord, indexability};
+use codoseo_core::page::{
+    FetchFailure, Indexability, PageFields, PageFlags, PageRecord, indexability,
+};
 use codoseo_core::url::{normalize, url_hash};
+use reqwest::header::HeaderMap;
 use url::Url;
 
 use crate::extract::{Link, Resource, extract};
@@ -94,6 +97,7 @@ fn page(
         Some(body) => {
             let extracted = extract(url, res.content_type.as_deref(), body);
             record.fields = extracted.fields;
+            apply_headers(&mut record.fields.flags, &res.headers);
             (extracted.links, extracted.resources)
         }
         None => (Vec::new(), Vec::new()),
@@ -189,6 +193,53 @@ fn base_record(url: &Url, depth: Option<u16>, in_sitemap: bool) -> PageRecord {
         redirect_target: None,
         outlinks_nofollow: 0,
         error: None,
+    }
+}
+
+/// Adds what the response headers say to the flags the markup set: the security headers that
+/// are missing, and clears `NO_CSP` and `NO_REFERRER_POLICY` when a header sets the policy the
+/// page's meta tags did not. Only the presence and the value that matters are read; no header
+/// is kept.
+pub(crate) fn apply_headers(flags: &mut PageFlags, headers: &HeaderMap) {
+    let values = |name: &str| -> Vec<String> {
+        headers
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect()
+    };
+    let hsts = values("strict-transport-security").iter().any(|v| {
+        v.split(';').any(|d| {
+            d.trim()
+                .strip_prefix("max-age")
+                .and_then(|rest| rest.trim_start().strip_prefix('='))
+                .and_then(|n| n.trim().trim_matches('"').parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+        })
+    });
+    let csp = values("content-security-policy");
+    let frame_ancestors = csp.iter().any(|v| {
+        v.split(';')
+            .any(|d| d.split_ascii_whitespace().next() == Some("frame-ancestors"))
+    });
+    let nosniff = values("x-content-type-options")
+        .iter()
+        .any(|v| v.split(',').any(|t| t.trim() == "nosniff"));
+    let frame_options = !values("x-frame-options").is_empty();
+
+    flags.set(PageFlags::NO_HSTS, !hsts);
+    flags.set(PageFlags::NO_NOSNIFF, !nosniff);
+    flags.set(
+        PageFlags::NO_FRAME_PROTECTION,
+        !frame_options && !frame_ancestors,
+    );
+    if !csp.is_empty() {
+        flags.remove(PageFlags::NO_CSP);
+    }
+    if !values("referrer-policy").is_empty() {
+        flags.remove(PageFlags::NO_REFERRER_POLICY);
     }
 }
 
@@ -573,6 +624,134 @@ mod tests {
             (302, Some(FetchFailure::TooManyRedirects))
         );
         assert_eq!(many.redirect_chain.len(), 2);
+    }
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (name, value) in pairs {
+            h.append(*name, value.parse().unwrap());
+        }
+        h
+    }
+
+    fn flags_with(pairs: &[(&'static str, &'static str)], body: &[u8]) -> PageFlags {
+        let mut res = fetch_result(200, "text/html", body);
+        res.headers = headers(pairs);
+        from_fetch(
+            &u("https://e.com/"),
+            Some(0),
+            |_| false,
+            &res,
+            &scope(),
+            |_| true,
+        )[0]
+        .record
+        .fields
+        .flags
+    }
+
+    const SECURITY: [PageFlags; 5] = [
+        PageFlags::NO_HSTS,
+        PageFlags::NO_CSP,
+        PageFlags::NO_NOSNIFF,
+        PageFlags::NO_FRAME_PROTECTION,
+        PageFlags::NO_REFERRER_POLICY,
+    ];
+
+    #[test]
+    fn missing_security_headers_are_flagged() {
+        let f = flags_with(&[], b"<title>T</title>");
+        for flag in SECURITY {
+            assert!(f.contains(flag), "{flag:?}");
+        }
+    }
+
+    #[test]
+    fn present_security_headers_clear_the_flags() {
+        let f = flags_with(
+            &[
+                (
+                    "strict-transport-security",
+                    "max-age=31536000; includeSubDomains",
+                ),
+                ("content-security-policy", "default-src 'self'"),
+                ("x-content-type-options", "NoSniff"),
+                ("x-frame-options", "SAMEORIGIN"),
+                ("referrer-policy", "strict-origin-when-cross-origin"),
+            ],
+            b"<title>T</title>",
+        );
+        for flag in SECURITY {
+            assert!(!f.contains(flag), "{flag:?}");
+        }
+    }
+
+    #[test]
+    fn header_values_that_do_not_protect_still_count_as_missing() {
+        let f = flags_with(
+            &[
+                // max-age=0 tells browsers to forget HSTS.
+                ("strict-transport-security", "max-age=0"),
+                ("x-content-type-options", "sniff"),
+                ("x-frame-options", ""),
+            ],
+            b"<title>T</title>",
+        );
+        assert!(f.contains(PageFlags::NO_HSTS));
+        assert!(f.contains(PageFlags::NO_NOSNIFF));
+        assert!(f.contains(PageFlags::NO_FRAME_PROTECTION));
+    }
+
+    #[test]
+    fn csp_frame_ancestors_stands_in_for_x_frame_options() {
+        let f = flags_with(
+            &[("content-security-policy", "frame-ancestors 'self'")],
+            b"<title>T</title>",
+        );
+        assert!(!f.contains(PageFlags::NO_FRAME_PROTECTION));
+        assert!(!f.contains(PageFlags::NO_CSP));
+        // A CSP without it does not.
+        let f = flags_with(
+            &[("content-security-policy", "default-src 'self'; img-src *")],
+            b"<title>T</title>",
+        );
+        assert!(f.contains(PageFlags::NO_FRAME_PROTECTION));
+        // A report-only policy enforces nothing.
+        let f = flags_with(
+            &[(
+                "content-security-policy-report-only",
+                "frame-ancestors 'self'",
+            )],
+            b"<title>T</title>",
+        );
+        assert!(f.contains(PageFlags::NO_FRAME_PROTECTION) && f.contains(PageFlags::NO_CSP));
+    }
+
+    #[test]
+    fn meta_policies_stand_in_for_the_headers() {
+        let f = flags_with(
+            &[],
+            br#"<meta http-equiv="content-security-policy" content="default-src 'self'">
+                <meta name="referrer" content="no-referrer"><title>T</title>"#,
+        );
+        assert!(!f.contains(PageFlags::NO_CSP) && !f.contains(PageFlags::NO_REFERRER_POLICY));
+        // A CSP meta can't set frame-ancestors; browsers ignore it there.
+        assert!(f.contains(PageFlags::NO_FRAME_PROTECTION));
+    }
+
+    #[test]
+    fn a_page_without_a_body_gets_no_flags() {
+        let mut pdf = fetch_result(200, "application/pdf", b"");
+        pdf.body = None;
+        let b = &from_fetch(
+            &u("https://e.com/a.pdf"),
+            Some(1),
+            |_| false,
+            &pdf,
+            &scope(),
+            |_| true,
+        )[0];
+        assert!(b.record.fields.flags.is_empty());
     }
 
     #[test]

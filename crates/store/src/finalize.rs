@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 
 use codoseo_core::change::Change;
+use codoseo_core::check::CheckId;
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::page::{AiMeta, Indexability, PageRecord};
 use codoseo_core::report::CrawlReport;
@@ -235,6 +236,9 @@ fn build_summary(out: &CrawlOutput, report: &CrawlReport) -> serde_json::Value {
         "stop_reason": out.stop,
         "report_summary": report.summary,
         "counts": report.counts,
+        // The highest check ID this crawl ran, so a comparison with a later crawl can tell a
+        // check added since then (new to this crawl) from one that started failing.
+        "checks_through": CheckId::LAST.bit(),
     });
     // What the site policy leaves out of the score; absent without one, as before policies.
     if !report.excluded.is_empty() {
@@ -339,7 +343,7 @@ async fn copy_pages(
              meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
              word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
              inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, \
-             ai_meta) FROM STDIN WITH (FORMAT text)",
+             ai_meta, page_flags) FROM STDIN WITH (FORMAT text)",
             crate::issues::columns(""),
         ))
         .await?;
@@ -496,7 +500,7 @@ async fn copy_broken_targets(
 fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecord) {
     let fields = &p.fields;
     let [issues, issues_64, issues_128, issues_192] = crate::issues::to_db(p.issues);
-    let cols: [String; 36] = [
+    let cols: [String; 37] = [
         crawl_id.to_string(),
         site_id.to_string(),
         escape(p.url.as_str()),
@@ -538,6 +542,8 @@ fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecor
         } else {
             escape_json(&without_nul(&fields.ai))
         },
+        // The flags as a signed 32-bit integer; only the low bits are in use.
+        (fields.flags.bits() as i32).to_string(),
     ];
     buf.push_str(&cols.join("\t"));
     buf.push('\n');

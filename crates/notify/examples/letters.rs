@@ -94,6 +94,7 @@ fn main() {
                 ("Title is too long".to_owned(), 14),
             ],
             resolved_issues: vec![("Missing meta description".to_owned(), 6)],
+            added_checks_failing: 0,
             changes_by_severity: SeverityCounts {
                 critical: 1,
                 warning: 4,
