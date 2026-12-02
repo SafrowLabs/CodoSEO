@@ -283,6 +283,19 @@ pub(super) fn summary(audit: &Audit) -> Vec<(&'static str, String)> {
             ),
         );
     }
+    // Only when some address was too long to follow, so other reports read as before.
+    if s.urls_too_long > 0 {
+        rows.insert(
+            1,
+            (
+                "Too long",
+                format!(
+                    "{} URLs over 2,048 characters left out (not followed or kept)",
+                    s.urls_too_long
+                ),
+            ),
+        );
+    }
     rows
 }
 

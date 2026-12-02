@@ -103,6 +103,17 @@ fn decode_name(name: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The longest URL a crawl or list check keeps, in bytes of its normalised form: the sitemaps
+/// protocol's limit for `<loc>` ("less than 2,048 characters"), and about what browsers and
+/// search engines handle. A redirect to a longer address is not followed, and longer links,
+/// sitemap entries and other targets are left out (counted, not kept).
+pub const MAX_URL_LEN: usize = 2048;
+
+/// Whether `url` is longer than [`MAX_URL_LEN`].
+pub fn too_long(url: &Url) -> bool {
+    url.as_str().len() > MAX_URL_LEN
+}
+
 /// Stable 64-bit hash of a normalised URL.
 pub fn url_hash(url: &Url) -> u64 {
     xxh3_64(url.as_str().as_bytes())

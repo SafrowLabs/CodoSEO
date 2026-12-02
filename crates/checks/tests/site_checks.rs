@@ -628,3 +628,16 @@ fn pages_without_h2_or_kept_out_of_search_are_not_h2_duplicates() {
     }
     assert!(o.pages[1].issues.contains(CheckId::H2Missing));
 }
+
+#[test]
+fn the_summary_counts_urls_too_long_and_leaves_the_score_alone() {
+    let mut normal = out(vec![home(), pg("/a")], &[(0, 1)]);
+    let mut long = out(vec![home(), pg("/a")], &[(0, 1)]);
+    long.urls_too_long = 3;
+    let a = run_checks(&mut normal);
+    let b = run_checks(&mut long);
+    assert_eq!(a.summary.urls_too_long, 0);
+    assert_eq!(b.summary.urls_too_long, 3);
+    assert_eq!(a.health_score, b.health_score);
+    assert_eq!(a.counts, b.counts);
+}

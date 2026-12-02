@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use codoseo_core::crawl::SitemapSummary;
 use codoseo_core::sitemap::{LastmodStats, SitemapFile};
-use codoseo_core::url::{normalize, url_hash};
+use codoseo_core::url::{MAX_URL_LEN, normalize, too_long, url_hash};
 use encoding_rs::{Decoder, UTF_8};
 use flate2::read::GzDecoder;
 use quick_xml::Reader;
@@ -49,6 +49,8 @@ pub enum SitemapError {
 
 pub struct SitemapDiscovery {
     pub urls: Vec<Url>,
+    /// `<loc>` entries left out for being longer than [`MAX_URL_LEN`].
+    pub too_long: u32,
     pub summary: SitemapSummary,
     /// Every file fetched or tried, in fetch order, with the URLs each listed.
     pub files: Vec<SitemapFile>,
@@ -58,7 +60,9 @@ pub fn parse_sitemap(bytes: &[u8]) -> Result<SitemapDoc, SitemapError> {
     let mut locs = Vec::new();
     let mut lastmod = LastmodTally::new(today());
     let kind = parse_stream(bytes, |kind, loc, modified| {
-        locs.push(loc.to_owned());
+        if loc.len() <= MAX_URL_LEN {
+            locs.push(loc.to_owned());
+        }
         if kind == SitemapKind::UrlSet {
             lastmod.add(modified);
         }
@@ -172,6 +176,8 @@ fn parse_stream(
     let mut in_entry = false;
     let mut field = Field::None;
     let mut current = String::new();
+    // The value being read ran past the cap ([`push_capped`]).
+    let mut capped = false;
     // The entry being read: its `<loc>` and `<lastmod>` once each has closed.
     let mut loc: Option<String> = None;
     let mut lastmod: Option<String> = None;
@@ -202,6 +208,7 @@ fn parse_stream(
                             _ => Field::None,
                         };
                         current.clear();
+                        capped = false;
                     }
                     _ => {}
                 }
@@ -213,8 +220,12 @@ fn parse_stream(
                     _ => Err(SitemapError::NotASitemap),
                 };
             }
-            Ok(Event::Text(t)) if field != Field::None => current.push_str(&t.xml10_content()),
-            Ok(Event::CData(c)) if field != Field::None => current.push_str(&c.xml10_content()),
+            Ok(Event::Text(t)) if field != Field::None => {
+                capped |= push_capped(&mut current, &t.xml10_content());
+            }
+            Ok(Event::CData(c)) if field != Field::None => {
+                capped |= push_capped(&mut current, &c.xml10_content());
+            }
             Ok(Event::GeneralRef(r)) if field != Field::None => {
                 let ch = match r.resolve_char_ref() {
                     Ok(Some(ch)) => Some(ch),
@@ -227,11 +238,20 @@ fn parse_stream(
                         _ => None,
                     },
                 };
-                current.extend(ch);
+                if let Some(ch) = ch {
+                    capped |= push_capped(&mut current, ch.encode_utf8(&mut [0; 4]));
+                }
             }
             Ok(Event::End(_)) => {
                 if depth == 3 && field != Field::None {
-                    let value = current.trim();
+                    let mut value = current.trim();
+                    // A value cut short at the cap is passed on as over the limit, never as the
+                    // shorter address its start would read as.
+                    let over;
+                    if capped {
+                        over = TOO_LONG_LOC.get_or_init(|| "~".repeat(MAX_URL_LEN + 1));
+                        value = over.as_str();
+                    }
                     if !value.is_empty() {
                         match field {
                             Field::Loc => loc = Some(value.to_owned()),
@@ -267,6 +287,23 @@ fn parse_stream(
         on_entry(k, &l, lastmod.as_deref());
     }
     kind.ok_or(SitemapError::NotASitemap)
+}
+
+/// What a `<loc>` over [`MAX_URL_LEN`] is passed on as: longer than the limit, so every caller
+/// leaves it out.
+static TOO_LONG_LOC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Appends to a `<loc>` or `<lastmod>` being read, up to [`MAX_URL_LEN`] bytes (whitespace
+/// included), so a hostile entry can't grow a string to the file's size. True when some of
+/// `text` did not fit: the value is then over the limit.
+fn push_capped(current: &mut String, text: &str) -> bool {
+    let room = MAX_URL_LEN.saturating_sub(current.len());
+    let mut end = text.len().min(room);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    current.push_str(&text[..end]);
+    end < text.len()
 }
 
 /// Decodes bytes as UTF-8, replacing invalid sequences, so one bad byte in a
@@ -349,6 +386,7 @@ pub async fn discover(
     let mut attempts = 0usize;
     let mut failed = 0u32;
     let mut truncated = false;
+    let mut too_long_locs: u32 = 0;
     let mut dropped = false;
     let mut stopped = false;
 
@@ -408,6 +446,7 @@ pub async fn discover(
                         return true;
                     }
                     if let Some(child) = normalize(&sitemap_url, loc)
+                        && !too_long(&child)
                         && known.insert(child.as_str().to_owned())
                     {
                         queue.push_back((child, depth + 1, Some(index)));
@@ -419,6 +458,10 @@ pub async fn discover(
                     let Some(url) = normalize(&sitemap_url, loc) else {
                         return true;
                     };
+                    if loc.len() > MAX_URL_LEN || too_long(&url) {
+                        too_long_locs = too_long_locs.saturating_add(1);
+                        return true;
+                    }
                     if members < max_members {
                         members += 1;
                         file.urls.push(url.as_str().to_owned());
@@ -454,6 +497,7 @@ pub async fn discover(
     hashes.sort_unstable();
     let hash_bytes: Vec<u8> = hashes.iter().flat_map(|h| h.to_le_bytes()).collect();
     SitemapDiscovery {
+        too_long: too_long_locs,
         summary: SitemapSummary {
             files,
             url_count: urls.len() as u32,

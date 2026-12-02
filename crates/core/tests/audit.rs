@@ -23,6 +23,7 @@ fn output() -> CrawlOutput {
         duration_ms: 1500,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
     }
 }
@@ -58,6 +59,7 @@ fn audit() -> Audit {
                 no_depth: 0,
                 avg_response_ms: 120,
                 skipped_by_settings: 0,
+                urls_too_long: 0,
                 robots_ignored: None,
             },
             excluded: Default::default(),

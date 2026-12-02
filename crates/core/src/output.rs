@@ -546,6 +546,11 @@ pub struct CrawlOutput {
     /// found, never fetched, not counted against the page cap. 0 without settings.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped_by_settings: u32,
+    /// Distinct URLs found on the site (links, images, scripts, stylesheets, canonical and
+    /// hreflang targets, sitemap entries) but left out for being longer than
+    /// [`crate::url::MAX_URL_LEN`]: never fetched or kept. 0 on nearly every crawl.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub urls_too_long: u32,
     /// Set when the owner told the crawl to ignore robots.txt (a site that isn't live yet): what
     /// the file would still block. `None` on every other crawl.
     #[serde(default, skip_serializing_if = "Option::is_none")]
