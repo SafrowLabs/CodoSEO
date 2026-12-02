@@ -15,8 +15,14 @@ pub(crate) fn summarise(out: &CrawlOutput) -> CrawlSummary {
     let mut responses = 0u64;
     let mut response_ms = 0u64;
 
+    let robots_blocked: std::collections::HashSet<u64> = out
+        .robots_ignored
+        .iter()
+        .flat_map(|r| r.pages.iter().copied())
+        .collect();
     for p in &out.pages {
-        if p.indexability == Indexability::Indexable {
+        // A page robots.txt disallows is not indexable, even when the crawl was told to fetch it.
+        if p.indexability == Indexability::Indexable && !robots_blocked.contains(&p.url_hash) {
             indexable += 1;
         }
         count_status(&mut status, p);
@@ -46,6 +52,10 @@ pub(crate) fn summarise(out: &CrawlOutput) -> CrawlSummary {
             .cloned()
             .collect(),
         skipped_by_settings: out.skipped_by_settings,
+        robots_ignored: out
+            .robots_ignored
+            .as_ref()
+            .map(|r| u32::try_from(r.pages.len()).unwrap_or(u32::MAX)),
     }
 }
 

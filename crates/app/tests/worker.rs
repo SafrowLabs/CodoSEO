@@ -1222,6 +1222,7 @@ async fn heartbeats_continue_through_a_slow_probe_run() {
             ..fast_probes().probes
         },
         liveness_interval: std::time::Duration::from_millis(100),
+        ..WorkerSettings::default()
     };
     let crawl_queue = CrawlQueue::new(db.pool.clone());
     let stop = tokio_util::sync::CancellationToken::new();

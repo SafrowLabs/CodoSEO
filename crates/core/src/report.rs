@@ -44,6 +44,11 @@ pub struct CrawlSummary {
     /// without settings and in older reports.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped_by_settings: u32,
+    /// Set when the crawl ignored robots.txt because the owner asked it to: how many of the
+    /// crawled pages robots.txt disallows (they are reported as `blocked_by_robots`). `None`, and
+    /// not written, on every other crawl and in older reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robots_ignored: Option<u32>,
 }
 
 fn is_zero(n: &u32) -> bool {

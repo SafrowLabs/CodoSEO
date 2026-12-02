@@ -82,7 +82,7 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Crawl a site, run the checks and print a report
-    Crawl(crawl::CrawlArgs),
+    Crawl(Box<crawl::CrawlArgs>),
     /// Inspect one page: its fields, redirect chain and page issues
     Check(check::CheckArgs),
     /// Show a site's robots.txt, whether CodoSEObot may fetch a path and what it says to AI bots
@@ -116,7 +116,7 @@ enum Command {
 
 pub async fn run(cli: Cli) -> Outcome {
     match cli.command {
-        Command::Crawl(args) => crawl::run(args).await,
+        Command::Crawl(args) => crawl::run(*args).await,
         Command::Check(args) => check::run(args).await,
         Command::Robots(args) => robots::run(args).await,
         Command::Bots(args) => bots::run(args),

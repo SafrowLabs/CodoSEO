@@ -25,6 +25,9 @@ use crate::sitemap::discover;
 
 pub const BLOCKED_MSG: &str = "site blocked our crawler";
 pub const LOGIN_MSG: &str = "site requires a login";
+/// A 401 to a request that carried the site's basic auth: the owner's username or password is
+/// wrong, which they can fix, unlike a login wall.
+pub const AUTH_REJECTED_MSG: &str = "the site rejected the username or password (HTTP 401)";
 
 /// Response headers worth keeping from the start page: AI-use declarations.
 const SIGNAL_HEADERS: [&str; 4] = [
@@ -82,7 +85,13 @@ pub(crate) async fn preflight(
 
     let mut files = LiveFiles::default();
     on_phase(LivePhase::Robots, files);
+    // Only on the hosts the owner's access settings cover: a start page that moves to another
+    // host is crawled there under that host's robots.txt, as without the settings.
+    let scope = codoseo_core::access::AccessScope::new(&cfg.start_url, cfg.settings.subdomains);
+    let ignore_on = |url: &Url| cfg.access.ignore_robots && scope.applies(url);
     let (rules, robots) = robots_for(fetcher, limiter, &requested).await?;
+    // The owner asked to crawl past robots.txt: the file is still read and kept for the report.
+    let rules = rules.ignoring(ignore_on(&requested));
     files.robots = Some(robots.as_ref().map_or(0, |f| f.status));
     let stop = robots_stop(&rules, robots.as_ref()).or_else(|| {
         let path = path_and_query(&requested);
@@ -116,9 +125,9 @@ pub(crate) async fn preflight(
     let (rules, robots) = if final_url.origin() == requested.origin() {
         (rules, robots)
     } else {
-        let moved = robots_for(fetcher, limiter, &final_url).await?;
-        files.robots = Some(moved.1.as_ref().map_or(0, |f| f.status));
-        moved
+        let (rules, file) = robots_for(fetcher, limiter, &final_url).await?;
+        files.robots = Some(file.as_ref().map_or(0, |f| f.status));
+        (rules.ignoring(ignore_on(&final_url)), file)
     };
 
     let signals = SiteSignals {
@@ -136,6 +145,9 @@ pub(crate) async fn preflight(
     let stop = match &result {
         Err(e) => Some(StopReason::Unreachable(e.to_string())),
         Ok(res) => robots_stop(&rules, robots.as_ref()).or(match res.status {
+            401 if fetcher.sends_basic_auth_to(&res.final_url) => {
+                Some(StopReason::Blocked(AUTH_REJECTED_MSG.to_owned()))
+            }
             401 => Some(StopReason::Blocked(LOGIN_MSG.to_owned())),
             403 | 429 | 503 => Some(StopReason::Blocked(BLOCKED_MSG.to_owned())),
             _ => None,

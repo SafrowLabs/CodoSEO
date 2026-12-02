@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Args;
+use codoseo_core::access::{
+    Access, BasicAuth, Credentials, CustomHeader, Secret, user_agent_problem,
+};
 use codoseo_core::audit::{AUDIT_FORMAT_VERSION, Audit};
 use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
 use codoseo_core::crawl_settings::{CrawlSettings, QueryParams};
@@ -13,6 +16,7 @@ use codoseo_core::output::{Progress, StopReason};
 use codoseo_core::pattern::PathPattern;
 use codoseo_core::snapshot::Snapshot;
 use codoseo_crawler::crawl::crawl;
+use codoseo_crawler::preflight::AUTH_REJECTED_MSG;
 use codoseo_crawler::probe::{ProbeConfig, probe_from_env, run_probes};
 use codoseo_geo::probe::plan_probes;
 use codoseo_geo::report::{AccessReport, build_report, important_urls};
@@ -101,6 +105,22 @@ pub struct CrawlArgs {
     /// Ignore ./codoseo.toml: judge AI access under the default intent
     #[arg(long)]
     no_policy: bool,
+    /// HTTP basic auth for a site behind a password, as USER:PASS; sent only to the start host
+    /// (and its www. twin, and subdomains with --subdomains), never to other sites. Read from
+    /// CODOSEO_BASIC_AUTH when not given, to keep it out of your shell history
+    #[arg(long, value_name = "USER:PASS")]
+    basic_auth: Option<String>,
+    /// A request header for the site, as 'Name: value' (repeatable, up to 5), such as a preview
+    /// bypass token; sent only where --basic-auth is
+    #[arg(long = "header", value_name = "NAME: VALUE")]
+    headers: Vec<String>,
+    /// Fetch the pages robots.txt disallows (a staging site that blocks every robot); robots.txt
+    /// is still read, and the report still lists what it would block
+    #[arg(long)]
+    ignore_robots: bool,
+    /// The user agent on the site's own hosts (other sites still see CodoSEObot)
+    #[arg(long, value_name = "STRING")]
+    user_agent: Option<String>,
 }
 
 impl CrawlArgs {
@@ -145,6 +165,66 @@ impl CrawlArgs {
         Ok(settings)
     }
 
+    /// The access settings the flags ask for (`--basic-auth`, else `CODOSEO_BASIC_AUTH`).
+    fn access(&self) -> Result<Access, String> {
+        self.access_with(std::env::var("CODOSEO_BASIC_AUTH").ok())
+    }
+
+    fn access_with(&self, env_auth: Option<String>) -> Result<Access, String> {
+        let basic_auth = match self
+            .basic_auth
+            .clone()
+            .or(env_auth.filter(|v| !v.is_empty()))
+        {
+            None => None,
+            Some(pair) => {
+                let (user, pass) = pair.split_once(':').ok_or(
+                    "--basic-auth: write it as USER:PASS (CODOSEO_BASIC_AUTH takes the same form)",
+                )?;
+                Some(BasicAuth {
+                    username: user.to_owned(),
+                    password: Secret::new(pass),
+                })
+            }
+        };
+        let mut headers = Vec::new();
+        for h in &self.headers {
+            let (name, value) = h
+                .split_once(':')
+                .ok_or_else(|| "--header: write it as 'Name: value'".to_owned())?;
+            headers.push(CustomHeader {
+                name: name.trim().to_owned(),
+                value: Secret::new(value.trim()),
+            });
+        }
+        let credentials = Credentials {
+            basic_auth,
+            headers,
+        };
+        credentials.validate().map_err(|errors| {
+            errors
+                .iter()
+                .map(|e| {
+                    let flag = if e.field == "basic_auth" {
+                        "basic-auth"
+                    } else {
+                        "header"
+                    };
+                    format!("--{flag}: {}", e.message)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        if let Some(why) = self.user_agent.as_deref().and_then(user_agent_problem) {
+            return Err(format!("--user-agent: {why}"));
+        }
+        Ok(Access {
+            credentials,
+            ignore_robots: self.ignore_robots,
+            user_agent: self.user_agent.clone(),
+        })
+    }
+
     fn config(&self) -> Result<CrawlConfig, String> {
         Ok(CrawlConfig {
             start_url: self.url.clone(),
@@ -162,6 +242,8 @@ impl CrawlArgs {
             site_signals: true,
             extra_seeds: Vec::new(),
             settings: self.settings()?,
+            // The operator owns this run: no verification, private addresses allowed.
+            access: self.access()?,
         })
     }
 }
@@ -267,7 +349,9 @@ pub async fn run(args: CrawlArgs) -> Outcome {
     let important = important_urls(&out.pages, &out.origin, &Default::default());
     let mut access = build_report(&out, &important);
     if args.probes && stop_message(&out.stop).is_none() {
-        probe(&out, &mut access).await;
+        // With the site's credentials, so a site behind a password can be probed too.
+        let creds = codoseo_crawler::crawl::access_for(&cfg).ok().flatten();
+        probe(&out, &mut access, creds).await;
     }
     let ai_access = codoseo_geo::section_with(out.origin.as_str(), &access, &intent);
     let policy_section = policy.as_ref().map(|p| {
@@ -324,7 +408,11 @@ pub async fn run(args: CrawlArgs) -> Outcome {
 /// The synthetic fetch probes of up to [`PROBE_URLS`] important pages, kept in `access.probes`
 /// and judged in the findings. A site robots.txt gives no verdicts for, or with no HTML 200 page
 /// to probe, keeps the report without probes.
-async fn probe(out: &CrawlOutput, access: &mut AccessReport) {
+async fn probe(
+    out: &CrawlOutput,
+    access: &mut AccessReport,
+    creds: Option<std::sync::Arc<codoseo_crawler::fetch::FetchAccess>>,
+) {
     let robots = out
         .robots
         .as_ref()
@@ -339,6 +427,7 @@ async fn probe(out: &CrawlOutput, access: &mut AccessReport) {
             PROBE_MAX_REQUESTS,
         );
         cfg.from = probe_from_env();
+        cfg.access = creds;
         access.probes = Some(run_probes(cfg).await);
     }
 }
@@ -347,6 +436,9 @@ async fn probe(out: &CrawlOutput, access: &mut AccessReport) {
 fn stop_message(stop: &StopReason) -> Option<String> {
     match stop {
         StopReason::Unreachable(why) => Some(format!("site unreachable ({why})")),
+        StopReason::Blocked(why) if why == AUTH_REJECTED_MSG => Some(format!(
+            "crawler blocked ({why}); check --basic-auth or CODOSEO_BASIC_AUTH"
+        )),
         StopReason::Blocked(why) => Some(format!("crawler blocked ({why})")),
         StopReason::RobotsBlocked => Some("robots.txt blocks the whole site".to_owned()),
         StopReason::Completed | StopReason::PageLimit | StopReason::TimeLimit => None,
@@ -383,6 +475,87 @@ mod tests {
     #[test]
     fn no_scope_flags_means_the_default_settings() {
         assert!(config(&[]).settings.is_default());
+    }
+
+    fn args(extra: &[&str]) -> CrawlArgs {
+        #[derive(Parser)]
+        struct Wrap {
+            #[command(flatten)]
+            args: CrawlArgs,
+        }
+        let mut argv = vec!["codoseo", "http://example.com/"];
+        argv.extend_from_slice(extra);
+        Wrap::parse_from(argv).args
+    }
+
+    #[test]
+    fn access_flags_become_the_access_settings() {
+        let a = args(&[
+            "--basic-auth",
+            "preview:pa:ss",
+            "--header",
+            "X-Bypass: abc123",
+            "--header",
+            "Cookie:  s=1 ",
+            "--ignore-robots",
+            "--user-agent",
+            "MyBot/1.0",
+        ])
+        .access_with(None)
+        .unwrap();
+        let auth = a.credentials.basic_auth.unwrap();
+        assert_eq!(auth.username, "preview");
+        assert_eq!(auth.password.expose(), "pa:ss");
+        let names: Vec<(&str, &str)> = a
+            .credentials
+            .headers
+            .iter()
+            .map(|h| (h.name.as_str(), h.value.expose()))
+            .collect();
+        assert_eq!(names, [("X-Bypass", "abc123"), ("Cookie", "s=1")]);
+        assert!(a.ignore_robots);
+        assert_eq!(a.user_agent.as_deref(), Some("MyBot/1.0"));
+        // Nothing asked for, nothing changes.
+        assert!(args(&[]).access_with(None).unwrap().is_default());
+    }
+
+    #[test]
+    fn basic_auth_comes_from_the_environment_when_the_flag_is_absent() {
+        let a = args(&[]).access_with(Some("env:secret".into())).unwrap();
+        assert_eq!(a.credentials.basic_auth.unwrap().username, "env");
+        // The flag wins.
+        let a = args(&["--basic-auth", "flag:x"])
+            .access_with(Some("env:secret".into()))
+            .unwrap();
+        assert_eq!(a.credentials.basic_auth.unwrap().username, "flag");
+        assert!(
+            args(&[])
+                .access_with(Some(String::new()))
+                .unwrap()
+                .is_default()
+        );
+    }
+
+    #[test]
+    fn bad_access_flags_say_which_flag_without_the_secret() {
+        let err = args(&["--basic-auth", "nocolon"])
+            .access_with(None)
+            .unwrap_err();
+        assert!(err.contains("USER:PASS"), "{err}");
+        let err = args(&["--header", "Host: evil.example"])
+            .access_with(None)
+            .unwrap_err();
+        assert!(err.starts_with("--header:"), "{err}");
+        let err = args(&["--header", "X-A: line\u{7f}"]).access_with(None);
+        assert!(err.is_err());
+        let err = args(&["--header", "no colon"])
+            .access_with(None)
+            .unwrap_err();
+        assert!(err.contains("Name: value"), "{err}");
+        let err = args(&["--basic-auth", ":hunter2"])
+            .access_with(None)
+            .unwrap_err();
+        assert!(!err.contains("hunter2"), "{err}");
     }
 
     #[test]

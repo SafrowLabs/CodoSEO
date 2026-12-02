@@ -12,7 +12,7 @@ pub mod message;
 pub mod slack;
 pub mod webhook;
 
-pub use crypto::{ChannelKey, CryptoError};
+pub use crypto::{AccessKey, ChannelKey, CryptoError};
 pub use deliver::{ChannelKind, ChannelTarget, DeliveryError, GuardedHttp, TargetError, deliver};
 pub use email::{Email, MailError, Mailer};
 pub use letter::{Button, Group, Icon, Letter, Line, Link, Mood, Row, Score, Section, Tone};

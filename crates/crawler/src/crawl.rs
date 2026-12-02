@@ -15,13 +15,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use codoseo_core::access::AccessScope;
 use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
     CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, Progress,
-    SiteSignals, StopReason,
+    RobotsIgnored, SiteSignals, StopReason,
 };
-use codoseo_core::page::PageRecord;
+use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::sitemap::SitemapFile;
 use codoseo_core::url::{normalize, url_hash};
 use futures_util::StreamExt;
@@ -30,14 +31,16 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep_until, timeout_at};
 use url::Url;
 
-use crate::fetch::{FetchError, FetchResult, Fetcher, FetcherConfig};
+use crate::fetch::{FetchAccess, FetchError, FetchResult, Fetcher, FetcherConfig};
 use crate::frontier::{Frontier, Queued};
 use crate::icon::fetch_icon;
 use crate::llms::{LinkCheck, check_links, fetch_llms_txt};
 use crate::markdown::fetch_markdown;
 use crate::outbound::{self, Targets};
 use crate::politeness::{Limiter, retry_after_of};
-use crate::preflight::{BLOCKED_MSG, LOGIN_MSG, Preflight, fetch_tdmrep, origin_of, preflight};
+use crate::preflight::{
+    AUTH_REJECTED_MSG, BLOCKED_MSG, LOGIN_MSG, Preflight, fetch_tdmrep, origin_of, preflight,
+};
 use crate::record::{self, Built};
 use crate::robots::{RobotsRules, fetch_robots};
 use crate::scope::SiteScope;
@@ -145,6 +148,7 @@ pub async fn crawl_shared(
             signals: SiteSignals::default(),
             outbound: OutboundReport::default(),
             skipped_by_settings: 0,
+            robots_ignored: None,
         });
     };
     let Preflight {
@@ -320,7 +324,17 @@ fn fetcher_for(cfg: &CrawlConfig) -> Result<Fetcher, CrawlError> {
     fetcher_cfg.connect_timeout = fetcher_cfg.connect_timeout.min(cfg.limits.request_timeout);
     fetcher_cfg.max_redirects = cfg.limits.max_redirects;
     fetcher_cfg.max_body_bytes = cfg.limits.max_page_bytes;
+    fetcher_cfg.access = access_for(cfg)?;
     Fetcher::new(fetcher_cfg).map_err(|e| CrawlError::Client(e.to_string()))
+}
+
+/// The site's access settings ready to send, scoped to the start host (with its subdomains when
+/// the crawl settings take them in); `None` when they send nothing.
+pub fn access_for(cfg: &CrawlConfig) -> Result<Option<Arc<FetchAccess>>, CrawlError> {
+    let scope = AccessScope::new(&cfg.start_url, cfg.settings.subdomains);
+    FetchAccess::new(&cfg.access, scope)
+        .map(|a| a.map(Arc::new))
+        .map_err(CrawlError::Client)
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -384,6 +398,12 @@ struct Run {
     depth: u16,
     started: Instant,
     stop: Option<StopReason>,
+    /// The owner asked to ignore robots.txt for crawling: on the hosts `access_scope` covers only.
+    ignore_robots: bool,
+    /// The hosts the site's access settings cover (built from the configured start address).
+    access_scope: AccessScope,
+    /// Basic auth is sent to the site, so a run of 401s means it was refused.
+    basic_auth: bool,
 }
 
 impl Run {
@@ -431,6 +451,9 @@ impl Run {
             depth: 0,
             started,
             stop: None,
+            ignore_robots: cfg.access.ignore_robots,
+            access_scope: AccessScope::new(&cfg.start_url, cfg.settings.subdomains),
+            basic_auth: cfg.access.has_basic_auth(),
         }
     }
 
@@ -690,7 +713,8 @@ impl Run {
         let rules = match fetched {
             Ok(Ok((rules, _))) => rules,
             _ => RobotsRules::from_status(404),
-        };
+        }
+        .ignoring(self.ignore_robots && self.access_scope.applies(url));
         limiter.set_crawl_delay(rules.crawl_delay());
         self.host_rules.insert(key, rules);
     }
@@ -713,7 +737,9 @@ impl Run {
         if self.consecutive_failures >= self.max_failures {
             self.stop = Some(StopReason::Unreachable(self.last_error.clone()));
         } else if self.blocked_streak >= MAX_BLOCKED_STREAK {
-            let msg = if self.blocked_status == 401 {
+            let msg = if self.blocked_status == 401 && self.basic_auth {
+                AUTH_REJECTED_MSG
+            } else if self.blocked_status == 401 {
                 LOGIN_MSG
             } else {
                 BLOCKED_MSG
@@ -785,6 +811,8 @@ impl Run {
         let skipped_by_settings = u32::try_from(skipped)
             .unwrap_or(u32::MAX)
             .saturating_add(self.skipped_untracked);
+        let robots_ignored =
+            robots_ignored(&self.rules, &self.host_rules, &self.scope, &self.pages);
         CrawlOutput {
             origin,
             pages: self.pages,
@@ -797,6 +825,7 @@ impl Run {
             signals,
             outbound,
             skipped_by_settings,
+            robots_ignored,
         }
     }
 }
@@ -816,9 +845,87 @@ fn allowed_by(
     rules.allowed(url.as_str())
 }
 
+/// What robots.txt would have blocked, when the crawl ignored the site's robots.txt or a
+/// subdomain's (not when the start page moved to a host the settings don't cover): the pages
+/// fetched past a file that disallows them (an obeyed host's blocked pages are already recorded
+/// as blocked), and whether the site's own file blocks its home page.
+fn robots_ignored(
+    rules: &RobotsRules,
+    host_rules: &HashMap<String, RobotsRules>,
+    scope: &SiteScope,
+    pages: &[PageRecord],
+) -> Option<RobotsIgnored> {
+    let any = rules.is_ignored() || host_rules.values().any(RobotsRules::is_ignored);
+    any.then(|| RobotsIgnored {
+        blocks_site: rules.is_ignored() && !rules.file_allows("/"),
+        pages: pages
+            .iter()
+            .filter(|p| {
+                p.indexability != Indexability::BlockedByRobots
+                    && !file_allows(rules, host_rules, scope, &p.url)
+            })
+            .map(|p| p.url_hash)
+            .collect(),
+    })
+}
+
+/// What robots.txt itself allows for `url`, whether or not the crawl ignores it: the file of
+/// the URL's own host for a subdomain whose file was read, else the site's.
+fn file_allows(
+    rules: &RobotsRules,
+    host_rules: &HashMap<String, RobotsRules>,
+    scope: &SiteScope,
+    url: &Url,
+) -> bool {
+    if scope.is_other_host(url)
+        && let Some(r) = host_rules.get(&host_of(url))
+    {
+        return r.file_allows(url.as_str());
+    }
+    rules.file_allows(url.as_str())
+}
+
 /// The key of a host's robots.txt: the host without a leading `www.`, and the port.
 fn host_of(url: &Url) -> String {
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     format!("{host}:{}", url.port_or_known_default().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(url: &str) -> PageRecord {
+        let url = Url::parse(url).unwrap();
+        let mut p = record::robots_blocked(&url, Some(1), false);
+        p.status = 200;
+        p.indexability = Indexability::Indexable;
+        p
+    }
+
+    #[test]
+    fn pages_fetched_past_a_subdomains_robots_txt_are_still_reported() {
+        let scope =
+            SiteScope::new(&Url::parse("https://example.com/").unwrap()).with_subdomains(true);
+        // The site's own robots.txt allows everything and was not ignored; a subdomain's, which
+        // disallows /private, was.
+        let main = RobotsRules::parse(b"User-agent: *\nAllow: /\n", "CodoSEObot");
+        let mut host_rules = HashMap::new();
+        host_rules.insert(
+            "blog.example.com:443".to_owned(),
+            RobotsRules::parse(b"User-agent: *\nDisallow: /private\n", "CodoSEObot").ignoring(true),
+        );
+        let pages = [
+            page("https://example.com/"),
+            page("https://blog.example.com/private/1"),
+            page("https://blog.example.com/open"),
+        ];
+        let got = robots_ignored(&main, &host_rules, &scope, &pages).expect("reported");
+        assert!(!got.blocks_site);
+        assert_eq!(got.pages, [pages[1].url_hash]);
+        // Nothing ignored anywhere: nothing to report.
+        let obeyed: HashMap<String, RobotsRules> = HashMap::new();
+        assert_eq!(robots_ignored(&main, &obeyed, &scope, &pages), None);
+    }
 }

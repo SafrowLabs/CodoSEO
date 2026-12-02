@@ -1,5 +1,6 @@
 //! Shared types for CodoSEO. No I/O lives here.
 
+pub mod access;
 pub mod audit;
 pub mod change;
 pub mod check;

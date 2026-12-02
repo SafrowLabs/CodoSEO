@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 use codoseo_core::crawl::AddressPolicy;
-use codoseo_notify::{ChannelKey, GuardedHttp};
+use codoseo_notify::{AccessKey, ChannelKey, GuardedHttp};
 
 use crate::auth::mailer::Mailer;
 use crate::config::{Config, Mode};
@@ -22,6 +22,12 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Encrypts and decrypts alert channel targets (derived from `SECRET_KEY`).
     pub channel_key: ChannelKey,
+    /// Seals and opens the credentials in sites' access settings (derived from `SECRET_KEY`,
+    /// its own key).
+    pub access_key: AccessKey,
+    /// Which addresses a site verification check may reach: the cloud refuses private and
+    /// internal ones, as its crawls do.
+    pub verify_policy: AddressPolicy,
     /// For "Send test" and for checking a webhook address when it is saved: the same guarded
     /// client the job runner delivers with (the cloud refuses private and internal addresses,
     /// self-hosted allows them).
@@ -55,6 +61,8 @@ impl AppState {
         AppState {
             pool,
             channel_key: ChannelKey::derive(&config.secret_key),
+            access_key: AccessKey::derive(&config.secret_key),
+            verify_policy: policy,
             unsubscribe: crate::unsubscribe::Signer::derive(&config.secret_key),
             sns_certs: Arc::default(),
             notify_http: GuardedHttp::new(policy).expect("http client builds"),

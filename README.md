@@ -147,6 +147,10 @@ codoseo diff baseline.json audit.json
 | `--strip-param NAMES` | none | Drop these query parameters from every URL so variants are one page, e.g. `utm_*,sort,color` |
 | `--strip-all-params` | off | Drop every query string from URLs |
 | `--subdomains` | off | Also crawl the hosts below the start host (`blog.example.com` when starting from `example.com` or `www.example.com`); each host's robots.txt is read first |
+| `--basic-auth USER:PASS` | none | HTTP basic auth for a site behind a password (a staging site, say). Sent only to the start host, its `www.` twin and, with `--subdomains`, the hosts below it; never to another site, never across a redirect to another host, never over plain `http` when the start address is `https`. Set `CODOSEO_BASIC_AUTH=USER:PASS` instead to keep it out of your shell history |
+| `--header 'Name: value'` | none | A request header for the site, such as a preview bypass token (`x-vercel-protection-bypass: ...`); repeatable, up to 5. Sent where `--basic-auth` is. `Host`, `Authorization`, `User-Agent`, `Proxy-*`, `Sec-*` and other framing headers are refused |
+| `--ignore-robots` | off | Fetch the pages robots.txt disallows (a staging site that blocks every robot). robots.txt is still read, and the report still lists every page it would block (`blocked_by_robots`, `robots_blocks_site`) so you know what to change before launch |
+| `--user-agent STRING` | CodoSEObot | The user agent sent to the site's own hosts; link checks on other sites keep CodoSEObot |
 | `--format table\|json\|md\|csv\|sarif\|github` | table | Output format (`sarif`: SARIF 2.1.0 for code scanning; `github`: GitHub Actions annotations) |
 | `-o FILE` | — | Write output to a file |
 | `--save FILE` | — | Also write the report to FILE in the format its extension names (`.json`, `.sarif`, `.md`, `.csv`, `.txt`); repeatable |
@@ -442,7 +446,7 @@ The score is 0–100 and reads only the SEO checks: the 80 standard ones and the
 
 CodoSEO identifies itself as `CodoSEObot/0.1 (+https://codoseo.com/bot)`. It:
 
-- Fetches and obeys `robots.txt` before starting the crawl
+- Fetches and obeys `robots.txt` before starting the crawl (unless you pass `--ignore-robots` for a site you own; the hosted app offers the same only on a site you have verified)
 - Respects the `Crawl-delay` directive
 - Slows down automatically on `429 Too Many Requests` and `503 Service Unavailable`
 - Refuses to crawl private/internal IP ranges (SSRF protection)

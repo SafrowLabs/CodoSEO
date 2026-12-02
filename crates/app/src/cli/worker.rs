@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::jobs::{JobContext, job_loop};
 use crate::worker::{
-    DEFAULT_MEMORY_BUDGET, address_policy_from_env, requeue_stale_sweep, worker_loop,
+    DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, requeue_stale_sweep,
+    worker_loop,
 };
 
 use super::web::{mailer_for, start_metrics, warn_if_dev_secret_key};
@@ -71,6 +72,7 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         &worker_id,
         DEFAULT_MEMORY_BUDGET,
         address_policy_from_env(),
+        WorkerSettings::from_env(&config.secret_key),
         shutdown,
     )
     .await;
