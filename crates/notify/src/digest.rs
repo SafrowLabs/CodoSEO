@@ -49,6 +49,9 @@ pub struct SiteDigest {
     pub new_issues: Vec<(String, u32)>,
     /// The reverse: failing a week ago, passing now.
     pub resolved_issues: Vec<(String, u32)>,
+    /// Checks added to CodoSEO since a week ago that fail now. They are not new issues and the
+    /// score change leaves them out, so the week reads as what changed on the site.
+    pub added_checks_failing: u32,
     pub changes_by_severity: SeverityCounts,
     /// The most severe changes of the week (a handful, not all of them).
     pub top_changes: Vec<AlertItem>,
@@ -80,6 +83,21 @@ impl SiteDigest {
             None => self.score.to_string(),
             Some(0) => format!("{} (no change)", self.score),
             Some(d) => format!("{} ({d:+})", self.score),
+        }
+    }
+
+    /// "3 checks added this week found issues. They are not counted as new issues or in the
+    /// score change."; `None` when no added check fails.
+    pub fn added_checks_line(&self) -> Option<String> {
+        match self.added_checks_failing {
+            0 => None,
+            1 => Some(
+                "1 check added this week found an issue. It is not counted as a new issue or in the score change."
+                    .to_owned(),
+            ),
+            n => Some(format!(
+                "{n} checks added this week found issues. They are not counted as new issues or in the score change."
+            )),
         }
     }
 
@@ -185,7 +203,14 @@ impl DigestView {
                 Section {
                     heading: site.domain.clone(),
                     aside: Some(site.score_label()),
-                    lines: vec![site.headline(), site.changes_line()],
+                    lines: [
+                        Some(site.headline()),
+                        Some(site.changes_line()),
+                        site.added_checks_line(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
                     groups,
                     more: (site.more_changes() > 0)
                         .then(|| format!("and {} more", site.more_changes())),

@@ -43,6 +43,7 @@ pub fn pg(path: &str) -> PageRecord {
             canonical: Some(url.clone()),
             hreflang: vec![("en".into(), url)],
             h1: vec![format!("Heading {path}")],
+            h2: vec![format!("Section {path}")],
             word_count: 400,
             content_hash: xxh(path),
             og: OgTags {

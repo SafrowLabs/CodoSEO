@@ -117,7 +117,7 @@ impl<B: Backend + 'static> CodoseoMcp<B> {
     }
 
     #[tool(
-        description = "Crawl a site and run the ~40 SEO checks. Returns the summary \
+        description = "Crawl a site and run the 80 SEO checks. Returns the summary \
             (score, failing checks, example URLs) if the crawl finishes while waiting; \
             otherwise returns {\"status\":\"running\",\"audit_id\":...} and the caller \
             should poll get_audit with that id."

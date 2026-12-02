@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use codoseo_core::check::CheckId;
+use codoseo_core::report::ExcludedCounts;
 use serde::Deserialize;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
@@ -23,6 +25,30 @@ pub struct CrawlStats {
     pub checks_total: i16,
     /// Failing checks as `(slug, affected pages)`, in the order the crawl stored them.
     pub counts: Vec<(String, u32)>,
+    /// The highest check ID the crawl ran; `None` for a crawl stored before it was recorded.
+    pub checks_through: Option<u8>,
+    /// What the site policy left out of the score, and the pages the score was drawn over: what
+    /// it takes to work the score out again without some checks.
+    pub excluded: ExcludedCounts,
+    pub pages: u32,
+}
+
+impl CrawlStats {
+    /// The health score without `left_out`, from the stored counts as the crawl scored them.
+    fn score_without(&self, left_out: &[(String, u32)]) -> i16 {
+        let counts: Vec<(CheckId, u32)> = self
+            .counts
+            .iter()
+            .filter(|c| !left_out.contains(c))
+            .filter_map(|(slug, n)| {
+                let id = CheckId::from_slug(slug)?;
+                let left = n.saturating_sub(self.excluded.of(id));
+                (left > 0).then_some((id, left))
+            })
+            .collect();
+        let pages = self.pages.saturating_sub(self.excluded.pages);
+        i16::from(codoseo_checks::health_score(&counts, pages))
+    }
 }
 
 /// The week's changes, counted by severity.
@@ -51,6 +77,13 @@ pub struct SiteWeek {
     pub new_issues: Vec<(String, u32)>,
     /// Checks failing in the baseline that pass now, with the baseline's page count.
     pub resolved_issues: Vec<(String, u32)>,
+    /// Checks failing in `latest` that the baseline did not run because they were added since,
+    /// with this week's page count. They are neither new issues nor part of
+    /// [`SiteWeek::score_delta`].
+    pub first_run: Vec<(String, u32)>,
+    /// The latest score without [`SiteWeek::first_run`]'s checks, what the score delta compares
+    /// with the baseline; the latest score itself when there are none.
+    pub comparable_score: i16,
     /// Every change of the last seven days, whether or not it was also sent instantly.
     pub changes: SeverityCounts,
     /// The [`TOP_CHANGES`] most severe of them.
@@ -59,10 +92,12 @@ pub struct SiteWeek {
 
 impl SiteWeek {
     /// The health score against the baseline; `None` without one.
+    /// Checks added since the baseline are left out, so a week in which new checks start
+    /// running shows only what changed on the site.
     pub fn score_delta(&self) -> Option<i32> {
         self.baseline
             .as_ref()
-            .map(|b| i32::from(self.latest.score) - i32::from(b.score))
+            .map(|b| i32::from(self.comparable_score) - i32::from(b.score))
     }
 }
 
@@ -80,8 +115,20 @@ const CRAWL_COLUMNS: &str = "id, finished_at, health_score, checks_passed, check
        AND health_score IS NOT NULL AND checks_passed IS NOT NULL AND checks_total IS NOT NULL";
 
 #[derive(Deserialize)]
-struct CountsOnly {
+struct StoredCounts {
     counts: Vec<(String, u32)>,
+    #[serde(default)]
+    checks_through: Option<u8>,
+    #[serde(default)]
+    excluded: ExcludedCounts,
+    #[serde(default)]
+    report_summary: PagesOnly,
+}
+
+#[derive(Deserialize, Default)]
+struct PagesOnly {
+    #[serde(default)]
+    pages: u32,
 }
 
 /// Reads a crawl row. `None` when the row is incomplete or its `summary` can't be read: a
@@ -89,14 +136,17 @@ struct CountsOnly {
 /// issue look new or resolved.
 fn stats(row: CrawlRow) -> Option<CrawlStats> {
     let (crawl_id, finished_at, score, passed, total, summary) = row;
-    let counts = serde_json::from_value::<CountsOnly>(summary?).ok()?.counts;
+    let stored = serde_json::from_value::<StoredCounts>(summary?).ok()?;
     Some(CrawlStats {
         crawl_id,
         finished_at,
         score: score?,
         checks_passed: passed?,
         checks_total: total?,
-        counts: counts.into_iter().filter(|(_, n)| *n > 0).collect(),
+        counts: stored.counts.into_iter().filter(|(_, n)| *n > 0).collect(),
+        checks_through: stored.checks_through,
+        excluded: stored.excluded,
+        pages: stored.report_summary.pages,
     })
 }
 
@@ -159,9 +209,14 @@ pub async fn site_week(
     }
     .and_then(stats);
 
-    let (new_issues, resolved_issues) = match &baseline {
-        Some(base) => compare(&base.counts, &latest.counts),
-        None => (Vec::new(), Vec::new()),
+    let (new_issues, resolved_issues, first_run) = match &baseline {
+        Some(base) => compare(base, &latest.counts),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let comparable_score = if first_run.is_empty() {
+        latest.score
+    } else {
+        latest.score_without(&first_run)
     };
 
     let domain: String = sqlx::query_scalar("SELECT domain FROM sites WHERE id = $1")
@@ -220,6 +275,8 @@ pub async fn site_week(
         baseline,
         new_issues,
         resolved_issues,
+        first_run,
+        comparable_score,
         changes,
         top_changes,
     }))
@@ -228,21 +285,25 @@ pub async fn site_week(
 /// Failing checks as `(slug, pages)`.
 type Issues = Vec<(String, u32)>;
 
-/// `(new, resolved)` from two sets of failing-check counts.
-fn compare(before: &[(String, u32)], now: &[(String, u32)]) -> (Issues, Issues) {
+/// `(new, resolved, first_run)` from the baseline and the latest failing-check counts. A check
+/// failing now that the baseline did not run (added since) is `first_run`, not new. A slug this
+/// version does not know counts as new, as before; the digest drops it when it titles them.
+fn compare(base: &CrawlStats, now: &[(String, u32)]) -> (Issues, Issues, Issues) {
+    let before = &base.counts;
     let before_map: HashMap<&str, u32> = before.iter().map(|(s, n)| (s.as_str(), *n)).collect();
     let now_map: HashMap<&str, u32> = now.iter().map(|(s, n)| (s.as_str(), *n)).collect();
-    let new = now
+    let ran = |slug: &str| CheckId::from_slug(slug).is_none_or(|id| id.ran_by(base.checks_through));
+    let (new, first_run): (Issues, Issues) = now
         .iter()
         .filter(|(s, _)| !before_map.contains_key(s.as_str()))
         .cloned()
-        .collect();
+        .partition(|(s, _)| ran(s));
     let resolved = before
         .iter()
         .filter(|(s, _)| !now_map.contains_key(s.as_str()))
         .cloned()
         .collect();
-    (new, resolved)
+    (new, resolved, first_run)
 }
 
 /// The account fields the digest needs.

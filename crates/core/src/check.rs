@@ -119,6 +119,35 @@ check_ids! {
     HreflangInvalidCode = 53 => "hreflang_invalid_code",
     HreflangToBroken = 54 => "hreflang_to_broken",
     HreflangNoReturn = 55 => "hreflang_no_return",
+    UrlUppercase = 56 => "url_uppercase",
+    UrlUnderscores = 57 => "url_underscores",
+    UrlSpaces = 58 => "url_spaces",
+    UrlNonAscii = 59 => "url_non_ascii",
+    UrlRepeatedSlashes = 60 => "url_repeated_slashes",
+    UrlRepeatedPath = 61 => "url_repeated_path",
+    UrlTooLong = 62 => "url_too_long",
+    UrlParameters = 63 => "url_parameters",
+    UrlInternalSearch = 64 => "url_internal_search",
+    UrlTrackingParameters = 65 => "url_tracking_parameters",
+    HstsMissing = 66 => "hsts_missing",
+    CspMissing = 67 => "csp_missing",
+    ContentTypeOptionsMissing = 68 => "content_type_options_missing",
+    FrameOptionsMissing = 69 => "frame_options_missing",
+    ReferrerPolicyMissing = 70 => "referrer_policy_missing",
+    InsecureForm = 71 => "insecure_form",
+    UnsafeCrossOriginLinks = 72 => "unsafe_cross_origin_links",
+    ProtocolRelativeUrls = 73 => "protocol_relative_urls",
+    TitleTooWide = 74 => "title_too_wide",
+    DescriptionTooWide = 75 => "description_too_wide",
+    TitleSameAsH1 = 76 => "title_same_as_h1",
+    DescriptionMultiple = 77 => "description_multiple",
+    TitleOutsideHead = 78 => "title_outside_head",
+    DescriptionOutsideHead = 79 => "description_outside_head",
+    H1TooLong = 80 => "h1_too_long",
+    H2Missing = 81 => "h2_missing",
+    H2Duplicate = 82 => "h2_duplicate",
+    H2TooLong = 83 => "h2_too_long",
+    HeadingsOutOfOrder = 84 => "headings_out_of_order",
 }
 
 // IDs are unique, below `IssueBits::BITS` (256: every `u8`, the most `#[repr(u8)]` allows), and
@@ -155,6 +184,22 @@ impl CheckId {
     /// One of [`CheckId::POLICY`].
     pub fn is_policy(self) -> bool {
         CheckId::POLICY.contains(&self)
+    }
+
+    /// The highest check ID this version runs. A finished crawl records it (`checks_through` in
+    /// its stored summary), so a later comparison can tell a check the crawl ran and passed from
+    /// one added after it.
+    pub const LAST: CheckId = CheckId::ALL[CheckId::ALL.len() - 1];
+
+    /// The highest check ID of the crawls stored before they recorded [`CheckId::LAST`]:
+    /// `hreflang_no_return`. Every check above it was added later.
+    pub const LAST_UNRECORDED: CheckId = CheckId::HreflangNoReturn;
+
+    /// Whether a crawl that ran the checks up to `checks_through` (its recorded
+    /// [`CheckId::LAST`]; `None` for a crawl stored before that was recorded) ran this check.
+    /// A check it did not run is new to it, not newly failing.
+    pub fn ran_by(self, checks_through: Option<u8>) -> bool {
+        self.bit() <= checks_through.unwrap_or(CheckId::LAST_UNRECORDED.bit())
     }
 
     /// The bit number in `IssueBits`.

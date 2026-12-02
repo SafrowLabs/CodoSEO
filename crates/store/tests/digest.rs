@@ -4,7 +4,7 @@
 
 mod support;
 
-use codoseo_core::check::Severity;
+use codoseo_core::check::{CheckId, Severity};
 use codoseo_store::digest::{self, SiteWeek};
 use serde_json::json;
 use sqlx::PgPool;
@@ -466,4 +466,108 @@ async fn a_crawls_changes_come_most_severe_first_in_enum_order() {
         got,
         [Severity::Critical, Severity::Warning, Severity::Notice]
     );
+}
+
+/// A done crawl like [`crawl`], with the page count and the highest check it ran in its summary
+/// as a finished crawl now stores them.
+async fn crawl_with(
+    pool: &PgPool,
+    site: Uuid,
+    days_ago: f64,
+    counts: &[(CheckId, u32)],
+    pages: u32,
+    checks_through: Option<CheckId>,
+) -> i16 {
+    let finished = now() - Duration::seconds_f64(days_ago * 86_400.0);
+    let score = i16::from(codoseo_checks::health_score(counts, pages));
+    let mut summary = json!({
+        "stop_reason": {"kind": "completed"},
+        "report_summary": {"pages": pages},
+        "counts": counts.iter().map(|(c, n)| json!([c.slug(), n])).collect::<Vec<_>>(),
+    });
+    if let Some(c) = checks_through {
+        summary["checks_through"] = json!(c.bit());
+    }
+    sqlx::query(
+        "INSERT INTO crawls (site_id, domain, status, trigger, priority, queued_at, started_at, \
+                             finished_at, health_score, checks_passed, checks_total, summary) \
+         VALUES ($1, 'example.com', 'done', 'schedule', 3, $2, $2, $2, $3, 40, 80, $4)",
+    )
+    .bind(site)
+    .bind(finished)
+    .bind(score)
+    .bind(summary)
+    .execute(pool)
+    .await
+    .unwrap();
+    score
+}
+
+#[tokio::test]
+async fn checks_added_since_the_baseline_are_neither_new_issues_nor_a_score_drop() {
+    let db = TestDb::new().await;
+    let s = site(&db.pool).await;
+    // Last week's crawl, stored before crawls recorded the checks they ran.
+    let before = crawl_with(&db.pool, s, 8.0, &[(CheckId::TitleTooLong, 50)], 200, None).await;
+    // This week the site broke two pages, and the checks added since find issues too.
+    let now_counts = [
+        (CheckId::Http5xx, 2),
+        (CheckId::TitleTooLong, 50),
+        (CheckId::HstsMissing, 200),
+        (CheckId::H2Duplicate, 10),
+    ];
+    let latest = crawl_with(&db.pool, s, 0.5, &now_counts, 200, Some(CheckId::LAST)).await;
+    let w = week(&db.pool, s).await.unwrap();
+    assert_eq!(w.latest.score, latest);
+    assert_eq!(w.new_issues, vec![("http_5xx".to_owned(), 2)]);
+    assert_eq!(
+        w.first_run,
+        vec![
+            ("hsts_missing".to_owned(), 200),
+            ("h2_duplicate".to_owned(), 10)
+        ]
+    );
+    // The change compares like with like: only the 5xx costs points.
+    let like_for_like = i16::from(codoseo_checks::health_score(
+        &[(CheckId::Http5xx, 2), (CheckId::TitleTooLong, 50)],
+        200,
+    ));
+    assert_eq!(w.comparable_score, like_for_like);
+    assert_eq!(
+        w.score_delta(),
+        Some(i32::from(like_for_like) - i32::from(before))
+    );
+    assert!(
+        latest < like_for_like,
+        "the added checks do cost points now"
+    );
+}
+
+#[tokio::test]
+async fn once_the_baseline_ran_a_check_it_counts_as_usual() {
+    let db = TestDb::new().await;
+    let s = site(&db.pool).await;
+    let before = crawl_with(
+        &db.pool,
+        s,
+        8.0,
+        &[(CheckId::HstsMissing, 200)],
+        200,
+        Some(CheckId::LAST),
+    )
+    .await;
+    let latest = crawl_with(
+        &db.pool,
+        s,
+        0.5,
+        &[(CheckId::HstsMissing, 200), (CheckId::UrlSpaces, 3)],
+        200,
+        Some(CheckId::LAST),
+    )
+    .await;
+    let w = week(&db.pool, s).await.unwrap();
+    assert_eq!(w.new_issues, vec![("url_spaces".to_owned(), 3)]);
+    assert!(w.first_run.is_empty());
+    assert_eq!(w.comparable_score, latest);
+    assert_eq!(w.score_delta(), Some(i32::from(latest) - i32::from(before)));
 }

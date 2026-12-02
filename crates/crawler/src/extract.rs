@@ -19,7 +19,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use codoseo_core::output::OutboundKind;
-use codoseo_core::page::{AiMeta, JsonLdStatus, MountPoint, OgTags, PageFields, RawSignals};
+use codoseo_core::page::{
+    AiMeta, JsonLdStatus, MountPoint, OgTags, PageFields, PageFlags, RawSignals,
+};
 use codoseo_core::url::normalize;
 use encoding_rs::{Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use lol_html::html_content::{Element, EndTag};
@@ -62,6 +64,16 @@ const NOSCRIPT_JS_PHRASES: [&str; 6] = [
     "turn on javascript",
     "javascript must be enabled",
 ];
+/// The elements the HTML parser keeps in the `<head>`. Any other element (or visible text)
+/// starts the body, as it does in a browser, so a `<title>` or description meta after it is
+/// outside the head.
+const HEAD_TAGS: [&str; 13] = [
+    "html", "head", "title", "meta", "link", "base", "style", "script", "noscript", "template",
+    "basefont", "bgsound", "noframes",
+];
+/// `<link rel>` values whose address only names a host to connect to early: the scheme doesn't
+/// matter, and `//host` is the usual way to write them.
+const HOST_ONLY_RELS: [&str; 2] = ["dns-prefetch", "preconnect"];
 /// The elements client-side frameworks render into.
 const MOUNT_SELECTOR: &str = "#root, #app, #__next, #__nuxt, #___gatsby, #q-app, app-root, #svelte";
 
@@ -243,7 +255,11 @@ fn build_rewriter(
         s_mount,
         s_main,
         s_noscript,
+        s_levels,
+        s_form,
     ) = (
+        s(state),
+        s(state),
         s(state),
         s(state),
         s(state),
@@ -274,8 +290,16 @@ fn build_rewriter(
             if st.mount_open {
                 st.mount_filled = true;
             }
-            if is_block_or_break(&el.tag_name()) {
+            let tag = el.tag_name().to_ascii_lowercase();
+            if is_block_or_break(&tag) {
                 st.separate_open_text();
+            }
+            if !st.body_started
+                && st.svg_depth == 0
+                && st.skip_depth == 0
+                && !HEAD_TAGS.contains(&tag.as_str())
+            {
+                st.body_started = true;
             }
             Ok(())
         }))
@@ -307,6 +331,9 @@ fn build_rewriter(
                 return Ok(());
             }
             st.title_count = st.title_count.saturating_add(1);
+            if st.body_started {
+                st.flags.insert(PageFlags::TITLE_OUTSIDE_HEAD);
+            }
             st.title_buf = Some(String::new());
             drop(st);
             let st = Rc::clone(&s_title);
@@ -334,14 +361,30 @@ fn build_rewriter(
                 2
             };
             let mut st = s_head.borrow_mut();
+            st.heading_level(level);
             st.close_heading(); // an unclosed heading ends where the next one starts
             st.heading = Some((level, String::new()));
             drop(st);
             let st = Rc::clone(&s_head);
             on_end(el, move || st.borrow_mut().close_heading())
         }))
+        // Only the outline: the H1 and H2 text comes from the handler above, which these leave
+        // alone so the stored headings read as they always have.
+        .append_element_content_handler(element!("h3, h4, h5, h6", move |el| {
+            let level = el.tag_name().as_bytes().get(1).map_or(3, |b| b - b'0');
+            s_levels.borrow_mut().heading_level(level);
+            Ok(())
+        }))
+        .append_element_content_handler(element!("form", move |el| {
+            s_form
+                .borrow_mut()
+                .on_form(el.get_attribute("action").as_deref());
+            Ok(())
+        }))
         .append_element_content_handler(element!("a[href]", move |el| {
             let mut st = s_a.borrow_mut();
+            let href = el.get_attribute("href").unwrap_or_default();
+            st.check_protocol_relative(Some(&href));
             if st.links_raw.len() >= MAX_LINKS {
                 return Ok(());
             }
@@ -350,10 +393,17 @@ fn build_rewriter(
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             let nofollow = rel.split_ascii_whitespace().any(|r| r == "nofollow");
+            let new_tab = el
+                .get_attribute("target")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("_blank"));
+            let opener_cut = rel
+                .split_ascii_whitespace()
+                .any(|r| r == "noopener" || r == "noreferrer");
             st.links_raw.push(RawLink {
-                href: el.get_attribute("href").unwrap_or_default(),
+                href,
                 anchor: String::new(),
                 nofollow,
+                blank_with_opener: new_tab && !opener_cut,
             });
             st.anchor_open = true;
             drop(st);
@@ -367,6 +417,7 @@ fn build_rewriter(
             }
             let src = el.get_attribute("src");
             st.check_mixed(src.as_deref());
+            st.check_protocol_relative(src.as_deref());
             st.resource(src, OutboundKind::Image);
             Ok(())
         }))
@@ -374,6 +425,7 @@ fn build_rewriter(
             let mut st = s_script.borrow_mut();
             let src = el.get_attribute("src");
             st.check_mixed(src.as_deref());
+            st.check_protocol_relative(src.as_deref());
             st.resource(src.clone(), OutboundKind::Script);
             let is_jsonld = el
                 .get_attribute("type")
@@ -429,9 +481,10 @@ fn build_rewriter(
         .append_element_content_handler(element!(
             "iframe[src], video[src], audio[src], source[src], embed[src]",
             move |el| {
-                s_media
-                    .borrow_mut()
-                    .check_mixed(el.get_attribute("src").as_deref());
+                let src = el.get_attribute("src");
+                let mut st = s_media.borrow_mut();
+                st.check_mixed(src.as_deref());
+                st.check_protocol_relative(src.as_deref());
                 Ok(())
             }
         ))
@@ -459,6 +512,9 @@ struct RawLink {
     href: String,
     anchor: String,
     nofollow: bool,
+    /// `target="_blank"` without `rel="noopener"` or `noreferrer`; a problem only when the link
+    /// leads to another origin, which is known once it is resolved.
+    blank_with_opener: bool,
 }
 
 /// The most images, scripts and stylesheets kept from one page.
@@ -659,6 +715,21 @@ struct State {
     /// The open `<noscript>` block's text.
     noscript: Option<NoscriptText>,
     noscript_js: bool,
+    /// An element or text that belongs in the body has appeared: the head is over.
+    body_started: bool,
+    /// `<meta name="description">` tags seen.
+    description_count: u32,
+    /// `<meta name="referrer">` with a value.
+    referrer_meta: bool,
+    /// `<meta http-equiv="Content-Security-Policy">` with a value.
+    csp_meta: bool,
+    /// The level of the last heading (H1 to H6), 0 before the first.
+    heading_prev: u8,
+    /// A heading other than an H1 came before the first H1.
+    heading_before_h1: bool,
+    seen_h1: bool,
+    /// The markup problems found so far; `build` adds the ones it can only judge at the end.
+    flags: PageFlags,
 }
 
 impl State {
@@ -711,6 +782,14 @@ impl State {
             scripts_external: 0,
             noscript: None,
             noscript_js: false,
+            body_started: false,
+            description_count: 0,
+            referrer_meta: false,
+            csp_meta: false,
+            heading_prev: 0,
+            heading_before_h1: false,
+            seen_h1: false,
+            flags: PageFlags::EMPTY,
         }
     }
 
@@ -742,6 +821,9 @@ impl State {
         }
         if self.skip_depth > 0 {
             return;
+        }
+        if !self.body_started && self.svg_depth == 0 && raw.chars().any(|c| !c.is_whitespace()) {
+            self.body_started = true;
         }
         if let Some((_, buf)) = &mut self.heading {
             push_capped(buf, raw, MAX_HEADING_CHARS * 4);
@@ -779,10 +861,17 @@ impl State {
         };
         if let Some(name) = el.get_attribute("name") {
             let name = name.trim().to_ascii_lowercase();
+            if name == "description" {
+                self.description_count += 1;
+                if self.body_started {
+                    self.flags.insert(PageFlags::DESCRIPTION_OUTSIDE_HEAD);
+                }
+            }
             match name.as_str() {
                 "description" if self.meta_description.is_none() => {
                     self.meta_description = content()
                 }
+                "referrer" => self.referrer_meta |= content().is_some_and(|c| !c.is_empty()),
                 "robots" => self.meta_robots.extend(content()),
                 "tdm-reservation" if self.tdm_reservation.is_none() => {
                     self.tdm_reservation = content().filter(|c| !c.is_empty())
@@ -797,6 +886,12 @@ impl State {
                 }
                 _ => {}
             }
+        }
+        if el
+            .get_attribute("http-equiv")
+            .is_some_and(|h| h.trim().eq_ignore_ascii_case("content-security-policy"))
+        {
+            self.csp_meta |= content().is_some_and(|c| !c.is_empty());
         }
         if let Some(property) = el.get_attribute("property") {
             let slot = match property.trim().to_ascii_lowercase().as_str() {
@@ -817,6 +912,12 @@ impl State {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let href = el.get_attribute("href").unwrap_or_default();
+        if !rel
+            .split_ascii_whitespace()
+            .any(|r| HOST_ONLY_RELS.contains(&r))
+        {
+            self.check_protocol_relative(Some(&href));
+        }
         for r in rel.split_ascii_whitespace() {
             match r {
                 "canonical" if self.canonical_raw.is_none() => {
@@ -852,6 +953,42 @@ impl State {
             return;
         }
         self.resources_raw.push((src, kind));
+    }
+
+    /// An address that starts with `//` takes the page's scheme: plain HTTP on an HTTP page.
+    fn check_protocol_relative(&mut self, src: Option<&str>) {
+        if src.is_some_and(|s| s.trim_start().starts_with("//")) {
+            self.flags.insert(PageFlags::PROTOCOL_RELATIVE);
+        }
+    }
+
+    /// A form on an HTTP page sends over HTTP whatever its action; on an HTTPS page, only an
+    /// `http://` action does.
+    fn on_form(&mut self, action: Option<&str>) {
+        let action_http = action
+            .map(str::trim_start)
+            .and_then(|a| a.get(..5))
+            .is_some_and(|p| p.eq_ignore_ascii_case("http:"));
+        if !self.page_is_https || action_http {
+            self.flags.insert(PageFlags::INSECURE_FORM);
+        }
+    }
+
+    /// The outline so far gets a heading of `level` (1 to 6). Headings in a `<template>` aren't
+    /// shown, so they don't count.
+    fn heading_level(&mut self, level: u8) {
+        if self.skip_depth > 0 || !(1..=6).contains(&level) {
+            return;
+        }
+        if self.heading_prev != 0 && level > self.heading_prev + 1 {
+            self.flags.insert(PageFlags::HEADINGS_OUT_OF_ORDER);
+        }
+        if level == 1 {
+            self.seen_h1 = true;
+        } else if !self.seen_h1 {
+            self.heading_before_h1 = true;
+        }
+        self.heading_prev = level;
     }
 
     fn check_mixed(&mut self, src: Option<&str>) {
@@ -927,17 +1064,32 @@ impl State {
             .unwrap_or_else(|| page_url.clone());
         let resolve = |raw: &str| normalize(&base, &unescape_attribute(raw));
 
+        let mut flags = self.flags;
         let links = self
             .links_raw
             .drain(..)
             .filter_map(|l| {
+                let url = resolve(&l.href)?;
+                if l.blank_with_opener && url.origin() != page_url.origin() {
+                    flags.insert(PageFlags::UNSAFE_BLANK_LINK);
+                }
                 Some(Link {
-                    url: resolve(&l.href)?,
+                    url,
                     anchor: clean(&l.anchor, MAX_ANCHOR_CHARS),
                     nofollow: l.nofollow,
                 })
             })
             .collect();
+        flags.set(PageFlags::MULTIPLE_DESCRIPTIONS, self.description_count > 1);
+        // An H1 that some other heading comes before. A page without an H1 is `h1_missing`'s.
+        flags.set(
+            PageFlags::HEADINGS_OUT_OF_ORDER,
+            self.seen_h1 && self.heading_before_h1,
+        );
+        // The markup's answer for the two policies a meta tag can also set; the crawler clears
+        // them when a response header sets the policy (`record::apply_headers`).
+        flags.set(PageFlags::NO_CSP, !self.csp_meta);
+        flags.set(PageFlags::NO_REFERRER_POLICY, !self.referrer_meta);
 
         let mut seen = HashSet::new();
         let resources = self
@@ -994,6 +1146,7 @@ impl State {
                 mount_empty: self.mount.is_some() && !self.mount_filled,
                 noscript_js: self.noscript_js,
             },
+            flags,
         };
         Extracted {
             fields,

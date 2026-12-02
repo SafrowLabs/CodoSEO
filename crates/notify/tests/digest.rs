@@ -28,6 +28,7 @@ fn example() -> SiteDigest {
             ("Title is too long".into(), 14),
         ],
         resolved_issues: vec![("Missing meta description".into(), 6)],
+        added_checks_failing: 0,
         changes_by_severity: SeverityCounts {
             critical: 1,
             warning: 4,
@@ -65,6 +66,7 @@ fn quiet(domain: &str, score: u8, delta: Option<i32>) -> SiteDigest {
         checks_total: 40,
         new_issues: vec![],
         resolved_issues: vec![],
+        added_checks_failing: 0,
         changes_by_severity: SeverityCounts::default(),
         top_changes: vec![],
         dashboard_url: format!("https://codoseo.test/s/{domain}/audit"),
@@ -228,4 +230,33 @@ fn the_email_goes_to_the_account_with_both_parts_and_escapes_html() {
         "the logo and the mascot: {html}"
     );
     assert!(html.contains("<img src=\"https://codoseo.test/email/logo.png\""));
+}
+
+#[test]
+fn checks_added_this_week_get_one_line_and_no_new_issue_rows() {
+    assert_eq!(example().added_checks_line(), None);
+    let mut site = quiet("shop.example.org", 88, Some(0));
+    site.added_checks_failing = 4;
+    assert_eq!(
+        site.added_checks_line().as_deref(),
+        Some(
+            "4 checks added this week found issues. They are not counted as new issues or in the score change."
+        )
+    );
+    site.added_checks_failing = 1;
+    assert!(
+        site.added_checks_line()
+            .unwrap()
+            .starts_with("1 check added")
+    );
+    // The week still reads as no new issues and no score change.
+    assert_eq!(
+        site.headline(),
+        "Your site passed 40/40 checks. No new issues."
+    );
+    assert_eq!(site.score_label(), "88 (no change)");
+    let e = view(vec![site]).render().unwrap();
+    assert!(e.text.contains("1 check added this week found an issue."));
+    assert!(!e.text.contains("New issues"));
+    assert!(!e.text.contains('\u{2014}'));
 }

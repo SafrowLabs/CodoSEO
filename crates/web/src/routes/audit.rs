@@ -1195,6 +1195,7 @@ mod tests {
             counts: counts.into_iter().map(|(s, n)| (s.to_owned(), n)).collect(),
             excluded: Default::default(),
             geo: None,
+            checks_through: None,
         }
     }
 

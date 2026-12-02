@@ -5,10 +5,12 @@
 mod support;
 
 use codoseo_core::change::{Change, ChangeKind};
-use codoseo_core::check::{IssueBits, Severity};
+use codoseo_core::check::{CheckId, IssueBits, Severity};
 use codoseo_core::crawl::SitemapSummary;
 use codoseo_core::output::{CrawlOutput, Edge, LinkGraph, SiteSignals, StopReason};
-use codoseo_core::page::{AiMeta, Indexability, JsonLdStatus, OgTags, PageFields, PageRecord};
+use codoseo_core::page::{
+    AiMeta, Indexability, JsonLdStatus, OgTags, PageFields, PageFlags, PageRecord,
+};
 use codoseo_core::report::{CrawlReport, CrawlSummary};
 use codoseo_core::sitemap::{LastmodStats, SitemapFile, SitemapKind};
 use codoseo_core::url::url_hash;
@@ -80,6 +82,7 @@ fn sample_page(idx: u64) -> PageRecord {
             mixed_content: 0,
             ai: AiMeta::default(),
             raw: Default::default(),
+            flags: PageFlags::EMPTY,
         },
         inlinks: 0,
         outlinks_internal: 0,
@@ -1118,4 +1121,143 @@ async fn finalize_stores_the_dead_outbound_targets_per_page() {
             ("link".to_owned(), 404, "https://other.org/dead".to_owned()),
         ]
     );
+}
+
+#[tokio::test]
+async fn finalize_round_trips_page_flags_and_issue_bits_above_63() {
+    let db = TestDb::new().await;
+    let site_id = make_site(&db.pool, "flags.example").await;
+    let crawl_id = make_crawl(&db.pool, site_id, "flags.example").await;
+
+    let mut flagged = sample_page(1);
+    flagged.fields.flags = PageFlags::NO_HSTS
+        .union(PageFlags::HEADINGS_OUT_OF_ORDER)
+        .union(PageFlags::INSECURE_FORM);
+    flagged.issues = IssueBits::from_checks(&[
+        CheckId::TitleTooLong,
+        CheckId::UrlInternalSearch,
+        CheckId::HeadingsOutOfOrder,
+    ]);
+    let out = empty_output(vec![flagged.clone(), sample_page(2)], StopReason::Completed);
+    finalize(
+        &db.pool,
+        crawl_id,
+        site_id,
+        WORKER_ID,
+        &out,
+        &empty_report(),
+        &[],
+        None,
+    )
+    .await
+    .expect("finalize");
+
+    let (stored_flags, issues, issues_64): (i32, i64, i64) = sqlx::query_as(
+        "SELECT page_flags, issues, issues_64 FROM pages WHERE crawl_id = $1 AND url = $2",
+    )
+    .bind(crawl_id)
+    .bind(flagged.url.as_str())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored_flags as u32, flagged.fields.flags.bits());
+    assert_eq!(issues as u64, 1 << CheckId::TitleTooLong.bit());
+    assert_eq!(
+        issues_64 as u64,
+        (1 << (CheckId::UrlInternalSearch.bit() - 64))
+            | (1 << (CheckId::HeadingsOutOfOrder.bit() - 64))
+    );
+
+    // The crawl records the highest check it ran.
+    let through: Option<i64> =
+        sqlx::query_scalar("SELECT (summary->>'checks_through')::bigint FROM crawls WHERE id = $1")
+            .bind(crawl_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(through, Some(i64::from(CheckId::LAST.bit())));
+
+    let snapshot = CrawlQueue::new(db.pool.clone())
+        .previous_snapshot(site_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let back = snapshot
+        .pages
+        .iter()
+        .find(|p| p.url == flagged.url)
+        .unwrap();
+    assert_eq!(back.fields.flags, flagged.fields.flags);
+    assert_eq!(back.issues, flagged.issues);
+    let other = snapshot
+        .pages
+        .iter()
+        .find(|p| p.url != flagged.url)
+        .unwrap();
+    assert!(other.fields.flags.is_empty());
+}
+
+#[tokio::test]
+async fn a_page_stored_before_page_flags_reads_as_nothing_found() {
+    let db = TestDb::new().await;
+    let site_id = make_site(&db.pool, "old.example").await;
+    let crawl_id = make_crawl(&db.pool, site_id, "old.example").await;
+    finalize(
+        &db.pool,
+        crawl_id,
+        site_id,
+        WORKER_ID,
+        &empty_output(vec![sample_page(1)], StopReason::Completed),
+        &empty_report(),
+        &[],
+        None,
+    )
+    .await
+    .expect("finalize");
+    // A row as an older version wrote it: the column takes its default.
+    sqlx::query(
+        "INSERT INTO pages (crawl_id, site_id, url, url_hash, status, indexability) \
+         VALUES ($1, $2, 'https://example.com/old', 99, 200, 'indexable')",
+    )
+    .bind(crawl_id)
+    .bind(site_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let flags: i32 = sqlx::query_scalar("SELECT page_flags FROM pages WHERE url_hash = 99")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(flags, 0);
+    let snapshot = CrawlQueue::new(db.pool.clone())
+        .previous_snapshot(site_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let old = snapshot
+        .pages
+        .iter()
+        .find(|p| p.url.as_str() == "https://example.com/old")
+        .unwrap();
+    assert!(old.fields.flags.is_empty());
+    // Its stored issues are what it shows, and none of the checks that read the flags would
+    // fire on it even if it were judged again.
+    assert!(old.issues.is_empty());
+    let again = codoseo_checks::page_issues(old);
+    for id in [
+        CheckId::HstsMissing,
+        CheckId::CspMissing,
+        CheckId::ContentTypeOptionsMissing,
+        CheckId::FrameOptionsMissing,
+        CheckId::ReferrerPolicyMissing,
+        CheckId::InsecureForm,
+        CheckId::UnsafeCrossOriginLinks,
+        CheckId::ProtocolRelativeUrls,
+        CheckId::DescriptionMultiple,
+        CheckId::TitleOutsideHead,
+        CheckId::DescriptionOutsideHead,
+        CheckId::HeadingsOutOfOrder,
+    ] {
+        assert!(!again.contains(id), "{id:?}");
+    }
 }

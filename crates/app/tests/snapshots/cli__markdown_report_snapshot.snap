@@ -4,8 +4,8 @@ expression: out
 ---
 # CodoSEO report for http://[host]/
 
-- **Health score:** 84 / 100
-- **Checks:** 44 of 51 checks passed
+- **Health score:** 79 / 100
+- **Checks:** 67 of 80 checks passed
 - **Stop reason:** Completed
 
 ## Critical (1)
@@ -21,7 +21,7 @@ expression: out
 | Page links to a broken URL | `links_to_broken` | 1 page | http://[host]/b |
 | Page is served over HTTP | `not_https` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 
-## Notice (4)
+## Notice (10)
 
 | Check | Slug | Affected | Examples |
 |---|---|---|---|
@@ -29,6 +29,12 @@ expression: out
 | Meta description is under 70 characters | `description_too_short` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 | Page has under 200 words | `thin_content` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 | Open Graph title or image is missing | `og_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
+| Page has no Content-Security-Policy | `csp_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
+| Page has no X-Content-Type-Options: nosniff header | `content_type_options_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
+| Page has no X-Frame-Options header | `frame_options_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
+| Page has no Referrer-Policy | `referrer_policy_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
+| Title is the same as the H1 | `title_same_as_h1` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
+| H2 heading is missing | `h2_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 
 ## AI access
 

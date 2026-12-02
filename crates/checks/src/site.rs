@@ -25,6 +25,18 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
     duplicates(pages, &mut bits, CheckId::H1Duplicate, |p| {
         normalised(p.fields.h1.first().map(String::as_str))
     });
+    // Every H2 of the page, in order. A template's standard section ("Summary", "Related
+    // posts") repeats one H2 on every page by design; pages whose whole outline is the same
+    // say the same thing.
+    duplicates(pages, &mut bits, CheckId::H2Duplicate, |p| {
+        let outline: Vec<String> = p
+            .fields
+            .h2
+            .iter()
+            .filter_map(|h| normalised(Some(h)))
+            .collect();
+        (!outline.is_empty()).then_some(outline)
+    });
     duplicates(pages, &mut bits, CheckId::ContentDuplicate, |p| {
         Some(p.fields.content_hash)
     });

@@ -5,7 +5,9 @@
 use codoseo_core::check::IssueBits;
 use codoseo_core::crawl::{RobotsFile, SitemapSummary};
 use codoseo_core::output::{LiveProbe, LiveRow, SiteFault, StopReason, robots_failure};
-use codoseo_core::page::{AiMeta, Indexability, JsonLdStatus, OgTags, PageFields, PageRecord};
+use codoseo_core::page::{
+    AiMeta, Indexability, JsonLdStatus, OgTags, PageFields, PageFlags, PageRecord,
+};
 use codoseo_core::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool, Row};
@@ -344,7 +346,8 @@ impl CrawlQueue {
                     size_bytes, content_type, depth, in_sitemap, indexability::text AS indexability, \
                     title, meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
                     word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
-                    inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, ai_meta \
+                    inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, ai_meta, \
+                    page_flags \
              FROM pages WHERE crawl_id = $1",
             crate::issues::columns(""),
         ))
@@ -460,6 +463,8 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
             ai,
             // Raw-HTML signals are never stored.
             raw: Default::default(),
+            // 0, nothing found, on rows stored before the column.
+            flags: PageFlags::from_bits(row.get::<i32, _>("page_flags") as u32),
         },
         inlinks: row.get::<i32, _>("inlinks") as u32,
         outlinks_internal: row.get::<i32, _>("outlinks_internal") as u32,

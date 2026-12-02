@@ -425,3 +425,87 @@ async fn migration_0029_keeps_stored_bits_without_rewriting_pages() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn migration_0032_adds_page_flags_without_rewriting_pages() {
+    let name = format!("codoseo_test_{}", Uuid::new_v4().simple());
+    let mut admin = PgConnection::connect(&admin_url()).await.unwrap();
+    admin
+        .execute(format!(r#"CREATE DATABASE "{name}""#).as_str())
+        .await
+        .unwrap();
+    let mut url = Url::parse(&admin_url()).unwrap();
+    url.set_path(&format!("/{name}"));
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(url.as_str())
+        .await
+        .unwrap();
+
+    // Everything before 0032, then a page as the version before it wrote one.
+    let all: Migrator = sqlx::migrate!();
+    let before = Migrator {
+        migrations: Cow::Owned(
+            all.migrations
+                .iter()
+                .filter(|m| m.version < 32)
+                .cloned()
+                .collect(),
+        ),
+        ..sqlx::migrate!()
+    };
+    before.run(&pool).await.unwrap();
+    let site_id = make_site(&pool, "old.example").await;
+    let crawl_id = make_crawl(&pool, site_id, "old.example").await;
+    sqlx::query(
+        "INSERT INTO pages (crawl_id, site_id, url, url_hash, status, indexability, issues) \
+         VALUES ($1, $2, 'https://old.example/', 1, 200, 'indexable', $3)",
+    )
+    .bind(crawl_id)
+    .bind(site_id)
+    .bind(hash::to_db(1 << CheckId::TitleMissing.bit()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let file_before: i64 = sqlx::query_scalar("SELECT pg_relation_filenode('pages')::bigint")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    all.run(&pool)
+        .await
+        .expect("0032 applies over existing pages");
+
+    let file_after: i64 = sqlx::query_scalar("SELECT pg_relation_filenode('pages')::bigint")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(file_before, file_after, "the table was not rewritten");
+    let column: (String, Option<String>) = sqlx::query_as(
+        "SELECT is_nullable::text, column_default::text FROM information_schema.columns \
+         WHERE table_name = 'pages' AND column_name = 'page_flags'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(column, ("NO".to_owned(), Some("0".to_owned())));
+    let flags: i32 = sqlx::query_scalar("SELECT page_flags FROM pages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(flags, 0, "an old page reads as nothing found");
+    let detail = explorer::page(&pool, site_id, crawl_id, 1)
+        .await
+        .unwrap()
+        .expect("the page");
+    assert_eq!(
+        detail.issues,
+        IssueBits::from_checks(&[CheckId::TitleMissing])
+    );
+
+    pool.close().await;
+    admin
+        .execute(format!(r#"DROP DATABASE "{name}" WITH (FORCE)"#).as_str())
+        .await
+        .unwrap();
+}
