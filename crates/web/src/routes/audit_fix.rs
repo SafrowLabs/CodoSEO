@@ -223,7 +223,13 @@ pub fn diff_checks(previous: Option<&StoredSummary>, current: Option<&StoredSumm
         );
     }
     CheckDiff {
-        new_seo: now.difference(&before).copied().collect(),
+        // A check the previous crawl did not run (it was added since) is newly checked, not
+        // newly failing.
+        new_seo: now
+            .difference(&before)
+            .copied()
+            .filter(|id| prev.ran(*id))
+            .collect(),
         new_geo,
         fixed,
     }
@@ -853,6 +859,122 @@ pub fn seo_hint(id: CheckId) -> (&'static str, &'static str) {
             "Hreflang only counts when both pages name each other.",
             "Add a hreflang link on the target page that points back to this page.",
         ),
+        CheckId::UrlUppercase => (
+            "Web addresses are case-sensitive, so /About and /about can count as two pages, and people who type the address in lower case may land on an error.",
+            "Use lower-case addresses. 301-redirect each upper-case address to its lower-case form and update the links that point to it.",
+        ),
+        CheckId::UrlUnderscores => (
+            "Search engines read a hyphen as a space between words and an underscore as part of one word, so blue_shoes reads as one word.",
+            "Use hyphens between words in new addresses. For existing pages that already rank, change the address only with a 301 redirect from the old one.",
+        ),
+        CheckId::UrlSpaces => (
+            "A space in an address turns into %20, which looks broken when shared and can break when copied or typed.",
+            "Replace spaces in the address with hyphens, 301-redirect the old address and update the links to it.",
+        ),
+        CheckId::UrlNonAscii => (
+            "Letters outside plain English (é, ü, 東) turn into long %-codes in many places, which makes the address hard to read, share and type.",
+            "Use plain letters in addresses where you can (cafe instead of café). If the language needs its own letters, make sure every link uses one consistent form of the address.",
+        ),
+        CheckId::UrlRepeatedSlashes => (
+            "An address with // in its path is a different address from the one with a single slash, so the same page can be crawled and counted twice.",
+            "Fix the links or template that build the address with a double slash, and 301-redirect the // address to the single-slash one.",
+        ),
+        CheckId::UrlRepeatedPath => (
+            "A folder repeated in the address (/blog/blog/ or /a/b/a/b/) usually comes from a relative link that keeps adding to itself, which can create endless copies of pages.",
+            "Find the link that produces the repeated address (often a link without a leading slash) and make it absolute. Redirect the repeated address to the right page.",
+        ),
+        CheckId::UrlTooLong => (
+            "Long addresses are cut off in search results and are hard to read and share.",
+            "Keep addresses short and readable: a few words that describe the page. Change existing ones only with a 301 redirect from the old address.",
+        ),
+        CheckId::UrlParameters => (
+            "Addresses with ?parameters can make many versions of the same page (sorted, filtered, tracked), which spreads search engines' attention across copies. Pagination such as ?page=2 is fine.",
+            "Link to the clean address where you can. For filtered or sorted versions, point the canonical at the main page or set them to noindex. If these pages are meant to be found, add an exception for them in the site policy.",
+        ),
+        CheckId::UrlInternalSearch => (
+            "Pages of your own site search results can be indexed. They are thin, near-endless copies of your content, and Google asks sites to keep them out of search.",
+            "Add a noindex robots meta tag to search results pages, and don't link to search results from other pages.",
+        ),
+        CheckId::UrlTrackingParameters => (
+            "Your own pages link to your site with tracking tags such as utm_source or gclid. Each click starts a new visit in your analytics and makes extra copies of the page for search engines.",
+            "Remove the tracking parameters from links between your own pages. Keep them only on links in ads, emails and posts on other sites.",
+        ),
+        CheckId::HstsMissing => (
+            "Without the Strict-Transport-Security header, a visitor who types your address without https can be sent to the unencrypted version first, where the connection can be tampered with.",
+            "Send the header Strict-Transport-Security: max-age=31536000 on every HTTPS response (your host or CDN usually has a setting for it). Add includeSubDomains only once every subdomain works over HTTPS.",
+        ),
+        CheckId::CspMissing => (
+            "A Content-Security-Policy tells the browser which scripts and files your page may load, which limits the damage if someone manages to inject code into it.",
+            "Add a Content-Security-Policy header. Start with a report-only policy to see what your pages load, then turn it on. Your developer or host can set it.",
+        ),
+        CheckId::ContentTypeOptionsMissing => (
+            "Without X-Content-Type-Options: nosniff, a browser may guess the type of a file and run something you served as plain text as a script.",
+            "Send the header X-Content-Type-Options: nosniff on every response. Most hosts and CDNs have a setting for it.",
+        ),
+        CheckId::FrameOptionsMissing => (
+            "Another site can show your page inside a frame and trick visitors into clicking things on it (clickjacking).",
+            "Send X-Frame-Options: SAMEORIGIN, or a Content-Security-Policy header with frame-ancestors 'self'. Leave it out only on pages that are meant to be embedded.",
+        ),
+        CheckId::ReferrerPolicyMissing => (
+            "Without a referrer policy, older browsers send the full address of your page, query included, to every site you link to.",
+            "Send the header Referrer-Policy: strict-origin-when-cross-origin, or add <meta name=\"referrer\" content=\"strict-origin-when-cross-origin\"> to the page head.",
+        ),
+        CheckId::InsecureForm => (
+            "What a visitor types into this form goes over plain HTTP, where it can be read on the way. Browsers warn visitors before they send it.",
+            "Serve the page over HTTPS and make every form's action an https:// address (or a relative one on an HTTPS page).",
+        ),
+        CheckId::UnsafeCrossOriginLinks => (
+            "A link that opens another site in a new tab can, in older browsers, let that site change your page behind the visitor's back.",
+            "Add rel=\"noopener\" (or rel=\"noopener noreferrer\") to links with target=\"_blank\" that go to other sites.",
+        ),
+        CheckId::ProtocolRelativeUrls => (
+            "Addresses that start with // load over plain HTTP when the page is opened over HTTP, and are an old pattern that is no longer needed.",
+            "Write these addresses out with https:// in full.",
+        ),
+        CheckId::TitleTooWide => (
+            "Search results show about 561 pixels of a title on desktop, so the end of this one is cut off with an ellipsis.",
+            "Shorten the title, with the most important words first. The SERP preview in the URL explorer shows where it gets cut.",
+        ),
+        CheckId::DescriptionTooWide => (
+            "Search results show about 985 pixels of a description on desktop (around two lines), so the rest is cut off.",
+            "Shorten the description so its main point fits in the first two lines. The SERP preview in the URL explorer shows where it gets cut.",
+        ),
+        CheckId::TitleSameAsH1 => (
+            "The title and the main heading say exactly the same thing, which misses a chance to describe the page in a second way.",
+            "Optional: make the title the search-result version (key words first, maybe your brand at the end) and keep the heading written for the reader.",
+        ),
+        CheckId::DescriptionMultiple => (
+            "The page has more than one meta description, so search engines have to guess which one to use.",
+            "Keep one <meta name=\"description\"> in the page head. A plugin or theme often adds a second one; turn one of them off.",
+        ),
+        CheckId::TitleOutsideHead => (
+            "The title tag sits in the visible part of the page instead of the head, where browsers and search engines may not read it as the page's title.",
+            "Move the <title> into the <head>. Something before it (often a script or tag that belongs in the body) can end the head early.",
+        ),
+        CheckId::DescriptionOutsideHead => (
+            "The meta description sits in the visible part of the page instead of the head, where search engines don't read it.",
+            "Move the <meta name=\"description\"> into the <head>. Something before it (often a tag that belongs in the body) can end the head early.",
+        ),
+        CheckId::H1TooLong => (
+            "A main heading this long is hard to take in at a glance and usually tries to say too much.",
+            "Keep the H1 to a short statement of what the page is about, up to about 70 characters, and move the rest into the text below it.",
+        ),
+        CheckId::H2Missing => (
+            "Subheadings break the page into sections that readers can scan and that search and AI tools use to understand and quote it.",
+            "Add H2 subheadings for the main sections of the page.",
+        ),
+        CheckId::H2Duplicate => (
+            "These pages have exactly the same set of H2 subheadings, which usually means they say the same thing or share one template's text.",
+            "Give each page section headings that fit its own content, or merge pages that cover the same thing. A shared block's heading (a sidebar or newsletter box) is fine as long as each page also has headings of its own.",
+        ),
+        CheckId::H2TooLong => (
+            "Subheadings this long are hard to scan and read more like paragraphs.",
+            "Keep each H2 short, up to about 70 characters, and move the detail into the text below it.",
+        ),
+        CheckId::HeadingsOutOfOrder => (
+            "Headings work like an outline. Skipping a level (an H1 followed by an H3) or putting headings before the H1 makes the page harder to follow for screen readers and for search and AI tools.",
+            "Start the page's headings with the H1 and go down one level at a time (H1, H2, H3). Use CSS to change how a heading looks instead of picking a level for its size.",
+        ),
         CheckId::PolicyAddress => (
             "Your site policy names one preferred address; other forms split signals and cost a redirect hop.",
             "301-redirect every other host and trailing-slash form to the preferred one, and point canonicals and internal links straight at it.",
@@ -893,6 +1015,7 @@ mod tests {
             counts: counts.iter().map(|(s, n)| ((*s).to_owned(), *n)).collect(),
             excluded: Default::default(),
             geo,
+            checks_through: Some(CheckId::LAST.bit()),
         }
     }
 
@@ -945,6 +1068,37 @@ mod tests {
         assert!(d.new_geo.is_empty());
         assert!(d.fixed.is_empty());
         assert_eq!(d.new_seo, BTreeSet::from([CheckId::Http5xx]));
+    }
+
+    #[test]
+    fn a_check_added_since_the_previous_crawl_is_not_new() {
+        // The previous crawl was stored before crawls recorded the checks they ran.
+        let mut before = stored(&[("http_4xx", 3)], None);
+        before.checks_through = None;
+        let after = stored(
+            &[("http_4xx", 3), ("hsts_missing", 90), ("http_5xx", 1)],
+            None,
+        );
+        let d = diff_checks(Some(&before), Some(&after));
+        assert_eq!(d.new_seo, BTreeSet::from([CheckId::Http5xx]));
+        // Once a crawl has run it, the check is compared like any other.
+        let before = stored(&[("http_4xx", 3)], None);
+        let d = diff_checks(Some(&before), Some(&after));
+        assert_eq!(
+            d.new_seo,
+            BTreeSet::from([CheckId::Http5xx, CheckId::HstsMissing])
+        );
+    }
+
+    #[test]
+    fn every_check_has_its_texts() {
+        for id in CheckId::ALL {
+            let (why, fix) = seo_hint(id);
+            assert!(!why.is_empty() && !fix.is_empty(), "{id:?}");
+            for text in [why, fix, def(id).title] {
+                assert!(!text.contains('\u{2014}'), "{id:?}: no em dash in {text:?}");
+            }
+        }
     }
 
     #[test]

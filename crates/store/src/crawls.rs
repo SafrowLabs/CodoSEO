@@ -2,6 +2,7 @@
 //! in flight, history, and the manual-crawl count behind the plan allowance; plus the checked
 //! insert behind Run crawl.
 
+use codoseo_core::check::CheckId;
 use codoseo_core::output::{LiveProgress, LiveRow, Progress, StopReason};
 use codoseo_core::plan::ManualAllowance;
 use codoseo_core::report::CrawlSummary;
@@ -63,6 +64,17 @@ pub struct StoredSummary {
     /// The GEO score with its per-check breakdown, beside the crawl's `geo_score` column.
     #[serde(default)]
     pub geo: Option<GeoScore>,
+    /// The highest check ID the crawl ran; `None` for a crawl stored before it was recorded
+    /// (see [`CheckId::ran_by`]).
+    #[serde(default)]
+    pub checks_through: Option<u8>,
+}
+
+impl StoredSummary {
+    /// Whether the crawl ran `id`: a check added after it is new to it, not failing on it.
+    pub fn ran(&self, id: CheckId) -> bool {
+        id.ran_by(self.checks_through)
+    }
 }
 
 impl Crawl {

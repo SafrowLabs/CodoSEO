@@ -3,17 +3,21 @@
 //! Each check is a `fn(&PageRecord) -> bool`, kept in the file for its group:
 //!
 //! - `response.rs`: Response and Indexability checks
-//! - `onpage.rs`: title, description and H1 checks
+//! - `onpage.rs`: title, description and heading checks
 //! - `content.rs`: thin content and image alt text
 //! - `technical.rs`: Technical checks, plus the Links page checks (`no_internal_outlinks`,
 //!   `nofollow_internal_links`, `deep_page`)
+//! - `url.rs`: the page's own address (`url_*`)
+//! - `security.rs`: security headers, insecure forms, unsafe and protocol-relative links
 //! - `social.rs`: Open Graph, plus the Schema checks (`jsonld_invalid`, `hreflang_missing_self`)
 
 mod content;
 mod onpage;
 mod response;
+mod security;
 mod social;
 mod technical;
+mod url;
 
 use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::page::PageRecord;
@@ -65,7 +69,7 @@ pub fn threshold_issues(page: &PageRecord, t: &Thresholds) -> IssueBits {
 }
 
 /// Every other Page-scope check, in `CheckId` order.
-const PAGE_CHECKS: [(CheckId, PageCheck); 23] = [
+const PAGE_CHECKS: [(CheckId, PageCheck); 51] = [
     (CheckId::Http4xx, response::http_4xx),
     (CheckId::Http5xx, response::http_5xx),
     (CheckId::FetchFailed, response::fetch_failed),
@@ -92,6 +96,52 @@ const PAGE_CHECKS: [(CheckId, PageCheck); 23] = [
     (CheckId::JsonldInvalid, social::jsonld_invalid),
     (CheckId::HreflangMissingSelf, social::hreflang_missing_self),
     (CheckId::HreflangInvalidCode, social::hreflang_invalid_code),
+    (CheckId::UrlUppercase, url::url_uppercase),
+    (CheckId::UrlUnderscores, url::url_underscores),
+    (CheckId::UrlSpaces, url::url_spaces),
+    (CheckId::UrlNonAscii, url::url_non_ascii),
+    (CheckId::UrlRepeatedSlashes, url::url_repeated_slashes),
+    (CheckId::UrlRepeatedPath, url::url_repeated_path),
+    (CheckId::UrlTooLong, url::url_too_long),
+    (CheckId::UrlParameters, url::url_parameters),
+    (CheckId::UrlInternalSearch, url::url_internal_search),
+    (CheckId::UrlTrackingParameters, url::url_tracking_parameters),
+    (CheckId::HstsMissing, security::hsts_missing),
+    (CheckId::CspMissing, security::csp_missing),
+    (
+        CheckId::ContentTypeOptionsMissing,
+        security::content_type_options_missing,
+    ),
+    (
+        CheckId::FrameOptionsMissing,
+        security::frame_options_missing,
+    ),
+    (
+        CheckId::ReferrerPolicyMissing,
+        security::referrer_policy_missing,
+    ),
+    (CheckId::InsecureForm, security::insecure_form),
+    (
+        CheckId::UnsafeCrossOriginLinks,
+        security::unsafe_cross_origin_links,
+    ),
+    (
+        CheckId::ProtocolRelativeUrls,
+        security::protocol_relative_urls,
+    ),
+    (CheckId::TitleTooWide, onpage::title_too_wide),
+    (CheckId::DescriptionTooWide, onpage::description_too_wide),
+    (CheckId::TitleSameAsH1, onpage::title_same_as_h1),
+    (CheckId::DescriptionMultiple, onpage::description_multiple),
+    (CheckId::TitleOutsideHead, onpage::title_outside_head),
+    (
+        CheckId::DescriptionOutsideHead,
+        onpage::description_outside_head,
+    ),
+    (CheckId::H1TooLong, onpage::h1_too_long),
+    (CheckId::H2Missing, onpage::h2_missing),
+    (CheckId::H2TooLong, onpage::h2_too_long),
+    (CheckId::HeadingsOutOfOrder, onpage::headings_out_of_order),
 ];
 
 /// The Page-scope checks that fail on this page, under the default thresholds.

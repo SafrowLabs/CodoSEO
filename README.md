@@ -7,7 +7,7 @@
 [![License: AGPL-3.0](https://img.shields.io/crates/l/codoseo)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![CI](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml/badge.svg)](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml)
 
-CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **56 SEO checks** across response health, indexability, on-page factors, content, links, schema and more (51 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (65 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
+CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **85 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, schema and more (80 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (94 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
 
 - **A CLI** for one-off audits and CI gates (`codoseo crawl`, `codoseo diff`).
 - **A local MCP server** (`codoseo mcp`) so an AI agent such as Claude Code can audit sites from your machine.
@@ -85,7 +85,7 @@ codoseo diff baseline.json audit.json
 # CodoSEO report for https://example.com/
 
 - **Health score:** 84 / 100
-- **Checks:** 44 of 51 checks passed
+- **Checks:** 71 of 80 checks passed
 - **Stop reason:** Completed
 
 ## Critical (1)
@@ -116,7 +116,7 @@ codoseo diff baseline.json audit.json
 
 | Command | Description |
 |---|---|
-| `codoseo crawl <URL>` | Crawl a site, run the 51 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
+| `codoseo crawl <URL>` | Crawl a site, run the 80 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
 | `codoseo check <URL>` | Inspect one page: fields, raw HTML content, redirect chain, page-level issues |
 | `codoseo robots <URL>` | Show the site's `robots.txt`, test whether CodoSEObot may fetch a path and what it says to each AI bot |
 | `codoseo bots` | List the AI crawlers, fetchers and control tokens CodoSEO knows (`--format json` prints the public registry file) |
@@ -187,9 +187,9 @@ Run `codoseo <command> --help` for the full flag list.
 
 ---
 
-## The 56 SEO checks
+## The 85 SEO checks
 
-Every crawl runs the 51 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
+Every crawl runs the 80 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
 
 ### Response
 
@@ -229,6 +229,17 @@ Every crawl runs the 51 standard checks below; the 5 [site policy checks](#site-
 | Meta description is under 70 characters | N | `description_too_short` |
 | Page has more than one H1 | N | `h1_multiple` |
 | H1 is used on other pages | N | `h1_duplicate` |
+| Title is over 561 pixels wide | N | `title_too_wide` |
+| Meta description is over 985 pixels wide | N | `description_too_wide` |
+| Title is the same as the H1 | N | `title_same_as_h1` |
+| Page has more than one meta description | N | `description_multiple` |
+| Title is outside the page head | N | `title_outside_head` |
+| Meta description is outside the page head | N | `description_outside_head` |
+| H1 is over 70 characters | N | `h1_too_long` |
+| H2 heading is missing | N | `h2_missing` |
+| Page has the same H2 headings as another page | N | `h2_duplicate` |
+| H2 is over 70 characters | N | `h2_too_long` |
+| Headings skip a level or come before the H1 | N | `headings_out_of_order` |
 
 ### Content
 
@@ -260,6 +271,24 @@ Every crawl runs the 51 standard checks below; the 5 [site policy checks](#site-
 | Page loads a broken script or stylesheet | W | `broken_resources` |
 | An address of the home page doesn't lead to the site | W | `home_variant_broken` |
 | Response took over 1 second | N | `slow_response` |
+| URL has uppercase letters | N | `url_uppercase` |
+| URL has underscores | N | `url_underscores` |
+| URL has spaces | N | `url_spaces` |
+| URL has non-ASCII characters | N | `url_non_ascii` |
+| URL has repeated slashes | N | `url_repeated_slashes` |
+| URL repeats part of its path | N | `url_repeated_path` |
+| URL is over 115 characters | N | `url_too_long` |
+| Indexable URL has query parameters | N | `url_parameters` |
+| Internal search results page can be indexed | N | `url_internal_search` |
+| Internal URL has tracking parameters | N | `url_tracking_parameters` |
+| HTTPS page has no Strict-Transport-Security header | N | `hsts_missing` |
+| Page has no Content-Security-Policy | N | `csp_missing` |
+| Page has no X-Content-Type-Options: nosniff header | N | `content_type_options_missing` |
+| Page has no X-Frame-Options header | N | `frame_options_missing` |
+| Page has no Referrer-Policy | N | `referrer_policy_missing` |
+| Form sends what is typed into it over plain HTTP | N | `insecure_form` |
+| Link opens another site in a new tab without noopener | N | `unsafe_cross_origin_links` |
+| Page uses protocol-relative addresses (//) | N | `protocol_relative_urls` |
 
 ### Sitemap
 
@@ -281,6 +310,17 @@ Every crawl runs the 51 standard checks below; the 5 [site policy checks](#site-
 | Hreflang points to a page that is broken, redirected or not indexable | W | `hreflang_to_broken` |
 | Hreflang target doesn't link back | W | `hreflang_no_return` |
 | Hreflang has no entry for the page itself | N | `hreflang_missing_self` |
+
+### URLs, security headers, titles and headings
+
+These are all Notices, the lowest severity, and use Screaming Frog's default limits so the two tools flag the same pages.
+
+- **URLs** look at the address of each HTML page that answered 200. Upper case, underscores, spaces, non-ASCII letters, `//` and a repeated run of folders (`/page/page/`, `/a/b/a/b/`; a date like `/2024/12/12/` is not one) are read from the path only, never the query or the host. `url_too_long` counts the whole address. `url_parameters` and `url_internal_search` only flag pages search engines can index: a filtered page canonicalised to the clean one, or a search page set to noindex, is handled as it should be, and pagination alone (`?page=2`) is fine. Internal search means `?s=`, `?q=`, `?query=`, `?search=`, `?keyword(s)=` or a `/search/` path with a term after it. `url_tracking_parameters` means `utm_*`, `gclid`, `fbclid`, `msclkid` and similar on an address your own links or sitemap lead to (not the address a crawl started from).
+- **Security headers** are read from each HTML page's response: `Strict-Transport-Security` with a `max-age` above 0 (HTTPS pages only), `Content-Security-Policy` (or its `<meta http-equiv>`), `X-Content-Type-Options: nosniff`, `X-Frame-Options` (a `frame-ancestors` rule in the CSP header counts instead) and `Referrer-Policy` (or `<meta name="referrer">`). `insecure_form` is a form on an HTTP page or one whose action is an `http://` address; `unsafe_cross_origin_links` is a `target="_blank"` link to another origin without `rel="noopener"` or `noreferrer`; `protocol_relative_urls` is a link, image, script, stylesheet or embed address starting with `//` (`dns-prefetch` and `preconnect` hints are left out). Only presence is kept, as a few bits per page; no header is stored.
+- **Titles and descriptions**: widths are measured like the URL explorer's SERP preview (Arial 20 px titles, 14 px descriptions). `title_outside_head` and `description_outside_head` mean the tag comes after the body has started (after a visible element or text), where a browser no longer puts it in the head.
+- **Headings**: `h2_missing` only asks indexable pages. `h2_duplicate` compares a page's whole list of H2s, so a template's standard section (the same first H2 on every post) is not a duplicate. `headings_out_of_order` is a skipped level (H1 then H3) or a heading before the H1; a page with no H1 at all is left to `h1_missing`.
+
+A crawl stored before these checks existed shows none of them, and the weekly digest and the audit's "new" marks treat them as new checks, not new issues, the first week they run.
 
 ### Links to other sites, images, scripts and stylesheets
 
@@ -306,7 +346,7 @@ Five more checks run only when the site policy declares the rule behind them; th
 
 ## The 9 AI & GEO checks
 
-Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 56 + 9 = 65 checks in all (60 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
+Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 85 + 9 = 94 checks in all (89 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
 
 | Check | Slug |
 |---|---|
@@ -388,7 +428,7 @@ The action installs the release binary (checksum verified), annotates the run an
 
 ### Health score
 
-The score is 0–100 and reads only the SEO checks: the 51 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
+The score is 0–100 and reads only the SEO checks: the 80 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
 
 ---
 
@@ -520,7 +560,7 @@ The project is a Cargo workspace:
 crates/
   core/       — shared types: URLs, page records, check IDs, audit format
   crawler/    — fetcher, robots.txt, sitemaps, politeness, crawl loop
-  checks/     — the 56 SEO check definitions, scoring, site-wide analysis
+  checks/     — the 85 SEO check definitions, scoring, site-wide analysis
   diff/       — audit comparison engine
   geo/        — AI bot registry (CC0 data), robots.txt verdicts, AI access report and findings
   mcp/        — MCP server: the 12 local tools and the hosted tools, over rmcp

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use codoseo_checks::{CHECKS, Scope, def, page_issues};
 use codoseo_core::check::{CheckId, IssueBits, Severity};
 use codoseo_core::page::{
-    FetchFailure, Indexability, JsonLdStatus, OgTags, PageFields, PageRecord,
+    FetchFailure, Indexability, JsonLdStatus, OgTags, PageFields, PageFlags, PageRecord,
 };
 use url::Url;
 
@@ -34,6 +34,7 @@ fn clean() -> PageRecord {
             canonical: Some(url.clone()),
             hreflang: vec![("en".into(), url)],
             h1: vec!["Heading".into()],
+            h2: vec!["Section".into()],
             word_count: 400,
             og: OgTags {
                 title: Some("Title".into()),
@@ -155,6 +156,81 @@ fn each_page_check_triggers_on_its_fixture() {
         (CheckId::HreflangInvalidCode, |p| {
             let own = p.url.clone();
             p.fields.hreflang = vec![("en-UK".into(), own)]
+        }),
+        (CheckId::UrlUppercase, |p| p.url = u("https://e.com/About")),
+        (CheckId::UrlUnderscores, |p| {
+            p.url = u("https://e.com/blue_shoes")
+        }),
+        (CheckId::UrlSpaces, |p| {
+            p.url = u("https://e.com/blue shoes")
+        }),
+        (CheckId::UrlNonAscii, |p| p.url = u("https://e.com/café")),
+        (CheckId::UrlRepeatedSlashes, |p| {
+            p.url = u("https://e.com/a//b")
+        }),
+        (CheckId::UrlRepeatedPath, |p| {
+            p.url = u("https://e.com/page/page/")
+        }),
+        (CheckId::UrlTooLong, |p| {
+            p.url = u(&format!("https://e.com/{}", "a".repeat(110)))
+        }),
+        (CheckId::UrlParameters, |p| {
+            p.url = u("https://e.com/a?color=red")
+        }),
+        (CheckId::UrlInternalSearch, |p| {
+            p.url = u("https://e.com/?s=shoes")
+        }),
+        (CheckId::UrlTrackingParameters, |p| {
+            p.url = u("https://e.com/a?utm_source=footer")
+        }),
+        (CheckId::HstsMissing, |p| {
+            p.fields.flags = PageFlags::NO_HSTS
+        }),
+        (CheckId::CspMissing, |p| p.fields.flags = PageFlags::NO_CSP),
+        (CheckId::ContentTypeOptionsMissing, |p| {
+            p.fields.flags = PageFlags::NO_NOSNIFF
+        }),
+        (CheckId::FrameOptionsMissing, |p| {
+            p.fields.flags = PageFlags::NO_FRAME_PROTECTION
+        }),
+        (CheckId::ReferrerPolicyMissing, |p| {
+            p.fields.flags = PageFlags::NO_REFERRER_POLICY
+        }),
+        (CheckId::InsecureForm, |p| {
+            p.fields.flags = PageFlags::INSECURE_FORM
+        }),
+        (CheckId::UnsafeCrossOriginLinks, |p| {
+            p.fields.flags = PageFlags::UNSAFE_BLANK_LINK
+        }),
+        (CheckId::ProtocolRelativeUrls, |p| {
+            p.fields.flags = PageFlags::PROTOCOL_RELATIVE
+        }),
+        (CheckId::TitleTooWide, |p| {
+            p.fields.title = Some("WWWWW MMMMM ".repeat(4))
+        }),
+        (CheckId::DescriptionTooWide, |p| {
+            p.fields.meta_description = Some("WWWWWWWW MMMMMMMM ".repeat(5))
+        }),
+        (CheckId::TitleSameAsH1, |p| {
+            p.fields.title = Some("Blue running shoes for flat feet".into());
+            p.fields.h1 = vec!["Blue  Running Shoes for flat feet".into()]
+        }),
+        (CheckId::DescriptionMultiple, |p| {
+            p.fields.flags = PageFlags::MULTIPLE_DESCRIPTIONS
+        }),
+        (CheckId::TitleOutsideHead, |p| {
+            p.fields.flags = PageFlags::TITLE_OUTSIDE_HEAD
+        }),
+        (CheckId::DescriptionOutsideHead, |p| {
+            p.fields.flags = PageFlags::DESCRIPTION_OUTSIDE_HEAD
+        }),
+        (CheckId::H1TooLong, |p| p.fields.h1 = vec!["x".repeat(71)]),
+        (CheckId::H2Missing, |p| p.fields.h2.clear()),
+        (CheckId::H2TooLong, |p| {
+            p.fields.h2 = vec!["Short".into(), "x".repeat(71)]
+        }),
+        (CheckId::HeadingsOutOfOrder, |p| {
+            p.fields.flags = PageFlags::HEADINGS_OUT_OF_ORDER
         }),
     ];
     for (id, mutate) in &cases {
@@ -315,4 +391,183 @@ fn slow_response_ignores_pages_with_no_response() {
     p.response_ms = 30_000;
     p.error = Some(FetchFailure::Timeout);
     assert!(!has(&p, CheckId::SlowResponse));
+}
+
+#[test]
+fn url_checks_read_the_path_not_the_query_or_the_escapes() {
+    let at = |url: &str| {
+        let mut p = clean();
+        p.url = u(url);
+        page_issues(&p)
+    };
+    // Upper case and underscores in the query are the site's business.
+    let b = at("https://e.com/shoes?Sort=Name&page_size=20");
+    assert!(!b.contains(CheckId::UrlUppercase) && !b.contains(CheckId::UrlUnderscores));
+    // The hex digits of a percent escape are not letters of the path.
+    assert!(!at("https://e.com/a%2Fb").contains(CheckId::UrlUppercase));
+    // %20 in the query is not a space in the path.
+    assert!(!at("https://e.com/a?q2=a%20b").contains(CheckId::UrlSpaces));
+    // A date is not a repeated path, and neither is a folder that comes back later.
+    assert!(!at("https://e.com/blog/2024/12/12/post").contains(CheckId::UrlRepeatedPath));
+    assert!(!at("https://e.com/docs/api/docs").contains(CheckId::UrlRepeatedPath));
+    assert!(at("https://e.com/a/b/a/b/").contains(CheckId::UrlRepeatedPath));
+    // An internationalised host is the site's name, not the path.
+    assert!(!at("https://bücher.example/a").contains(CheckId::UrlNonAscii));
+}
+
+#[test]
+fn url_length_boundary() {
+    let len = |n: usize| {
+        let base = "https://e.com/";
+        let mut p = clean();
+        p.url = u(&format!("{base}{}", "a".repeat(n - base.len())));
+        assert_eq!(p.url.as_str().len(), n);
+        page_issues(&p).contains(CheckId::UrlTooLong)
+    };
+    assert!(!len(115));
+    assert!(len(116));
+}
+
+#[test]
+fn url_parameters_leave_the_handled_cases_alone() {
+    let at = |url: &str, ix: Indexability| {
+        let mut p = clean();
+        p.url = u(url);
+        p.indexability = ix;
+        page_issues(&p)
+    };
+    use Indexability::{Canonicalised, Indexable, Noindex};
+    // The home page without a query, and pagination, are fine.
+    assert!(!at("https://e.com/", Indexable).contains(CheckId::UrlParameters));
+    assert!(!at("https://e.com/blog?page=2", Indexable).contains(CheckId::UrlParameters));
+    // A filter canonicalised to the clean page, or kept out of search, is handled.
+    for ix in [Canonicalised, Noindex] {
+        assert!(!at("https://e.com/a?color=red", ix).contains(CheckId::UrlParameters));
+    }
+    assert!(at("https://e.com/a?color=red&page=2", Indexable).contains(CheckId::UrlParameters));
+    // Search and tracking parameters are their own checks, not this one too.
+    let b = at("https://e.com/?q=shoes", Indexable);
+    assert!(b.contains(CheckId::UrlInternalSearch) && !b.contains(CheckId::UrlParameters));
+    let b = at("https://e.com/a?utm_source=x&gclid=1", Indexable);
+    assert!(b.contains(CheckId::UrlTrackingParameters) && !b.contains(CheckId::UrlParameters));
+}
+
+#[test]
+fn internal_search_only_counts_when_it_can_be_indexed() {
+    let at = |url: &str, ix: Indexability| {
+        let mut p = clean();
+        p.url = u(url);
+        p.indexability = ix;
+        page_issues(&p).contains(CheckId::UrlInternalSearch)
+    };
+    assert!(at("https://e.com/search/shoes", Indexability::Indexable));
+    assert!(at("https://e.com/search?type=all", Indexability::Indexable));
+    // A search page set to noindex is what Google asks for.
+    assert!(!at("https://e.com/?s=shoes", Indexability::Noindex));
+    // The search form page itself, and a page about research, are not results.
+    assert!(!at("https://e.com/search", Indexability::Indexable));
+    assert!(!at("https://e.com/research/shoes", Indexability::Indexable));
+}
+
+#[test]
+fn tracking_parameters_leave_the_start_address_alone() {
+    let mut p = clean();
+    p.url = u("https://e.com/?utm_source=newsletter");
+    p.depth = Some(0);
+    assert!(!has(&p, CheckId::UrlTrackingParameters));
+    p.depth = Some(2);
+    assert!(has(&p, CheckId::UrlTrackingParameters));
+    p.depth = None; // only in the sitemap
+    assert!(has(&p, CheckId::UrlTrackingParameters));
+}
+
+#[test]
+fn security_and_markup_flags_only_count_on_answered_html_pages() {
+    let all = PageFlags::from_bits(u32::MAX);
+    let mut p = clean();
+    p.fields.flags = all;
+    p.status = 404;
+    p.indexability = Indexability::ClientError;
+    let b = page_issues(&p);
+    for id in [
+        CheckId::HstsMissing,
+        CheckId::CspMissing,
+        CheckId::InsecureForm,
+        CheckId::TitleOutsideHead,
+        CheckId::HeadingsOutOfOrder,
+    ] {
+        assert!(!b.contains(id), "{id:?} must not fire on a 404");
+    }
+
+    // A PDF has no markup to judge.
+    let mut p = clean();
+    p.fields.flags = all;
+    p.content_type = Some("application/pdf".into());
+    assert!(!has(&p, CheckId::CspMissing));
+
+    // Browsers ignore HSTS over plain HTTP; `not_https` covers that page.
+    let mut p = clean();
+    p.url = u("http://e.com/a");
+    p.fields.flags = PageFlags::NO_HSTS;
+    assert!(!has(&p, CheckId::HstsMissing) && has(&p, CheckId::NotHttps));
+}
+
+#[test]
+fn pixel_widths_follow_the_serp_preview() {
+    use codoseo_core::serp::{DESCRIPTION_LIMIT_PX, TITLE_LIMIT_PX, description_px, title_px};
+    // A normal title of healthy length fits.
+    let mut p = clean();
+    p.fields.title = Some("Blue running shoes for flat feet | Shoe Shop".into());
+    assert!(title_px(p.fields.title.as_deref().unwrap()) <= TITLE_LIMIT_PX);
+    assert!(!has(&p, CheckId::TitleTooWide));
+    // 60 characters of capitals is wider than 60 characters of lower case: width, not length.
+    p.fields.title = Some("THE COMPLETE GUIDE TO RUNNING SHOES FOR FLAT FEET IN WINTER!".into());
+    assert_eq!(p.fields.title.as_deref().unwrap().chars().count(), 60);
+    let b = page_issues(&p);
+    assert!(b.contains(CheckId::TitleTooWide) && !b.contains(CheckId::TitleTooLong));
+
+    let mut p = clean();
+    let d = "A description of a sensible length that tells the reader what the page offers.";
+    p.fields.meta_description = Some(d.into());
+    assert!(description_px(d) <= DESCRIPTION_LIMIT_PX);
+    assert!(!has(&p, CheckId::DescriptionTooWide));
+    // No title or description: the missing checks say so, not the width ones.
+    p.fields.title = None;
+    p.fields.meta_description = None;
+    let b = page_issues(&p);
+    assert!(!b.contains(CheckId::TitleTooWide) && !b.contains(CheckId::DescriptionTooWide));
+}
+
+#[test]
+fn heading_checks_leave_healthy_and_kept_out_pages_alone() {
+    // A title that differs from the H1 is the common, good case.
+    let mut p = clean();
+    p.fields.title = Some("Blue running shoes | Shoe Shop".into());
+    p.fields.h1 = vec!["Blue running shoes".into()];
+    assert!(!has(&p, CheckId::TitleSameAsH1));
+    // An empty H1 is `h1_missing`'s, not a match with the title.
+    p.fields.h1 = vec![" ".into()];
+    assert!(!has(&p, CheckId::TitleSameAsH1));
+
+    let mut p = clean();
+    p.fields.h1 = vec!["x".repeat(70)];
+    p.fields.h2 = vec!["y".repeat(70)];
+    let b = page_issues(&p);
+    assert!(!b.contains(CheckId::H1TooLong) && !b.contains(CheckId::H2TooLong));
+
+    // A page kept out of search is not asked for subheadings.
+    let mut p = clean();
+    p.fields.h2.clear();
+    p.indexability = Indexability::Noindex;
+    assert!(!has(&p, CheckId::H2Missing));
+}
+
+#[test]
+fn every_new_check_is_a_notice() {
+    for d in CHECKS
+        .iter()
+        .filter(|d| d.id.bit() >= CheckId::UrlUppercase.bit())
+    {
+        assert_eq!(d.severity, Severity::Notice, "{:?}", d.id);
+    }
 }

@@ -48,6 +48,7 @@ fn page(path: &str) -> PageRecord {
             meta_description: Some(pad(format!("Description {path} "), 120)),
             canonical: Some(url.clone()),
             h1: vec![format!("Heading {path}")],
+            h2: vec![format!("Section {path}")],
             word_count: 400,
             content_hash: url_hash(&url),
             ..PageFields::default()
@@ -225,7 +226,7 @@ fn thresholds_flag_and_unflag_pages() {
         flagged(&o, CheckId::RedirectChain),
         ["/hops/two", "/hops/three"]
     );
-    assert_eq!(r.checks_total, 51);
+    assert_eq!(r.checks_total, 80);
 
     let mut p = SitePolicy::default();
     let t = &mut p.seo.thresholds;
@@ -250,7 +251,7 @@ fn thresholds_flag_and_unflag_pages() {
     assert!(flagged(&o, CheckId::DescriptionTooLong).is_empty());
     assert!(flagged(&o, CheckId::DescriptionTooShort).is_empty());
     // The image alt check is off, so it is not one of the checks run.
-    assert_eq!(r.checks_total, 50);
+    assert_eq!(r.checks_total, 79);
     assert_eq!(
         usize::from(r.checks_passed) + r.counts.len(),
         usize::from(r.checks_total)
@@ -452,4 +453,47 @@ fn exceptions_cannot_name_policy_or_site_wide_checks() {
 #[test]
 fn the_default_thresholds_are_the_checks_defaults() {
     assert_eq!(SitePolicy::default().thresholds(), Thresholds::DEFAULT);
+}
+
+#[test]
+fn a_new_check_can_be_excepted_like_any_other() {
+    // Filtered shop pages carry a parameter by design; the owner says so in the policy.
+    let filtered = |path: &str| {
+        let mut p = page(path);
+        p.url = url(path);
+        p.url_hash = url_hash(&p.url);
+        p
+    };
+    let pages = vec![
+        page("/"),
+        filtered("/shop/shoes?color=red"),
+        filtered("/shop/shoes?color=blue"),
+        filtered("/blog?sort=new"),
+    ];
+    let (o, plain) = judged(&SitePolicy::default(), pages.clone());
+    assert_eq!(
+        flagged(&o, CheckId::UrlParameters),
+        ["/shop/shoes", "/shop/shoes", "/blog"]
+    );
+
+    let mut p = SitePolicy::default();
+    p.seo.exceptions = vec![exception(CheckId::UrlParameters, "/shop/*", "Filters")];
+    assert_eq!(p.validate(), Ok(()));
+    let (o, r) = judged(&p, pages);
+    // The pages keep the issue, and the score leaves the excepted ones out.
+    assert_eq!(count(&r, CheckId::UrlParameters), 3);
+    assert_eq!(r.excluded.of(CheckId::UrlParameters), 2);
+    assert_eq!(flagged(&o, CheckId::UrlParameters).len(), 3);
+    assert!(r.health_score >= plain.health_score);
+    // It reads and writes in the policy file by its slug.
+    let toml = p.to_toml();
+    assert!(toml.contains("url_parameters"), "{toml}");
+    assert_eq!(
+        codoseo_policy::parse_file(&toml)
+            .unwrap()
+            .policy
+            .seo
+            .exceptions,
+        p.seo.exceptions
+    );
 }

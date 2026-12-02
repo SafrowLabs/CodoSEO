@@ -836,6 +836,7 @@ dependencies = [
 name = "codoseo-store"
 version = "0.1.0-rc.1"
 dependencies = [
+ "codoseo-checks",
  "codoseo-core",
  "codoseo-geo",
  "codoseo-notify",

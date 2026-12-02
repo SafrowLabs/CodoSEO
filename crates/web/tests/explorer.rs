@@ -412,8 +412,8 @@ async fn detail_tabs_render_each_view() {
     let b = &res.body;
     assert!(b.contains("Title width"));
     assert!(b.contains("Description width"));
-    assert!(b.contains("/ 580 px"));
-    assert!(b.contains("/ 990 px"));
+    assert!(b.contains("/ 561 px"));
+    assert!(b.contains("/ 985 px"));
     assert!(b.contains("Fits in results"));
     assert!(b.contains(r#"<div class="crumb">example.com<span> › about</span></div>"#));
     assert!(
@@ -656,4 +656,159 @@ async fn details_name_the_dead_links_and_files_on_the_page() {
     assert!(b.contains("Image · No answer"), "{b}");
     // A page with nothing dead on it has no such row.
     assert!(!detail("/old").await.contains("Broken on this page"));
+}
+
+/// End to end through the fake-site harness: the crawler reads a search results page and a
+/// page whose headings skip a level from a live local server, the checks set bits 64 and 84
+/// (past the first stored word), and the explorer's filters and the CSV export find them.
+#[tokio::test]
+async fn checks_past_bit_63_found_on_a_fake_site_are_stored_filtered_and_exported() {
+    use codoseo_core::check::CheckId;
+    use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+    use codoseo_testkit::{Page, SiteBuilder, html_page};
+
+    assert!(CheckId::UrlInternalSearch.bit() >= 64 && CheckId::HeadingsOutOfOrder.bit() >= 64);
+    let fake = SiteBuilder::new()
+        .html("/", "Shoe shop home", &["/search?q=shoes", "/guide"])
+        .page(
+            "/search?q=shoes",
+            Page::html(&html_page("Search results for shoes", &["/"])),
+        )
+        .page(
+            "/guide",
+            Page::html(
+                "<!doctype html><html><head><title>A guide to running shoes</title></head>\
+                 <body><h1>Guide</h1><h3>Sizes</h3><a href=\"/\">home</a></body></html>",
+            ),
+        )
+        .start()
+        .await;
+    let start = fake.url("/");
+    let out = codoseo_crawler::crawl::crawl(
+        CrawlConfig {
+            start_url: start.clone(),
+            limits: CrawlLimits {
+                request_timeout: std::time::Duration::from_secs(5),
+                max_duration: std::time::Duration::from_secs(30),
+                ..CrawlLimits::default()
+            },
+            politeness: Politeness {
+                requests_per_sec: 1000.0,
+                ..Politeness::default()
+            },
+            address_policy: AddressPolicy::AllowPrivate,
+            user_agent: USER_AGENT.to_owned(),
+            site_signals: false,
+            extra_seeds: Vec::new(),
+        },
+        |_| {},
+    )
+    .await
+    .expect("crawl the fake site");
+    let path_of = |p: &PageRecord| match p.url.query() {
+        Some(q) => format!("{}?{q}", p.url.path()),
+        None => p.url.path().to_owned(),
+    };
+    let mut pages = out.pages;
+    // The home page first: the harness links it to every other page.
+    pages.sort_by_key(|p| p.url.path() != "/");
+    assert_eq!(
+        sorted(pages.iter().map(path_of).collect()),
+        strs(&["/", "/guide", "/search?q=shoes"])
+    );
+
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("fake@x.com").await;
+    let site = app.site(&account, "fake.test").await;
+    let crawl_id = app.finished_crawl(&site, pages, vec![]).await;
+
+    // Stored in the second word of the issue bits.
+    let stored: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT url, issues_64 FROM pages WHERE crawl_id = $1 AND issues_64 <> 0 ORDER BY url",
+    )
+    .bind(crawl_id)
+    .fetch_all(app.pool())
+    .await
+    .unwrap();
+    let flagged = |id: CheckId| -> Vec<String> {
+        stored
+            .iter()
+            .filter(|(_, w)| (*w as u64) & (1 << (id.bit() - 64)) != 0)
+            .map(|(u, _)| Url::parse(u).map(|u| path_of_url(&u)).unwrap())
+            .collect()
+    };
+    assert_eq!(flagged(CheckId::UrlInternalSearch), vec!["/search?q=shoes"]);
+    assert_eq!(flagged(CheckId::HeadingsOutOfOrder), vec!["/guide"]);
+
+    // The explorer lists the checks among the issues and filters on them.
+    let res = app
+        .get(&format!("/s/{}/explorer", site.id), Some(&cookie))
+        .await;
+    assert!(res.body.contains("filter=check:url_internal_search"));
+    assert!(
+        res.body
+            .contains("Internal search results page can be indexed")
+    );
+    for (slug, want) in [
+        ("url_internal_search", "/search?q=shoes"),
+        ("headings_out_of_order", "/guide"),
+    ] {
+        let res = app
+            .get_hx(
+                &format!("/s/{}/explorer/rows?filter=check:{slug}", site.id),
+                Some(&cookie),
+            )
+            .await;
+        let rows: Vec<String> = row_urls(&res.body)
+            .iter()
+            .map(|u| path_of_url(&Url::parse(u).unwrap()))
+            .collect();
+        assert_eq!(rows, vec![want.to_owned()], "{slug}");
+    }
+
+    // The CSV export of the filter carries the page and names the check.
+    let res = app
+        .get(
+            &format!(
+                "/s/{}/export.csv?filter=check:headings_out_of_order",
+                site.id
+            ),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let lines: Vec<&str> = res.body.lines().collect();
+    assert_eq!(lines.len(), 2, "a header and one row: {}", res.body);
+    assert!(lines[1].contains("/guide"));
+    assert!(lines[1].contains("headings_out_of_order"));
+    let all = app
+        .get(&format!("/s/{}/export.csv", site.id), Some(&cookie))
+        .await;
+    let search_row = all
+        .body
+        .lines()
+        .find(|l| l.contains("/search?q=shoes"))
+        .expect("the search page is exported");
+    assert!(search_row.contains("url_internal_search"), "{search_row}");
+}
+
+fn path_of_url(u: &Url) -> String {
+    match u.query() {
+        Some(q) => format!("{}?{q}", u.path()),
+        None => u.path().to_owned(),
+    }
+}
+
+/// The full URLs of the grid rows in a response, in order.
+fn row_urls(body: &str) -> Vec<String> {
+    let marker = r#"<span class="path" role="gridcell" title=""#;
+    body.match_indices(marker)
+        .map(|(i, _)| {
+            let rest = &body[i + marker.len()..];
+            rest[..rest.find('"').unwrap()]
+                .replace("&#38;", "&")
+                .replace("&amp;", "&")
+                .replace("&#63;", "?")
+        })
+        .collect()
 }

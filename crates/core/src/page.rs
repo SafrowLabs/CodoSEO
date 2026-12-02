@@ -76,6 +76,90 @@ pub struct PageFields {
     /// for the audit; never written to the `pages` table.
     #[serde(default, skip_serializing_if = "RawSignals::is_empty")]
     pub raw: RawSignals,
+    /// Problems found in the response headers and the raw HTML that the security, head and
+    /// heading checks read. Empty for a page without them, and for a page recorded before they
+    /// were.
+    #[serde(default, skip_serializing_if = "PageFlags::is_empty")]
+    pub flags: PageFlags,
+}
+
+/// Problems with a page's response headers and markup, one bit each, set only when the page has
+/// the problem. A set with no bit means nothing was found, which is also how a page recorded
+/// before these flags existed reads: an old crawl never shows these issues. Stored as the
+/// `pages.page_flags` integer; the bit numbers never change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PageFlags(u32);
+
+impl PageFlags {
+    /// No `Strict-Transport-Security` header with a `max-age` above 0.
+    pub const NO_HSTS: PageFlags = PageFlags(1 << 0);
+    /// No `Content-Security-Policy` header or `<meta http-equiv>`.
+    pub const NO_CSP: PageFlags = PageFlags(1 << 1);
+    /// No `X-Content-Type-Options: nosniff` header.
+    pub const NO_NOSNIFF: PageFlags = PageFlags(1 << 2);
+    /// No `X-Frame-Options` header and no `frame-ancestors` in the `Content-Security-Policy`
+    /// header.
+    pub const NO_FRAME_PROTECTION: PageFlags = PageFlags(1 << 3);
+    /// No `Referrer-Policy` header and no `<meta name="referrer">`.
+    pub const NO_REFERRER_POLICY: PageFlags = PageFlags(1 << 4);
+    /// A form sends what is typed into it over plain HTTP: its action is an `http://` address,
+    /// or the page itself is on HTTP.
+    pub const INSECURE_FORM: PageFlags = PageFlags(1 << 5);
+    /// A link with `target="_blank"` to another origin has neither `rel="noopener"` nor
+    /// `rel="noreferrer"`.
+    pub const UNSAFE_BLANK_LINK: PageFlags = PageFlags(1 << 6);
+    /// A link, image, script, stylesheet or embed address starts with `//`.
+    pub const PROTOCOL_RELATIVE: PageFlags = PageFlags(1 << 7);
+    /// More than one `<meta name="description">`.
+    pub const MULTIPLE_DESCRIPTIONS: PageFlags = PageFlags(1 << 8);
+    /// A `<title>` after the body has started, where browsers and search engines don't read it
+    /// as the page's title.
+    pub const TITLE_OUTSIDE_HEAD: PageFlags = PageFlags(1 << 9);
+    /// A `<meta name="description">` after the body has started.
+    pub const DESCRIPTION_OUTSIDE_HEAD: PageFlags = PageFlags(1 << 10);
+    /// The headings skip a level (an H1 then an H3), or the page has an H1 and some other
+    /// heading comes before it.
+    pub const HEADINGS_OUT_OF_ORDER: PageFlags = PageFlags(1 << 11);
+
+    pub const EMPTY: PageFlags = PageFlags(0);
+
+    /// The set as stored.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// The set from its stored integer. Bits this version has no flag for are kept as they are.
+    pub const fn from_bits(bits: u32) -> PageFlags {
+        PageFlags(bits)
+    }
+
+    pub const fn contains(self, flag: PageFlags) -> bool {
+        self.0 & flag.0 == flag.0
+    }
+
+    pub fn insert(&mut self, flag: PageFlags) {
+        self.0 |= flag.0;
+    }
+
+    pub fn remove(&mut self, flag: PageFlags) {
+        self.0 &= !flag.0;
+    }
+
+    /// `flag` is set when `on` is.
+    pub fn set(&mut self, flag: PageFlags, on: bool) {
+        if on {
+            self.insert(flag);
+        }
+    }
+
+    pub const fn union(self, other: PageFlags) -> PageFlags {
+        PageFlags(self.0 | other.0)
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
 }
 
 /// Counts and markers read from the raw HTML of a page, before any script has run.

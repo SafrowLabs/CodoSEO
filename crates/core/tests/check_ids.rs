@@ -5,11 +5,11 @@ use codoseo_core::check::{CheckId, IssueBits};
 #[test]
 fn check_ids_are_dense_unique_and_fit_issue_bits() {
     let bits: Vec<u8> = CheckId::ALL.iter().map(|c| c.bit()).collect();
-    assert_eq!(bits, (0..56).collect::<Vec<u8>>());
+    assert_eq!(bits, (0..85).collect::<Vec<u8>>());
     for c in CheckId::ALL {
         assert_eq!(CheckId::from_bit(c.bit()), Some(c));
     }
-    assert_eq!(CheckId::from_bit(56), None);
+    assert_eq!(CheckId::from_bit(85), None);
     assert!(
         CheckId::ALL
             .iter()
@@ -17,7 +17,7 @@ fn check_ids_are_dense_unique_and_fit_issue_bits() {
     );
     const { assert!(IssueBits::BITS >= 256) };
     let slugs: HashSet<_> = CheckId::ALL.iter().map(|c| c.slug()).collect();
-    assert_eq!(slugs.len(), 56);
+    assert_eq!(slugs.len(), 85);
     assert_eq!(
         serde_json::to_string(&CheckId::TitleMissing).unwrap(),
         "\"title_missing\""
@@ -35,7 +35,7 @@ fn slug_matches_serde_name_for_every_check() {
 }
 
 /// The persisted bit of every check. Never edit an existing row; new checks are appended.
-const PINNED: [(&str, u8); 56] = [
+const PINNED: [(&str, u8); 85] = [
     ("http_4xx", 0),
     ("http_5xx", 1),
     ("fetch_failed", 2),
@@ -92,6 +92,35 @@ const PINNED: [(&str, u8); 56] = [
     ("hreflang_invalid_code", 53),
     ("hreflang_to_broken", 54),
     ("hreflang_no_return", 55),
+    ("url_uppercase", 56),
+    ("url_underscores", 57),
+    ("url_spaces", 58),
+    ("url_non_ascii", 59),
+    ("url_repeated_slashes", 60),
+    ("url_repeated_path", 61),
+    ("url_too_long", 62),
+    ("url_parameters", 63),
+    ("url_internal_search", 64),
+    ("url_tracking_parameters", 65),
+    ("hsts_missing", 66),
+    ("csp_missing", 67),
+    ("content_type_options_missing", 68),
+    ("frame_options_missing", 69),
+    ("referrer_policy_missing", 70),
+    ("insecure_form", 71),
+    ("unsafe_cross_origin_links", 72),
+    ("protocol_relative_urls", 73),
+    ("title_too_wide", 74),
+    ("description_too_wide", 75),
+    ("title_same_as_h1", 76),
+    ("description_multiple", 77),
+    ("title_outside_head", 78),
+    ("description_outside_head", 79),
+    ("h1_too_long", 80),
+    ("h2_missing", 81),
+    ("h2_duplicate", 82),
+    ("h2_too_long", 83),
+    ("headings_out_of_order", 84),
 ];
 
 #[test]
@@ -110,6 +139,20 @@ fn stable_values_never_move() {
     assert_eq!(CheckId::MustWorkFailed as u8, 48);
     assert_eq!(CheckId::BrokenResources as u8, 51);
     assert_eq!(CheckId::HomeVariantBroken as u8, 52);
+    // The first check past the first 64-bit word of `IssueBits`.
+    assert_eq!(CheckId::UrlInternalSearch as u8, 64);
+    assert_eq!(CheckId::HeadingsOutOfOrder as u8, 84);
+}
+
+#[test]
+fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
+    assert_eq!(CheckId::LAST, CheckId::HeadingsOutOfOrder);
+    // Crawls stored before the ID was recorded ran the checks up to `hreflang_no_return`.
+    assert!(CheckId::HreflangNoReturn.ran_by(None));
+    assert!(!CheckId::UrlUppercase.ran_by(None));
+    assert!(CheckId::UrlUppercase.ran_by(Some(CheckId::LAST.bit())));
+    assert!(!CheckId::HeadingsOutOfOrder.ran_by(Some(CheckId::UrlUppercase.bit())));
+    assert!(CheckId::Http4xx.ran_by(Some(0)));
 }
 
 #[test]
