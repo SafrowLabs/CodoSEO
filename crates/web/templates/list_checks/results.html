@@ -13,6 +13,7 @@
 
   {% if let Some(card) = status %}{{ card|safe }}{% endif %}
   {% if let Some(f) = failure %}<div class="lc-alert" role="alert">This list check could not finish: {{ f }}</div>{% endif %}
+  {% if let Some(n) = notice %}<div class="lc-notice" role="status">{{ n }}</div>{% endif %}
 
   {% if let Some(s) = summary %}
   <p class="lc-summary">{{ s }}.</p>

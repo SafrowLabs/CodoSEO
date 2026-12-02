@@ -34,13 +34,15 @@ pub enum Verdict {
     Loop,
     /// The redirects went on past the most we follow.
     TooManyRedirects,
+    /// A redirect led to an address too long to follow.
+    RedirectTooLong,
     /// Never fetched: the check ran out of time, or the site blocked it and it stopped.
     NotChecked,
 }
 
 impl Verdict {
     /// Every verdict, in the order the filter lists them.
-    pub const ALL: [Verdict; 10] = [
+    pub const ALL: [Verdict; 11] = [
         Verdict::Ok,
         Verdict::RedirectsToLive,
         Verdict::RedirectChain,
@@ -48,6 +50,7 @@ impl Verdict {
         Verdict::Broken,
         Verdict::Loop,
         Verdict::TooManyRedirects,
+        Verdict::RedirectTooLong,
         Verdict::BlockedByRobots,
         Verdict::Unreachable,
         Verdict::NotChecked,
@@ -64,6 +67,7 @@ impl Verdict {
             Verdict::Unreachable => "unreachable",
             Verdict::Loop => "loop",
             Verdict::TooManyRedirects => "too_many_redirects",
+            Verdict::RedirectTooLong => "redirect_too_long",
             Verdict::NotChecked => "not_checked",
         }
     }
@@ -84,6 +88,7 @@ impl Verdict {
             Verdict::Unreachable => "Could not be fetched".to_owned(),
             Verdict::Loop => "Loop".to_owned(),
             Verdict::TooManyRedirects => "Too many redirects".to_owned(),
+            Verdict::RedirectTooLong => "Redirect address too long".to_owned(),
             Verdict::NotChecked => "Not checked".to_owned(),
         }
     }
@@ -100,6 +105,7 @@ impl Verdict {
             Verdict::Unreachable => "Could not be fetched",
             Verdict::Loop => "Loop",
             Verdict::TooManyRedirects => "Too many redirects",
+            Verdict::RedirectTooLong => "Redirect address too long",
             Verdict::NotChecked => "Not checked",
         }
     }
@@ -121,7 +127,8 @@ impl Verdict {
             | Verdict::Broken
             | Verdict::Unreachable
             | Verdict::Loop
-            | Verdict::TooManyRedirects => "err",
+            | Verdict::TooManyRedirects
+            | Verdict::RedirectTooLong => "err",
         }
     }
 }
@@ -137,6 +144,8 @@ pub enum Ending {
     Loop,
     /// More redirects than we follow.
     TooManyRedirects,
+    /// A redirect to an address too long to follow.
+    RedirectTooLong,
     /// No response.
     Failed,
     /// Never fetched.
@@ -150,6 +159,7 @@ pub fn classify(hops: usize, ending: Ending) -> Verdict {
         Ending::RobotsBlocked => Verdict::BlockedByRobots,
         Ending::Loop => Verdict::Loop,
         Ending::TooManyRedirects => Verdict::TooManyRedirects,
+        Ending::RedirectTooLong => Verdict::RedirectTooLong,
         Ending::Failed => Verdict::Unreachable,
         Ending::Answered { status } => {
             let live = (200..300).contains(&status);
@@ -361,7 +371,9 @@ impl ListSummary {
             let s = if chains == 1 { "s" } else { "" };
             parts.push(format!("{chains} redirect{s} more than once"));
         }
-        let never = self.count(Verdict::Loop) + self.count(Verdict::TooManyRedirects);
+        let never = self.count(Verdict::Loop)
+            + self.count(Verdict::TooManyRedirects)
+            + self.count(Verdict::RedirectTooLong);
         if never > 0 {
             let s = if never == 1 { "s" } else { "" };
             parts.push(format!("{never} never settle{s}"));

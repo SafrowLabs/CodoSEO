@@ -45,11 +45,12 @@
     {% endif %}
     <form class="lc-start" method="post" action="{{ base }}/list-checks" hx-boost="false">
       <textarea name="urls" hidden aria-hidden="true">{{ p.accepted_text }}</textarea>
+      {% if let Some(c) = p.confirm %}<p class="lc-confirm">{{ c }}</p>{% endif %}
       {% if p.accepted > 0 %}
       <details class="lc-taken"><summary>Show the addresses that will be checked</summary><pre class="mono lc-taken-list">{{ p.accepted_text }}</pre></details>
       <div class="lc-actions">
-        <button class="btn btn-primary" type="submit"><span class="play"></span>{{ p.start_label }}</button>
-        <a class="btn" href="{{ base }}/list-checks">Edit the list</a>
+        {% if p.can_start %}<button class="btn btn-primary" type="submit"><span class="play"></span>{{ p.start_label }}</button>{% endif %}
+        <a class="btn" href="{{ base }}/list-checks">{% if p.rejected.is_empty() %}Back{% else %}Edit the list{% endif %}</a>
       </div>
       {% else %}
       <div class="lc-actions"><a class="btn btn-primary" href="{{ base }}/list-checks">Edit the list</a></div>

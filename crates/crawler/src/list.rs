@@ -17,12 +17,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use codoseo_core::access::AccessScope;
 use codoseo_core::crawl::CrawlConfig;
 use codoseo_core::list_check::Ending;
-use codoseo_core::page::PageRecord;
+use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::url::normalize;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
@@ -30,7 +31,7 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep_until, timeout_at};
 use url::Url;
 
-use crate::crawl::{CrawlError, fetcher_for, host_of};
+use crate::crawl::{CrawlError, fetcher_with, host_of};
 use crate::fetch::{FetchError, FetchResult, Fetcher, Hop};
 use crate::politeness::{Limiter, retry_after_of};
 use crate::record;
@@ -311,19 +312,31 @@ pub enum RobotsMode {
     IgnoreEverywhere,
 }
 
+/// Where a listed URL ended: the final response, kept small. The page itself (its body and
+/// fields) is judged as it arrives and dropped, so a check holds a few short strings per URL.
+#[derive(Debug, Clone)]
+pub struct Landed {
+    /// The URL that gave the final response.
+    pub url: Url,
+    pub status: u16,
+    pub indexability: Indexability,
+    /// The page checks that fail on it, by slug, when it answered 2xx with HTML; `None` when it
+    /// was not fetched as an HTML page.
+    pub issues: Option<Vec<String>>,
+}
+
 /// What happened to one listed URL.
 #[derive(Debug, Clone)]
 pub struct ListFetch {
     /// The URL as listed.
     pub url: Url,
-    /// Every redirect on the way, in order.
+    /// Every redirect on the way, in order. Each address is at most [`MAX_URL_LEN`] bytes: a
+    /// redirect to a longer one ends the chain ([`Ending::RedirectTooLong`]).
     pub hops: Vec<Hop>,
-    /// The final response as a page record (its fields read when it is HTML); `None` when no
-    /// response came. Its URL is where the redirects ended; it has no redirect chain of its own,
-    /// so its page checks judge the page itself.
-    pub page: Option<PageRecord>,
+    /// The final response; `None` when no response came.
+    pub landed: Option<Landed>,
     pub ending: Ending,
-    /// Why there is no final response, in plain words.
+    /// Why there is no final response, in plain words (always one of ours).
     pub note: Option<String>,
 }
 
@@ -332,10 +345,30 @@ impl ListFetch {
         ListFetch {
             url: url.clone(),
             hops: Vec::new(),
-            page: None,
+            landed: None,
             ending,
             note: Some(note.into()),
         }
+    }
+
+    /// What it holds, in bytes, near enough: its strings plus a fixed overhead per string.
+    pub fn size(&self) -> usize {
+        const PER: usize = 64;
+        let landed = self.landed.as_ref().map_or(0, |l| {
+            l.url.as_str().len()
+                + PER
+                + l.issues
+                    .as_ref()
+                    .map_or(0, |i| i.iter().map(|s| s.len() + PER).sum())
+        });
+        PER + self.url.as_str().len()
+            + self
+                .hops
+                .iter()
+                .map(|h| h.url.as_str().len() + PER)
+                .sum::<usize>()
+            + landed
+            + self.note.as_ref().map_or(0, |n| n.len() + PER)
     }
 }
 
@@ -346,30 +379,65 @@ pub struct ListRun {
     pub fetches: Vec<ListFetch>,
     /// Why the check stopped before the end of the list, if it did.
     pub stopped: Option<String>,
+    /// It stopped because [`ListHooks::cancel`] was set.
+    pub cancelled: bool,
     pub duration_ms: u64,
     /// Requests sent, robots.txt and every redirect hop counted.
     pub requests: u32,
 }
 
+/// The most a list check's results may hold in memory ([`ListFetch::size`] summed). Normal lists
+/// use a few hundred bytes a URL (2,000 URLs, well under 1 MB); only very long redirect addresses
+/// get near it. Past it the check stops and the rest of the list is reported as not checked.
+pub const RESULTS_BUDGET: usize = 16 * 1024 * 1024;
+
 /// The note on URLs left unchecked when time ran out.
 pub const TIME_LIMIT_NOTE: &str = "The check reached its time limit before this address";
+/// The note on URLs left unchecked when the owner cancelled the check.
+pub const CANCELLED_NOTE: &str = "The check was cancelled before this address";
+/// The note on URLs left unchecked when the results reached [`RESULTS_BUDGET`].
+pub const BUDGET_NOTE: &str = "The check reached its size limit (the site's redirects lead to very \
+     long addresses), so it stopped before this address";
 const BLOCKED_NOTE: &str =
     "The site refused our requests, so the check stopped before this address";
 const UNREACHABLE_NOTE: &str =
     "The site stopped answering, so the check stopped before this address";
 
+/// What the caller adds to a run.
+pub struct ListHooks<'a> {
+    /// The page checks for a final page that answered 2xx with HTML, by slug.
+    pub judge: &'a (dyn Fn(&PageRecord) -> Vec<String> + Send + Sync),
+    /// Told the number of URLs settled so far and the total.
+    pub on_progress: &'a (dyn Fn(usize, usize) + Send + Sync),
+    /// Set to stop at the next URL: what was checked is kept, the rest is not checked.
+    pub cancel: Option<&'a AtomicBool>,
+    /// The most the results may hold; `None` is [`RESULTS_BUDGET`].
+    pub budget: Option<usize>,
+}
+
 /// Fetches each of `urls` once, following its redirects, under `cfg`'s pace, limits, access
 /// settings and address policy (see the module docs). `cfg.start_url` is the site, for the hosts
-/// the access settings cover; `cfg.limits.max_duration` is the time cap. `on_progress` gets the
-/// number of URLs settled so far and the total.
+/// the access settings cover; `cfg.limits.max_duration` is the time cap. A redirect to an address
+/// longer than [`MAX_URL_LEN`] is not followed, and the results are held under
+/// [`RESULTS_BUDGET`].
 pub async fn check_list(
     cfg: &CrawlConfig,
     urls: &[Url],
     robots: RobotsMode,
-    on_progress: impl Fn(usize, usize) + Send + Sync,
+    hooks: ListHooks<'_>,
+) -> Result<ListRun, CrawlError> {
+    let fetcher = fetcher_with(cfg, Some(MAX_URL_LEN))?;
+    run_list(cfg, &fetcher, urls, robots, hooks).await
+}
+
+async fn run_list(
+    cfg: &CrawlConfig,
+    fetcher: &Fetcher,
+    urls: &[Url],
+    robots: RobotsMode,
+    hooks: ListHooks<'_>,
 ) -> Result<ListRun, CrawlError> {
     let started = Instant::now();
-    let fetcher = fetcher_for(cfg)?;
     let global = Arc::new(Semaphore::new(cfg.politeness.max_in_flight.max(1) as usize));
     let limiter = Limiter::new(&cfg.politeness, None, global);
     let mut run = ListState {
@@ -379,26 +447,34 @@ pub async fn check_list(
         access_scope: AccessScope::new(&cfg.start_url, cfg.settings.subdomains),
         results: vec![None; urls.len()],
         done: 0,
+        held: 0,
+        budget: hooks.budget.unwrap_or(RESULTS_BUDGET),
         retried: HashSet::new(),
         blocked_streak: 0,
         consecutive_failures: 0,
         max_failures: cfg.politeness.max_consecutive_failures.max(1),
         stopped: None,
     };
+    let cancelled = || hooks.cancel.is_some_and(|c| c.load(Ordering::Relaxed));
     let deadline = started + cfg.limits.max_duration;
     let fetch_timeout = cfg.limits.request_timeout.saturating_mul(2);
     let connections = cfg.politeness.per_site_connections.max(1) as usize;
     let mut queue: VecDeque<usize> = (0..urls.len()).collect();
     let mut in_flight = FuturesUnordered::new();
+    let progress = |run: &ListState| (hooks.on_progress)(run.done, urls.len());
 
     while run.stopped.is_none() {
-        while in_flight.len() < connections {
+        while in_flight.len() < connections && run.stopped.is_none() {
+            if cancelled() {
+                run.stopped = Some(CANCELLED_NOTE);
+                break;
+            }
             let Some(i) = queue.pop_front() else { break };
             let url = &urls[i];
-            match run.host_rules(&fetcher, &limiter, url, deadline).await {
+            match run.host_rules(fetcher, &limiter, url, deadline).await {
                 HostRobots::Failed(note) => {
                     run.settle(i, ListFetch::without_response(url, Ending::Failed, note));
-                    on_progress(run.done, urls.len());
+                    progress(&run);
                 }
                 HostRobots::Rules(rules) if !rules.allowed(url.as_str()) => {
                     run.settle(
@@ -409,11 +485,11 @@ pub async fn check_list(
                             "robots.txt does not let our checker fetch this address",
                         ),
                     );
-                    on_progress(run.done, urls.len());
+                    progress(&run);
                 }
                 HostRobots::Rules(_) => {
                     in_flight.push(fetch_one(
-                        &fetcher,
+                        fetcher,
                         &limiter,
                         i,
                         url,
@@ -424,10 +500,9 @@ pub async fn check_list(
             }
             if Instant::now() >= deadline {
                 run.stopped = Some(TIME_LIMIT_NOTE);
-                break;
             }
         }
-        if in_flight.is_empty() {
+        if in_flight.is_empty() || run.stopped.is_some() {
             break;
         }
         tokio::select! {
@@ -436,12 +511,15 @@ pub async fn check_list(
             Some((i, res)) = in_flight.next() => {
                 if Instant::now() >= deadline {
                     run.stopped = Some(TIME_LIMIT_NOTE);
-                } else if let Some(fetch) = run.on_result(&limiter, i, &urls[i], res) {
+                } else if let Some(fetch) = run.on_result(&limiter, i, &urls[i], res, hooks.judge) {
                     run.settle(i, fetch);
-                    on_progress(run.done, urls.len());
+                    progress(&run);
                 } else {
                     // A first 429 or 503: once more, after the back-off.
                     queue.push_front(i);
+                }
+                if cancelled() {
+                    run.stopped = Some(CANCELLED_NOTE);
                 }
             }
         }
@@ -464,6 +542,7 @@ pub async fn check_list(
     Ok(ListRun {
         fetches,
         stopped: note.map(str::to_owned),
+        cancelled: note == Some(CANCELLED_NOTE),
         duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         requests: fetcher.requests(),
     })
@@ -487,6 +566,9 @@ struct ListState {
     access_scope: AccessScope,
     results: Vec<Option<ListFetch>>,
     done: usize,
+    /// [`ListFetch::size`] of the results so far, and the most they may hold.
+    held: usize,
+    budget: usize,
     /// URLs already retried once after a 429 or 503, by index.
     retried: HashSet<usize>,
     blocked_streak: u32,
@@ -496,7 +578,15 @@ struct ListState {
 }
 
 impl ListState {
+    /// Keeps a result, unless it would take the results past [`RESULTS_BUDGET`]: then the check
+    /// stops and this URL counts as not checked.
     fn settle(&mut self, i: usize, fetch: ListFetch) {
+        let size = fetch.size();
+        if self.held + size > self.budget {
+            self.stopped.get_or_insert(BUDGET_NOTE);
+            return;
+        }
+        self.held += size;
         if self.results[i].is_none() {
             self.done += 1;
         }
@@ -555,6 +645,7 @@ impl ListState {
         i: usize,
         url: &Url,
         res: Result<FetchResult, FetchError>,
+        judge: &(dyn Fn(&PageRecord) -> Vec<String> + Send + Sync),
     ) -> Option<ListFetch> {
         match &res {
             Ok(r) => {
@@ -580,7 +671,7 @@ impl ListState {
             Err(_) => {}
         }
         self.check_stops();
-        Some(fetched(url, res))
+        Some(fetched(url, res, judge))
     }
 
     fn check_stops(&mut self) {
@@ -612,8 +703,13 @@ async fn fetch_one(
     (i, res)
 }
 
-/// The result of one fetch of a listed URL.
-fn fetched(url: &Url, res: Result<FetchResult, FetchError>) -> ListFetch {
+/// The result of one fetch of a listed URL. The final page is judged here and only what the
+/// results keep is held on to.
+fn fetched(
+    url: &Url,
+    res: Result<FetchResult, FetchError>,
+    judge: &(dyn Fn(&PageRecord) -> Vec<String> + Send + Sync),
+) -> ListFetch {
     let mut res = match res {
         Ok(res) => res,
         Err(e) => {
@@ -627,6 +723,11 @@ fn fetched(url: &Url, res: Result<FetchResult, FetchError>) -> ListFetch {
                     Ending::TooManyRedirects,
                     chain,
                     "The redirects went on past the most we follow",
+                ),
+                FetchError::RedirectTooLong { chain } => (
+                    Ending::RedirectTooLong,
+                    chain,
+                    "A redirect leads to an address over 2,048 characters, which we don't follow",
                 ),
                 FetchError::Timeout => (Ending::Failed, Vec::new(), "No answer in time"),
                 FetchError::Connect(_) => (Ending::Failed, Vec::new(), "Could not connect"),
@@ -647,7 +748,7 @@ fn fetched(url: &Url, res: Result<FetchResult, FetchError>) -> ListFetch {
             return ListFetch {
                 url: url.clone(),
                 hops,
-                page: None,
+                landed: None,
                 ending,
                 note: Some(note.to_owned()),
             };
@@ -658,14 +759,22 @@ fn fetched(url: &Url, res: Result<FetchResult, FetchError>) -> ListFetch {
         normalize(&res.final_url, res.final_url.as_str()).unwrap_or_else(|| res.final_url.clone());
     let scope = SiteScope::new(&final_url);
     // Without hops of its own, the response gives exactly one record: the page itself.
-    let page = record::from_fetch(&final_url, None, |_| false, &res, &scope, |_| false)
+    let landed = record::from_fetch(&final_url, None, |_| false, &res, &scope, |_| false)
         .into_iter()
         .next()
-        .map(|b| b.record);
+        .map(|b| {
+            let page = b.record;
+            Landed {
+                issues: page.is_html_ok().then(|| judge(&page)),
+                url: page.url,
+                status: page.status,
+                indexability: page.indexability,
+            }
+        });
     ListFetch {
         url: url.clone(),
         hops,
-        page,
+        landed,
         ending: Ending::Answered { status: res.status },
         note: None,
     }
@@ -691,6 +800,91 @@ mod tests {
 
     fn reasons(p: &ParsedList) -> Vec<(usize, Rejection)> {
         p.rejected.iter().map(|r| (r.line, r.why)).collect()
+    }
+
+    /// Under the cloud's address policy, a chain that starts on a name and redirects to a
+    /// private address is refused at that hop and reported; the private address gets nothing.
+    #[tokio::test]
+    async fn a_redirect_to_a_private_address_is_refused_at_that_hop() {
+        use codoseo_core::crawl::{AddressPolicy, CrawlLimits, Politeness, USER_AGENT};
+        use std::sync::atomic::AtomicUsize;
+
+        // `/hop` redirects to this same server by its private IP literal (the port from the
+        // request's Host header); `/secret` counts its requests.
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let hits = Arc::clone(&secret_hits);
+        let router = axum::Router::new().fallback(axum::routing::any(
+            move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+                let hits = Arc::clone(&hits);
+                async move {
+                    use axum::response::IntoResponse;
+                    let host = headers
+                        .get("host")
+                        .and_then(|h| h.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let port = host.rsplit(':').next().unwrap_or_default().to_owned();
+                    match uri.path() {
+                        "/hop" => (
+                            axum::http::StatusCode::FOUND,
+                            [("location", format!("http://127.0.0.1:{port}/secret"))],
+                        )
+                            .into_response(),
+                        "/secret" => {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            "secret".into_response()
+                        }
+                        _ => axum::http::StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            },
+        ));
+        let server = codoseo_testkit::TestServer::start(router).await;
+        let port = server.url("/").port().unwrap();
+        let start = Url::parse(&format!("http://localhost:{port}/")).unwrap();
+        let cfg = CrawlConfig {
+            start_url: start.clone(),
+            limits: CrawlLimits {
+                request_timeout: Duration::from_secs(2),
+                max_duration: Duration::from_secs(20),
+                ..CrawlLimits::default()
+            },
+            politeness: Politeness {
+                requests_per_sec: 1000.0,
+                ..Politeness::default()
+            },
+            address_policy: AddressPolicy::Public,
+            user_agent: USER_AGENT.to_owned(),
+            site_signals: false,
+            extra_seeds: Vec::new(),
+            settings: Default::default(),
+            access: Default::default(),
+        };
+        let mut fc = crate::fetch::FetcherConfig::new(AddressPolicy::Public);
+        fc.max_url_len = Some(MAX_URL_LEN);
+        let fetcher = Fetcher::without_dns_guard(fc).unwrap();
+        let urls = [start.join("/hop").unwrap()];
+        let hooks = ListHooks {
+            judge: &|_| Vec::new(),
+            on_progress: &|_, _| {},
+            cancel: None,
+            budget: None,
+        };
+        let out = run_list(&cfg, &fetcher, &urls, RobotsMode::AsTheSite, hooks)
+            .await
+            .unwrap();
+        let f = &out.fetches[0];
+        assert_eq!(f.ending, Ending::Failed);
+        assert_eq!(
+            f.note.as_deref(),
+            Some("The address, or one it redirects to, is not allowed")
+        );
+        assert_eq!(out.requests, 2, "robots.txt and the first hop, by name");
+        assert_eq!(
+            secret_hits.load(Ordering::SeqCst),
+            0,
+            "the private address gets nothing"
+        );
     }
 
     #[test]

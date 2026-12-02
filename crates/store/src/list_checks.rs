@@ -36,6 +36,8 @@ pub enum ListStatus {
     Running,
     Done,
     Failed,
+    /// The owner cancelled it; one that had started keeps the results it had.
+    Cancelled,
 }
 
 impl ListStatus {
@@ -44,6 +46,7 @@ impl ListStatus {
             "running" => ListStatus::Running,
             "done" => ListStatus::Done,
             "failed" => ListStatus::Failed,
+            "cancelled" => ListStatus::Cancelled,
             _ => ListStatus::Queued,
         }
     }
@@ -69,6 +72,8 @@ pub struct ListCheck {
     pub progress: Option<ListProgress>,
     pub summary: Option<ListSummary>,
     pub failure_reason: Option<String>,
+    /// The owner cancelled it while it ran: it stops at the next URL.
+    pub cancel_requested: bool,
 }
 
 impl ListCheck {
@@ -89,6 +94,7 @@ struct Row {
     progress: Option<serde_json::Value>,
     summary: Option<serde_json::Value>,
     failure_reason: Option<String>,
+    cancel_requested: bool,
 }
 
 impl From<Row> for ListCheck {
@@ -104,12 +110,13 @@ impl From<Row> for ListCheck {
             progress: r.progress.and_then(|v| serde_json::from_value(v).ok()),
             summary: r.summary.and_then(|v| serde_json::from_value(v).ok()),
             failure_reason: r.failure_reason,
+            cancel_requested: r.cancel_requested,
         }
     }
 }
 
 const COLUMNS: &str = "id, site_id, status, url_count, created_at, started_at, finished_at, \
-     progress, summary, failure_reason";
+     progress, summary, failure_reason, cancel_requested_at IS NOT NULL AS cancel_requested";
 
 /// The caps on list checks an account starts; `None` is no cap (self-hosted).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,11 +264,14 @@ pub async fn start(
     .bind(urls)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("INSERT INTO list_check_starts (account_id, site_id) VALUES ($1, $2)")
-        .bind(account_id)
-        .bind(site_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO list_check_starts (account_id, site_id, check_id) VALUES ($1, $2, $3)",
+    )
+    .bind(account_id)
+    .bind(site_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "DELETE FROM list_check_starts WHERE account_id = $1 AND at < now() - interval '8 days'",
     )
@@ -280,7 +290,7 @@ async fn prune(
     site_id: Uuid,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "DELETE FROM list_checks WHERE site_id = $1 AND status IN ('done', 'failed') \
+        "DELETE FROM list_checks WHERE site_id = $1 AND status IN ('done', 'failed', 'cancelled') \
            AND id NOT IN (SELECT id FROM list_checks WHERE site_id = $1 \
                           ORDER BY created_at DESC, id DESC LIMIT $2)",
     )
@@ -433,40 +443,60 @@ pub async fn claim(pool: &PgPool, worker_id: &str) -> Result<Option<ClaimedList>
     }))
 }
 
-/// Records progress on a running list check. False when it is no longer running under
-/// `worker_id` (failed, requeued, or deleted with its site), so the worker can drop it.
+/// What a heartbeat found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beat {
+    Running,
+    /// The owner asked to cancel it: stop at the next URL and keep what was checked.
+    CancelRequested,
+    /// No longer running under this worker (failed, requeued, or deleted with its site).
+    Gone,
+}
+
+/// Records progress on a running list check, and says whether to go on.
 pub async fn heartbeat(
     pool: &PgPool,
     id: Uuid,
     worker_id: &str,
     progress: Option<ListProgress>,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Beat, sqlx::Error> {
     let progress = progress.map(|p| serde_json::to_value(p).expect("progress serializes"));
-    let done = sqlx::query(
+    let cancel: Option<bool> = sqlx::query_scalar(
         "UPDATE list_checks SET heartbeat_at = now(), progress = COALESCE($3, progress) \
-         WHERE id = $1 AND status = 'running' AND worker_id = $2",
+         WHERE id = $1 AND status = 'running' AND worker_id = $2 \
+         RETURNING cancel_requested_at IS NOT NULL",
     )
     .bind(id)
     .bind(worker_id)
     .bind(progress)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(done.rows_affected() > 0)
+    Ok(match cancel {
+        None => Beat::Gone,
+        Some(true) => Beat::CancelRequested,
+        Some(false) => Beat::Running,
+    })
 }
 
-/// Ends a running list check with its results, one per listed URL in order. False (and nothing
-/// written) when it is no longer running under `worker_id`.
+/// Results written per statement: each is at most a few KB (addresses are capped at 2,048
+/// characters, a chain at 11 hops), so a batch stays a few MB at worst.
+const WRITE_BATCH: usize = 250;
+
+/// Ends a running list check with its results, one per listed URL in order, as done or, when
+/// `cancelled`, as cancelled. False (and nothing written) when it is no longer running under
+/// `worker_id`.
 pub async fn finish(
     pool: &PgPool,
     id: Uuid,
     worker_id: &str,
     results: &[ListResult],
+    cancelled: bool,
 ) -> Result<bool, sqlx::Error> {
     let summary = ListSummary::of(results);
     let total = u32::try_from(results.len()).unwrap_or(u32::MAX);
     let mut tx = pool.begin().await?;
     let done = sqlx::query(
-        "UPDATE list_checks SET status = 'done', finished_at = now(), heartbeat_at = now(), \
+        "UPDATE list_checks SET status = $5, finished_at = now(), heartbeat_at = now(), \
            summary = $3, progress = $4 \
          WHERE id = $1 AND status = 'running' AND worker_id = $2",
     )
@@ -474,32 +504,148 @@ pub async fn finish(
     .bind(worker_id)
     .bind(serde_json::to_value(&summary).expect("summary serializes"))
     .bind(serde_json::to_value(ListProgress { done: total, total }).expect("progress serializes"))
+    .bind(if cancelled { "cancelled" } else { "done" })
     .execute(&mut *tx)
     .await?;
     if done.rows_affected() == 0 {
         return Ok(false);
     }
-    let ns: Vec<i32> = (1..=results.len())
-        .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
-        .collect();
-    let verdicts: Vec<&str> = results.iter().map(|r| r.verdict.slug()).collect();
-    let values: Vec<serde_json::Value> = results
-        .iter()
-        .map(|r| serde_json::to_value(r).expect("results serialize"))
-        .collect();
-    sqlx::query(
-        "UPDATE list_check_urls u SET verdict = r.verdict, result = r.result \
-         FROM unnest($2::int[], $3::text[], $4::jsonb[]) AS r(n, verdict, result) \
-         WHERE u.check_id = $1 AND u.n = r.n",
-    )
-    .bind(id)
-    .bind(&ns)
-    .bind(&verdicts)
-    .bind(&values)
-    .execute(&mut *tx)
-    .await?;
+    for (b, batch) in results.chunks(WRITE_BATCH).enumerate() {
+        let first = b * WRITE_BATCH + 1;
+        let ns: Vec<i32> = (first..first + batch.len())
+            .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
+            .collect();
+        let verdicts: Vec<&str> = batch.iter().map(|r| r.verdict.slug()).collect();
+        let values: Vec<serde_json::Value> = batch
+            .iter()
+            .map(|r| serde_json::to_value(r).expect("results serialize"))
+            .collect();
+        sqlx::query(
+            "UPDATE list_check_urls u SET verdict = r.verdict, result = r.result \
+             FROM unnest($2::int[], $3::text[], $4::jsonb[]) AS r(n, verdict, result) \
+             WHERE u.check_id = $1 AND u.n = r.n",
+        )
+        .bind(id)
+        .bind(&ns)
+        .bind(&verdicts)
+        .bind(&values)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(true)
+}
+
+/// What [`cancel`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// It had not started: cancelled, and its start no longer counts against the allowance or
+    /// the account's caps.
+    Cancelled,
+    /// It is running: its worker stops at the next URL and keeps what it checked.
+    Stopping,
+    /// It had already ended.
+    NotActive,
+    NotFound,
+}
+
+/// The reason on a list check cancelled before it started.
+pub const CANCELLED_REASON: &str =
+    "Cancelled before it started. It did not count against your manual crawls.";
+
+/// Cancels a list check of the site (the caller has checked the site belongs to the user).
+pub async fn cancel(pool: &PgPool, site_id: Uuid, id: Uuid) -> Result<CancelOutcome, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT status, started_at IS NOT NULL FROM list_checks \
+         WHERE id = $1 AND site_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(site_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((status, started)) = row else {
+        return Ok(CancelOutcome::NotFound);
+    };
+    let outcome = match status.as_str() {
+        // Never started (not even before a dead worker): its start is given back.
+        "queued" if !started => {
+            end_unstarted(&mut tx, id, "cancelled", CANCELLED_REASON).await?;
+            CancelOutcome::Cancelled
+        }
+        // Started once, then queued again after a dead worker: it used the allowance.
+        "queued" => {
+            sqlx::query(
+                "UPDATE list_checks SET status = 'cancelled', finished_at = now(), \
+                   failure_reason = 'Cancelled before it finished.' WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            CancelOutcome::Cancelled
+        }
+        "running" => {
+            sqlx::query(
+                "UPDATE list_checks SET cancel_requested_at = COALESCE(cancel_requested_at, now()) \
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            CancelOutcome::Stopping
+        }
+        _ => CancelOutcome::NotActive,
+    };
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// Ends a check that never ran with `status` and `reason`, and deletes its start, so it uses
+/// neither the plan's allowance nor the account's caps.
+async fn end_unstarted(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    status: &str,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE list_checks SET status = $2, finished_at = now(), failure_reason = $3 \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM list_check_starts WHERE check_id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// How long a list check may wait in the queue before it is given up.
+pub const QUEUE_LIMIT_HOURS: i64 = 6;
+/// The reason on a list check that waited too long.
+pub const EXPIRED_REASON: &str = "Not started within 6 hours because the checker was busy. It did \
+     not count against your manual crawls; please run it again.";
+
+/// Fails list checks queued for more than [`QUEUE_LIMIT_HOURS`] that never started, giving
+/// their starts back. Returns how many.
+pub async fn expire_queued(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM list_checks WHERE status = 'queued' AND started_at IS NULL \
+           AND created_at < now() - make_interval(hours => $1) FOR UPDATE SKIP LOCKED",
+    )
+    .bind(i32::try_from(QUEUE_LIMIT_HOURS).unwrap_or(6))
+    .fetch_all(&mut *tx)
+    .await?;
+    for id in &ids {
+        end_unstarted(&mut tx, *id, "failed", EXPIRED_REASON).await?;
+    }
+    tx.commit().await?;
+    Ok(ids.len() as u64)
 }
 
 /// Ends a running list check as failed, with a reason for the owner.

@@ -526,3 +526,230 @@ async fn the_worker_loop_runs_a_list_check_that_ignores_path_settings_but_keeps_
         .unwrap();
     assert_eq!(crawls, 0);
 }
+
+/// The `sites` row as JSON, by column.
+async fn site_row(db: &TestDb, site: Uuid) -> serde_json::Map<String, serde_json::Value> {
+    let row: serde_json::Value =
+        sqlx::query_scalar("SELECT to_jsonb(s) FROM sites s WHERE id = $1")
+            .bind(site)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    row.as_object().unwrap().clone()
+}
+
+fn changed(
+    before: &serde_json::Map<String, serde_json::Value>,
+    after: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    let mut cols: Vec<String> = before
+        .iter()
+        .filter(|(k, v)| after.get(*k) != Some(v))
+        .map(|(k, _)| k.clone())
+        .collect();
+    cols.sort();
+    cols
+}
+
+/// With access settings saved, a list check in the cloud re-checks the site's ownership as a
+/// crawl does, which writes the check's outcome to the site's `verify_*` columns and nothing
+/// else of the site; an unverified site is not asked anything and its row stays as it was.
+#[tokio::test]
+async fn a_list_check_rechecks_ownership_like_a_crawl_and_touches_only_the_verify_columns() {
+    use codoseo_core::access::{BasicAuth, Credentials, Secret, UserAgentChoice};
+    let key = codoseo_notify::AccessKey::derive("list-check-test-secret");
+    let with_key = WorkerSettings {
+        access_key: Some(key.clone()),
+        ..settings()
+    };
+    let db = TestDb::new().await;
+    let (server, _) = fake_site().await;
+    let (account, site) = owned_site(&db, server.url("/").as_str()).await;
+    assert!(
+        codoseo_store::site_access::save(
+            &db.pool,
+            &key,
+            account,
+            site,
+            true,
+            UserAgentChoice::Googlebot,
+            &Credentials {
+                basic_auth: Some(BasicAuth {
+                    username: "preview".into(),
+                    password: Secret::new("pw"),
+                }),
+                headers: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+    let run = |db: &TestDb| {
+        let pool = db.pool.clone();
+        let url = server.url("/a").to_string();
+        let with_key = with_key.clone();
+        async move {
+            match list_checks::start(&pool, account, site, &[url], StartCaps::NONE, None)
+                .await
+                .unwrap()
+            {
+                StartOutcome::Queued(_) => {}
+                other => panic!("{other:?}"),
+            }
+            assert!(
+                list_check_loop_once(&pool, "w", AddressPolicy::Public, &with_key)
+                    .await
+                    .unwrap()
+            );
+        }
+    };
+
+    // Unverified: the settings are not used and the site is not asked; its row is untouched.
+    let before = site_row(&db, site).await;
+    run(&db).await;
+    assert_eq!(
+        changed(&before, &site_row(&db, site).await),
+        Vec::<String>::new()
+    );
+
+    // Verified a day ago: checked again before use. The cloud check can't reach the local test
+    // site, so it is inconclusive: the outcome is noted, verification stays.
+    sqlx::query(
+        "UPDATE sites SET verify_token = 'tok', verified_at = now() - interval '1 day', \
+           verify_method = 'file', verify_seen_at = now() - interval '1 day' WHERE id = $1",
+    )
+    .bind(site)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let before = site_row(&db, site).await;
+    run(&db).await;
+    let after = site_row(&db, site).await;
+    assert_eq!(
+        changed(&before, &after),
+        ["verify_checked_at", "verify_error"],
+        "only the check's outcome is written"
+    );
+    assert_eq!(after["verified_at"], before["verified_at"]);
+}
+
+/// A site that answers each listed URL with a redirect to its own, very long address.
+async fn hostile_site(n: usize) -> codoseo_testkit::TestSite {
+    let mut b = codoseo_testkit::SiteBuilder::new();
+    for i in 0..n {
+        let target = format!("/{}{i}", "x".repeat(50_000));
+        b = b.page(
+            &format!("/r{i}"),
+            codoseo_testkit::Page::redirect(301, &target),
+        );
+    }
+    b.start().await
+}
+
+#[tokio::test]
+async fn very_long_redirect_addresses_are_not_followed_and_storage_stays_small() {
+    let db = TestDb::new().await;
+    let site_server = hostile_site(40).await;
+    let (account, site) = owned_site(&db, site_server.url("/").as_str()).await;
+    let urls: Vec<String> = (0..40)
+        .map(|i| site_server.url(&format!("/r{i}")).to_string())
+        .collect();
+    let id = match list_checks::start(&db.pool, account, site, &urls, StartCaps::NONE, None)
+        .await
+        .unwrap()
+    {
+        StartOutcome::Queued(id) => id,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        list_check_loop_once(&db.pool, "w", AddressPolicy::AllowPrivate, &settings())
+            .await
+            .unwrap()
+    );
+    let check = list_checks::get(&db.pool, site, id).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Done, "{:?}", check.failure_reason);
+    let rows = list_checks::rows(&db.pool, id, None).await.unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.result.as_ref().unwrap().verdict == Verdict::RedirectTooLong)
+    );
+    // 40 results, each a listed address and one short hop: a few hundred bytes each.
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT sum(octet_length(result::text)) FROM list_check_urls WHERE check_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(stored < 40 * 1024, "{stored} bytes stored");
+    // The long targets were never requested.
+    assert!(site_server.requests().iter().all(|r| r.path.len() < 100));
+}
+
+#[tokio::test]
+async fn a_cancelled_running_check_keeps_what_it_checked() {
+    let db = TestDb::new().await;
+    let slow = codoseo_testkit::Page::html(&codoseo_testkit::html_page("Slow", &[]))
+        .delayed(std::time::Duration::from_millis(400));
+    let server = codoseo_testkit::SiteBuilder::new()
+        .every_path(slow)
+        .start()
+        .await;
+    let (account, site) = owned_site(&db, server.url("/").as_str()).await;
+    // One request at a time.
+    sqlx::query("UPDATE sites SET crawl_settings = '{\"requests_per_sec\": 1}' WHERE id = $1")
+        .bind(site)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let urls: Vec<String> = (0..20)
+        .map(|i| server.url(&format!("/p{i}")).to_string())
+        .collect();
+    let id = match list_checks::start(&db.pool, account, site, &urls, StartCaps::NONE, None)
+        .await
+        .unwrap()
+    {
+        StartOutcome::Queued(id) => id,
+        other => panic!("{other:?}"),
+    };
+    let worker = tokio::spawn({
+        let pool = db.pool.clone();
+        async move {
+            list_check_loop_once(&pool, "w", AddressPolicy::AllowPrivate, &settings())
+                .await
+                .unwrap()
+        }
+    });
+    // Once it has checked a couple, the owner cancels.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let c = list_checks::get(&db.pool, site, id).await.unwrap().unwrap();
+        if c.progress.is_some_and(|p| p.done >= 2) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no progress");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        list_checks::cancel(&db.pool, site, id).await.unwrap(),
+        list_checks::CancelOutcome::Stopping
+    );
+    assert!(worker.await.unwrap());
+    let check = list_checks::get(&db.pool, site, id).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Cancelled);
+    let rows = list_checks::rows(&db.pool, id, None).await.unwrap();
+    let results: Vec<_> = rows.into_iter().map(|r| r.result.unwrap()).collect();
+    let checked = results.iter().filter(|r| r.verdict == Verdict::Ok).count();
+    let skipped = results
+        .iter()
+        .filter(|r| r.verdict == Verdict::NotChecked)
+        .count();
+    assert!(checked >= 2, "{checked} checked");
+    assert!(skipped >= 5, "{skipped} skipped");
+    assert_eq!(checked + skipped, 20);
+    assert!(
+        server.hits() < 20,
+        "it stopped early: {} requests",
+        server.hits()
+    );
+}

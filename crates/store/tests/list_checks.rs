@@ -75,7 +75,7 @@ async fn run(db: &TestDb, id: Uuid) {
         })
         .collect();
     assert!(
-        list_checks::finish(&db.pool, id, "w", &results)
+        list_checks::finish(&db.pool, id, "w", &results, false)
             .await
             .unwrap()
     );
@@ -104,7 +104,7 @@ async fn a_start_saves_the_urls_in_order_and_finish_stores_the_results() {
     let claimed = list_checks::claim(&db.pool, "w").await.unwrap().unwrap();
     assert_eq!(claimed.urls, urls(3));
     assert_eq!(claimed.start_url, "https://e.com/");
-    assert!(
+    assert_eq!(
         list_checks::heartbeat(
             &db.pool,
             id,
@@ -112,13 +112,15 @@ async fn a_start_saves_the_urls_in_order_and_finish_stores_the_results() {
             Some(list_checks::ListProgress { done: 1, total: 3 })
         )
         .await
-        .unwrap()
+        .unwrap(),
+        list_checks::Beat::Running
     );
     // Another worker's heartbeat or finish does nothing.
-    assert!(
-        !list_checks::heartbeat(&db.pool, id, "x", None)
+    assert_eq!(
+        list_checks::heartbeat(&db.pool, id, "x", None)
             .await
-            .unwrap()
+            .unwrap(),
+        list_checks::Beat::Gone
     );
     let mut results: Vec<ListResult> = Vec::new();
     for (i, u) in claimed.urls.iter().enumerate() {
@@ -134,12 +136,12 @@ async fn a_start_saves_the_urls_in_order_and_finish_stores_the_results() {
         });
     }
     assert!(
-        !list_checks::finish(&db.pool, id, "x", &results)
+        !list_checks::finish(&db.pool, id, "x", &results, false)
             .await
             .unwrap()
     );
     assert!(
-        list_checks::finish(&db.pool, id, "w", &results)
+        list_checks::finish(&db.pool, id, "w", &results, false)
             .await
             .unwrap()
     );
@@ -419,4 +421,186 @@ async fn a_dead_workers_list_check_is_queued_once_more_then_failed() {
         check.failure_reason.as_deref(),
         Some(list_checks::STALE_REASON)
     );
+}
+
+fn weekly() -> Option<ManualWindow> {
+    Some(ManualWindow {
+        max: 1,
+        window: time::Duration::weeks(1),
+    })
+}
+
+async fn status_of(db: &TestDb, s: Uuid, id: Uuid) -> ListStatus {
+    list_checks::get(&db.pool, s, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+}
+
+#[tokio::test]
+async fn cancelling_a_waiting_check_gives_its_allowance_back() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let id = queued(
+        list_checks::start(&db.pool, ana, s, &urls(2), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+    );
+    // Another site's id, or another site, can't cancel it.
+    let other = site(&db, ana, "o.com").await;
+    assert_eq!(
+        list_checks::cancel(&db.pool, other, id).await.unwrap(),
+        list_checks::CancelOutcome::NotFound
+    );
+    assert_eq!(
+        list_checks::cancel(&db.pool, s, id).await.unwrap(),
+        list_checks::CancelOutcome::Cancelled
+    );
+    let check = list_checks::get(&db.pool, s, id).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Cancelled);
+    assert_eq!(
+        check.failure_reason.as_deref(),
+        Some(list_checks::CANCELLED_REASON)
+    );
+    // It never ran: the week's one manual start is free again.
+    assert!(matches!(
+        list_checks::start(&db.pool, ana, s, &urls(1), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+        StartOutcome::Queued(_)
+    ));
+    assert_eq!(
+        list_checks::cancel(&db.pool, s, id).await.unwrap(),
+        list_checks::CancelOutcome::NotActive
+    );
+}
+
+#[tokio::test]
+async fn a_running_check_stops_on_its_next_heartbeat_and_keeps_its_results() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let id = queued(
+        list_checks::start(&db.pool, ana, s, &urls(2), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+    );
+    list_checks::claim(&db.pool, "w").await.unwrap().unwrap();
+    assert_eq!(
+        list_checks::cancel(&db.pool, s, id).await.unwrap(),
+        list_checks::CancelOutcome::Stopping
+    );
+    assert!(
+        list_checks::get(&db.pool, s, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+    );
+    assert_eq!(
+        list_checks::heartbeat(&db.pool, id, "w", None)
+            .await
+            .unwrap(),
+        list_checks::Beat::CancelRequested
+    );
+    let results = vec![
+        ListResult {
+            url: "https://e.com/1".to_owned(),
+            verdict: Verdict::Ok,
+            hops: Vec::new(),
+            final_url: Some("https://e.com/1".to_owned()),
+            final_status: Some(200),
+            indexability: None,
+            issues: None,
+            note: None,
+        },
+        ListResult::not_checked(
+            "https://e.com/2",
+            "The check was cancelled before this address",
+        ),
+    ];
+    assert!(
+        list_checks::finish(&db.pool, id, "w", &results, true)
+            .await
+            .unwrap()
+    );
+    let check = list_checks::get(&db.pool, s, id).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Cancelled);
+    assert_eq!(check.summary.unwrap().count(Verdict::NotChecked), 1);
+    // It ran: the allowance stays used.
+    assert!(matches!(
+        list_checks::start(&db.pool, ana, s, &urls(1), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+        StartOutcome::LimitReached { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_check_waiting_too_long_is_given_up_and_its_allowance_given_back() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let id = queued(
+        list_checks::start(&db.pool, ana, s, &urls(1), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(list_checks::expire_queued(&db.pool).await.unwrap(), 0);
+    sqlx::query("UPDATE list_checks SET created_at = now() - interval '7 hours'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(list_checks::expire_queued(&db.pool).await.unwrap(), 1);
+    let check = list_checks::get(&db.pool, s, id).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Failed);
+    assert_eq!(
+        check.failure_reason.as_deref(),
+        Some(list_checks::EXPIRED_REASON)
+    );
+    assert!(matches!(
+        list_checks::start(&db.pool, ana, s, &urls(1), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+        StartOutcome::Queued(_)
+    ));
+    // One that ran once (queued again after a dead worker) is not given up this way, and a
+    // cancel of it keeps the allowance used.
+    let id2 = list_checks::history(&db.pool, s, 1).await.unwrap()[0].id;
+    list_checks::claim(&db.pool, "w").await.unwrap().unwrap();
+    sqlx::query(
+        "UPDATE list_checks SET status = 'queued', created_at = now() - interval '7 hours' \
+         WHERE id = $1",
+    )
+    .bind(id2)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(list_checks::expire_queued(&db.pool).await.unwrap(), 0);
+    list_checks::cancel(&db.pool, s, id2).await.unwrap();
+    assert_eq!(status_of(&db, s, id2).await, ListStatus::Cancelled);
+    assert!(matches!(
+        list_checks::start(&db.pool, ana, s, &urls(1), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+        StartOutcome::LimitReached { .. }
+    ));
+}
+
+#[tokio::test]
+async fn results_are_written_in_batches_whatever_the_list_size() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let id = queued(start(&db, ana, s, &urls(600)).await);
+    run(&db, id).await;
+    let rows = list_checks::rows(&db.pool, id, None).await.unwrap();
+    assert_eq!(rows.len(), 600);
+    assert!(
+        rows.iter()
+            .all(|r| r.result.as_ref().is_some_and(|x| x.url == r.url))
+    );
+    assert_eq!(rows[599].n, 600);
 }

@@ -9,14 +9,14 @@
 //! time cap and the address policy.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
 use codoseo_core::list_check::ListResult;
-use codoseo_crawler::list::{RobotsMode, check_list};
+use codoseo_crawler::list::{ListHooks, RobotsMode, check_list};
 use codoseo_crawler::scope::SiteScope;
-use codoseo_store::list_checks::{self, ClaimedList, ListProgress};
+use codoseo_store::list_checks::{self, Beat, ClaimedList, ListProgress};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -147,20 +147,24 @@ async fn run_list_check(
         policy,
     )
     .await;
-    let thresholds = crate::worker::site_policy::load(pool, claimed.site_id)
-        .await?
-        .policy
-        .thresholds();
+    let judge = crate::list_check::judge(
+        crate::worker::site_policy::load(pool, claimed.site_id)
+            .await?
+            .policy
+            .thresholds(),
+    );
 
     let total = claimed.urls.len();
     let skipped = total - to_fetch.len();
     let done = Arc::new(AtomicUsize::new(skipped));
     let stopped = CancellationToken::new();
+    // Set when the owner cancels: the check stops at the next URL and keeps what it checked.
+    let cancel = Arc::new(AtomicBool::new(false));
     // Progress and liveness in one: a check whose row is gone (failed, or deleted with its site)
-    // is dropped.
+    // is dropped; one its owner cancelled stops at the next URL.
     let heartbeat = AbortOnDrop(tokio::spawn({
         let (pool, worker_id, id) = (pool.clone(), worker_id.to_owned(), claimed.id);
-        let (done, stopped) = (Arc::clone(&done), stopped.clone());
+        let (done, stopped, cancel) = (Arc::clone(&done), stopped.clone(), Arc::clone(&cancel));
         async move {
             loop {
                 tokio::time::sleep(HEARTBEAT).await;
@@ -169,8 +173,9 @@ async fn run_list_check(
                     total: u32::try_from(total).unwrap_or(u32::MAX),
                 };
                 match list_checks::heartbeat(&pool, id, &worker_id, Some(progress)).await {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    Ok(Beat::Running) => {}
+                    Ok(Beat::CancelRequested) => cancel.store(true, Ordering::Relaxed),
+                    Ok(Beat::Gone) => {
                         stopped.cancel();
                         return;
                     }
@@ -184,26 +189,33 @@ async fn run_list_check(
         let done = Arc::clone(&done);
         move |n: usize, _total: usize| done.store(skipped + n, Ordering::Relaxed)
     };
+    let hooks = ListHooks {
+        judge: &judge,
+        on_progress: &on_progress,
+        cancel: Some(&cancel),
+        budget: None,
+    };
     let run = tokio::select! {
-        r = check_list(&cfg, &to_fetch, RobotsMode::AsTheSite, on_progress) => {
+        r = check_list(&cfg, &to_fetch, RobotsMode::AsTheSite, hooks) => {
             r.map_err(|e| format!("could not start the check: {e}"))?
         }
         () = stopped.cancelled() => return Err("the list check was stopped while it ran".to_owned()),
     };
     drop(heartbeat);
 
-    let mut fetched = crate::list_check::results(&run, &thresholds).into_iter();
+    let (requests, cancelled) = (run.requests, run.cancelled);
+    let mut fetched = crate::list_check::results(run).into_iter();
     let results: Vec<ListResult> = slots
         .into_iter()
         .map(|slot| slot.or_else(|| fetched.next()).expect("one result per URL"))
         .collect();
-    let written = list_checks::finish(pool, claimed.id, worker_id, &results)
+    let written = list_checks::finish(pool, claimed.id, worker_id, &results, cancelled)
         .await
         .map_err(|e| format!("could not store the results: {e}"))?;
     if !written {
         tracing::info!("the list check was no longer running; results dropped");
     }
-    tracing::info!(urls = total, requests = run.requests, "list check finished");
+    tracing::info!(urls = total, requests, cancelled, "list check finished");
     Ok(())
 }
 

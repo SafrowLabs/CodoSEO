@@ -1,8 +1,9 @@
-//! Which of a site's access settings a crawl uses ([`codoseo_core::access`]).
+//! Which of a site's access settings a crawl or a list check uses ([`codoseo_core::access`]).
 //!
 //! Self-hosted (the crawler may reach private addresses): every saved setting applies, since the
 //! operator owns the tool. In the cloud they apply only to a site its account has proved it
-//! controls, and the proof is checked again before every crawl that would use them: one or two
+//! controls, and the proof is checked again before every crawl or list check that would use them
+//! (which writes the check's outcome to the site's `verify_*` columns): one or two
 //! small requests to the site's own host (the file, then the start page's tag). What the check
 //! finds:
 //!
@@ -96,7 +97,7 @@ pub async fn for_crawl_with(
         VerifyOutcome::Verified(proof) => (CheckResult::Proved(proof.slug()), true),
         VerifyOutcome::Missing(why) => (
             CheckResult::Missing(format!(
-                "The proof was gone when the last crawl checked it, so the access settings were switched off. {why}"
+                "The proof was gone when CodoSEO checked it before a crawl or list check, so the access settings were switched off. {why}"
             )),
             false,
         ),

@@ -16,7 +16,9 @@ use codoseo_checks::Thresholds;
 use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::list_check::{CSV_COLUMNS, ListResult, ListSummary, indexability_words};
-use codoseo_crawler::list::{InputKind, ListRules, ParsedList, RobotsMode, check_list, parse_list};
+use codoseo_crawler::list::{
+    InputKind, ListHooks, ListRules, ParsedList, RobotsMode, check_list, parse_list,
+};
 use serde::Serialize;
 use url::Url;
 
@@ -135,13 +137,21 @@ pub async fn run(args: CheckListArgs) -> Outcome {
     } else {
         RobotsMode::AsTheSite
     };
-    let run = check_list(&cfg, &parsed.urls, robots, |_, _| {}).await?;
-    let results = crate::list_check::results(&run, &Thresholds::DEFAULT);
+    let judge = crate::list_check::judge(Thresholds::DEFAULT);
+    let hooks = ListHooks {
+        judge: &judge,
+        on_progress: &|_, _| {},
+        cancel: None,
+        budget: None,
+    };
+    let run = check_list(&cfg, &parsed.urls, robots, hooks).await?;
+    let stopped = run.stopped.clone();
+    let results = crate::list_check::results(run);
     let summary = ListSummary::of(&results);
 
     let mut w = open_output(args.output.as_ref())?;
     match args.format {
-        ListFormat::Table => write_table(&mut w, &summary, &results, run.stopped.as_deref())?,
+        ListFormat::Table => write_table(&mut w, &summary, &results, stopped.as_deref())?,
         ListFormat::Json => write_json(
             &mut w,
             &Report {
@@ -157,7 +167,7 @@ pub async fn run(args: CheckListArgs) -> Outcome {
                     })
                     .collect(),
                 results: &results,
-                stopped: run.stopped.as_deref(),
+                stopped: stopped.as_deref(),
             },
         )?,
         ListFormat::Csv => write_csv(&mut w, &results)?,

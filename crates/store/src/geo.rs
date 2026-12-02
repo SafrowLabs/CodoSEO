@@ -764,6 +764,10 @@ pub enum RecheckError {
     /// A crawl of the site is queued or running: it will judge the incident soon anyway.
     #[error("a crawl of this site is under way")]
     CrawlActive,
+    /// A list check of the site is queued or running: a recheck now would add its requests to
+    /// the list check's on the same site.
+    #[error("a list check of this site is under way")]
+    ListCheckActive,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -837,6 +841,9 @@ pub async fn request_recheck(
     .await?;
     if crawling {
         return Err(RecheckError::CrawlActive);
+    }
+    if list_check_active(&mut *tx, site_id).await? {
+        return Err(RecheckError::ListCheckActive);
     }
     if let Some(cap) = limits.ai_rechecks_per_day {
         let cap = usize::from(cap);
@@ -1012,7 +1019,23 @@ async fn retry_followup(
     Ok(Some(id))
 }
 
-/// Whether a crawl of the site is queued or running.
+/// Whether a list check of the site is queued or running ([`crate::list_checks`]).
+pub async fn list_check_active<'e, E: sqlx::PgExecutor<'e>>(
+    db: E,
+    site_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM list_checks \
+         WHERE site_id = $1 AND status IN ('queued', 'running'))",
+    )
+    .bind(site_id)
+    .fetch_one(db)
+    .await
+}
+
+/// Whether a crawl of the site is queued or running. A list check is not counted here: this
+/// decides who judges an incident after a recheck has fetched, and a list check never judges
+/// one (the recheck is kept off the site while a list check runs, before it fetches).
 async fn crawl_active(
     tx: &mut Transaction<'_, Postgres>,
     site_id: Uuid,

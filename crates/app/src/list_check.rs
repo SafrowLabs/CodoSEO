@@ -5,40 +5,56 @@
 use codoseo_checks::{Thresholds, check_page_with};
 use codoseo_core::check::CheckId;
 use codoseo_core::list_check::{Hop, ListResult, classify};
+use codoseo_core::page::PageRecord;
 use codoseo_crawler::list::{ListFetch, ListRun};
 
-/// One result per fetch, in the order listed, the page checks judged under `thresholds`.
-pub fn results(run: &ListRun, thresholds: &Thresholds) -> Vec<ListResult> {
-    run.fetches.iter().map(|f| result(f, thresholds)).collect()
-}
-
-fn result(f: &ListFetch, thresholds: &Thresholds) -> ListResult {
-    let hops: Vec<Hop> = f
-        .hops
-        .iter()
-        .map(|h| Hop {
-            status: h.status,
-            url: h.url.to_string(),
-        })
-        .collect();
-    let verdict = classify(hops.len(), f.ending);
-    let issues = f.page.as_ref().filter(|p| p.is_html_ok()).map(|p| {
+/// The page checks that fail on a final page under `thresholds`, by slug: the crawler calls it
+/// as each page arrives, so no page is held after it was judged.
+pub fn judge(thresholds: Thresholds) -> impl Fn(&PageRecord) -> Vec<String> + Send + Sync {
+    move |p: &PageRecord| {
         let mut page = p.clone();
-        check_page_with(&mut page, thresholds);
+        check_page_with(&mut page, &thresholds);
         CheckId::ALL
             .iter()
             .filter(|c| page.issues.contains(**c))
             .map(|c| c.slug().to_owned())
             .collect()
-    });
+    }
+}
+
+/// One result per fetch, in the order listed. Takes the run, so the fetches are dropped as the
+/// results are built.
+pub fn results(run: ListRun) -> Vec<ListResult> {
+    run.fetches.into_iter().map(result).collect()
+}
+
+fn result(f: ListFetch) -> ListResult {
+    let hops: Vec<Hop> = f
+        .hops
+        .into_iter()
+        .map(|h| Hop {
+            status: h.status,
+            url: h.url.into(),
+        })
+        .collect();
+    let verdict = classify(hops.len(), f.ending);
+    let (final_url, final_status, indexability, issues) = match f.landed {
+        Some(l) => (
+            Some(String::from(l.url)),
+            Some(l.status),
+            Some(l.indexability),
+            l.issues,
+        ),
+        None => (None, None, None, None),
+    };
     ListResult {
-        url: f.url.to_string(),
+        url: f.url.into(),
         verdict,
         hops,
-        final_url: f.page.as_ref().map(|p| p.url.to_string()),
-        final_status: f.page.as_ref().map(|p| p.status),
-        indexability: f.page.as_ref().map(|p| p.indexability),
+        final_url,
+        final_status,
+        indexability,
         issues,
-        note: f.note.clone(),
+        note: f.note,
     }
 }

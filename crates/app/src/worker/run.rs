@@ -870,7 +870,8 @@ fn is_benign_claim_race_worker(e: &WorkerError) -> bool {
 /// whose heartbeat is older than [`STALE_AFTER`] back to `queued`, rescuing crawls left behind
 /// by a worker that died without a graceful shutdown (SIGKILL, not SIGTERM — `worker_loop`
 /// itself already handles the graceful case via `SHUTDOWN_GRACE`). Stale list checks get the same
-/// sweep ([`codoseo_store::list_checks::requeue_stale`]). Runs until `shutdown` fires.
+/// sweep ([`codoseo_store::list_checks::requeue_stale`]), and list checks queued too long are
+/// given up ([`codoseo_store::list_checks::expire_queued`]). Runs until `shutdown` fires.
 pub async fn requeue_stale_sweep(crawl_queue: CrawlQueue, shutdown: CancellationToken) {
     loop {
         tokio::select! {
@@ -884,6 +885,11 @@ pub async fn requeue_stale_sweep(crawl_queue: CrawlQueue, shutdown: Cancellation
                     Ok(0) => {}
                     Ok(n) => tracing::warn!(count = n, "worker: requeued stale list check(s)"),
                     Err(e) => tracing::error!(error = %e, "worker: list check sweep failed"),
+                }
+                match codoseo_store::list_checks::expire_queued(crawl_queue.pool()).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::warn!(count = n, "worker: gave up list check(s) queued too long"),
+                    Err(e) => tracing::error!(error = %e, "worker: list check expiry failed"),
                 }
             }
             _ = shutdown.cancelled() => break,

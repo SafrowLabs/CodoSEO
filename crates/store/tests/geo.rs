@@ -3719,3 +3719,43 @@ async fn the_robots_body_is_stored_and_its_last_change_carried_forward() {
     let (_, since) = robots_since(&db.pool, site).await.unwrap();
     assert_eq!((since.crawl_id, since.changed), (changed, true));
 }
+
+#[tokio::test]
+async fn no_recheck_while_a_list_check_of_the_site_is_queued_or_running() {
+    let db = TestDb::new().await;
+    let (site, id) = site_with_incident(&db.pool).await;
+    let owner = make_account(&db.pool, "o@example.com").await;
+    let check: Uuid = sqlx::query_scalar(
+        "INSERT INTO list_checks (site_id, domain, url_count) VALUES ($1, 'example.com', 1) \
+         RETURNING id",
+    )
+    .bind(site)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(geo::list_check_active(&db.pool, site).await.unwrap());
+    for status in ["queued", "running"] {
+        sqlx::query("UPDATE list_checks SET status = $2 WHERE id = $1")
+            .bind(check)
+            .bind(status)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                geo::request_recheck(&db.pool, site, id, owner, &limits_with(None)).await,
+                Err(RecheckError::ListCheckActive)
+            ),
+            "{status}"
+        );
+    }
+    sqlx::query("UPDATE list_checks SET status = 'done' WHERE id = $1")
+        .bind(check)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(!geo::list_check_active(&db.pool, site).await.unwrap());
+    geo::request_recheck(&db.pool, site, id, owner, &limits_with(None))
+        .await
+        .unwrap();
+}

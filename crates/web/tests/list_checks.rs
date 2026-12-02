@@ -89,7 +89,7 @@ async fn finish_with(app: &TestApp, id: Uuid, results: Vec<ListResult>) {
     let claimed = list_checks::claim(app.pool(), "w").await.unwrap().unwrap();
     assert_eq!(claimed.id, id);
     assert!(
-        list_checks::finish(app.pool(), id, "w", &results)
+        list_checks::finish(app.pool(), id, "w", &results, false)
             .await
             .unwrap()
     );
@@ -419,7 +419,7 @@ async fn the_running_check_shows_its_progress_and_the_page_reloads_when_it_ends(
     assert!(index.body.contains("A list check is under way"));
 
     let results: Vec<ListResult> = claimed.urls.iter().map(|u| ok(u)).collect();
-    list_checks::finish(app.pool(), id, "w", &results)
+    list_checks::finish(app.pool(), id, "w", &results, false)
         .await
         .unwrap();
     let poll = app
@@ -738,4 +738,210 @@ async fn the_sites_skip_and_keep_to_paths_dont_apply_to_a_list() {
             "https://shop.example/shop/item?utm_source=mail"
         ]
     );
+}
+
+#[tokio::test]
+async fn cancel_ends_a_waiting_check_and_only_its_owner_can() {
+    let app = TestApp::new().await;
+    let (ana, cookie) = app.login("ana@example.com").await;
+    let (_bob, bob_cookie) = app.login("bob@example.com").await;
+    let site = app.site(&ana, "shop.example").await;
+    app.post(
+        &format!("/s/{}/list-checks", site.id),
+        &form("/a\n/b"),
+        Some(&cookie),
+    )
+    .await;
+    let id = checks(&app, site.id).await[0].id;
+    let path = format!("/s/{}/list-checks/{id}", site.id);
+    let page = app.get(&path, Some(&cookie)).await;
+    assert!(page.body.contains(&format!("action=\"{path}/cancel\"")));
+    assert!(page.body.contains(">Cancel</button>"));
+
+    // Another account: 404, and nothing changes.
+    let res = app
+        .post(&format!("{path}/cancel"), "", Some(&bob_cookie))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    // A cross-site form post (wrong Origin) is refused like every other POST.
+    let res = app
+        .post_with_headers(
+            &format!("{path}/cancel"),
+            "",
+            Some(&cookie),
+            &[("origin", "https://evil.example")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        checks(&app, site.id).await[0].status,
+        list_checks::ListStatus::Queued
+    );
+
+    let res = app.post(&format!("{path}/cancel"), "", Some(&cookie)).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), Some(path.as_str()));
+    let page = app.get(&path, Some(&cookie)).await;
+    assert!(
+        page.body.contains("Cancelled before it started"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(">Cancel</button>"));
+    let index = app
+        .get(&format!("/s/{}/list-checks", site.id), Some(&cookie))
+        .await;
+    assert!(index.body.contains("Cancelled"));
+    // The slot is free again.
+    assert_eq!(
+        app.post(
+            &format!("/s/{}/list-checks", site.id),
+            &form("/c"),
+            Some(&cookie)
+        )
+        .await
+        .status,
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[tokio::test]
+async fn cancelling_a_running_check_says_it_is_stopping_then_shows_what_it_checked() {
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let site = app.site(&account, "shop.example").await;
+    app.post(
+        &format!("/s/{}/list-checks", site.id),
+        &form("/a\n/b"),
+        Some(&cookie),
+    )
+    .await;
+    let id = checks(&app, site.id).await[0].id;
+    list_checks::claim(app.pool(), "w").await.unwrap().unwrap();
+    let path = format!("/s/{}/list-checks/{id}", site.id);
+    app.post(&format!("{path}/cancel"), "", Some(&cookie)).await;
+    let page = app.get(&path, Some(&cookie)).await;
+    assert!(
+        page.body
+            .contains("Stopping after the address being checked")
+    );
+    assert!(!page.body.contains(">Cancel</button>"));
+    // The worker stops and keeps what it checked.
+    let results = vec![
+        ok("https://shop.example/a"),
+        ListResult::not_checked(
+            "https://shop.example/b",
+            "The check was cancelled before this address",
+        ),
+    ];
+    list_checks::finish(app.pool(), id, "w", &results, true)
+        .await
+        .unwrap();
+    let page = app.get(&path, Some(&cookie)).await;
+    let main = main_part(&page.body);
+    assert!(main.contains("You cancelled this list check"));
+    assert!(main.contains("1 of 2 addresses land on a live page; 1 was not checked"));
+    assert!(main.contains("The check was cancelled before this address"));
+    let csv = app.get(&format!("{path}/export.csv"), Some(&cookie)).await;
+    assert_eq!(csv.status, StatusCode::OK);
+    assert_eq!(csv.body.lines().count(), 3);
+}
+
+#[tokio::test]
+async fn on_a_limited_plan_a_clean_list_asks_before_it_uses_a_manual_crawl() {
+    let app = TestApp::with_config(cloud_config()).await;
+    let (account, cookie) = app
+        .login_with_plan("ana@example.com", Some(Plan::Free))
+        .await;
+    let site = app.site(&account, "shop.example").await;
+    let res = preview(&app, site.id, &cookie, "/a\n/b\n", None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let main = main_part(&res.body);
+    assert!(main.contains("2 addresses ready to check"));
+    assert!(
+        main.contains("This uses your 1 manual crawl for this week. You can run another on "),
+        "{main}"
+    );
+    assert!(main.contains("Check 2 addresses"));
+    assert!(main.contains(">Back</a>"));
+    assert!(!main.contains('\u{2014}'));
+    assert!(
+        checks(&app, site.id).await.is_empty(),
+        "nothing started yet"
+    );
+    let res = app
+        .post(
+            &format!("/s/{}/list-checks", site.id),
+            &form("https://shop.example/a\nhttps://shop.example/b"),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let id = checks(&app, site.id).await[0].id;
+    finish_with(
+        &app,
+        id,
+        vec![ok("https://shop.example/a"), ok("https://shop.example/b")],
+    )
+    .await;
+    // Used up: it says when the next one is available and offers no Start.
+    let res = preview(&app, site.id, &cookie, "/c\n", None).await;
+    let main = main_part(&res.body);
+    assert!(main.contains("are used up for this week"), "{main}");
+    assert!(!main.contains("Check 1 address"));
+
+    // Lite: 5 a day, and it says how many are left.
+    let (lite, lite_cookie) = app
+        .login_with_plan("li@example.com", Some(Plan::Lite))
+        .await;
+    let lsite = app.site(&lite, "lite.example").await;
+    let res = preview(&app, lsite.id, &lite_cookie, "/a\n", None).await;
+    assert!(
+        main_part(&res.body)
+            .contains("This uses 1 of your 5 manual crawls a day; 4 left after this.")
+    );
+
+    // Pro has no limit: a clean list starts at once.
+    let (pro, pro_cookie) = app
+        .login_with_plan("pro@example.com", Some(Plan::Pro))
+        .await;
+    let psite = app.site(&pro, "pro.example").await;
+    let res = preview(&app, psite.id, &pro_cookie, "/a\n", None).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn start_takes_every_list_the_preview_can_take() {
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let site = app.site(&account, "shop.example").await;
+    // 600 paths of 330 non-ASCII letters: about 400 KB pasted, but about 1.2 MB once
+    // percent-encoded, and three times that form-encoded by the browser.
+    let path = format!("/{}", "\u{e9}".repeat(330));
+    let mut lines: Vec<String> = (0..600).map(|i| format!("{path}{i}")).collect();
+    lines.push("not-a-url".to_owned());
+    let text = lines.join("\n");
+    assert!(text.len() < 512 * 1024);
+    let res = preview(&app, site.id, &cookie, &text, None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(main_part(&res.body).contains("600 addresses ready to check"));
+    let accepted: Vec<String> = (0..600)
+        .map(|i| {
+            let mut u = url::Url::parse("https://shop.example/").unwrap();
+            u.set_path(&format!("{path}{i}"));
+            u.to_string()
+        })
+        .collect();
+    let body = accepted.join("\n");
+    assert!(body.len() > 512 * 1024, "{} bytes", body.len());
+    assert!(accepted.iter().all(|u| u.len() <= 2048));
+    let res = app
+        .post(
+            &format!("/s/{}/list-checks", site.id),
+            &form(&body),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    assert_eq!(checks(&app, site.id).await[0].url_count, 600);
 }

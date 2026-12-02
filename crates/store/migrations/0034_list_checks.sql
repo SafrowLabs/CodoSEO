@@ -12,8 +12,9 @@ CREATE TABLE list_checks (
   -- Copied from sites.domain, so a list check and a crawl of the same domain never run at once
   -- (the worker's claim checks both tables).
   domain TEXT NOT NULL,
+  -- 'cancelled': the owner stopped it; a running one keeps the results it had.
   status TEXT NOT NULL DEFAULT 'queued'
-    CHECK (status IN ('queued', 'running', 'done', 'failed')),
+    CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
   -- 1 once a check left behind by a dead worker was queued again.
   attempt SMALLINT NOT NULL DEFAULT 0,
   url_count INT NOT NULL,
@@ -22,6 +23,8 @@ CREATE TABLE list_checks (
   finished_at TIMESTAMPTZ,
   heartbeat_at TIMESTAMPTZ,
   worker_id TEXT,
+  -- Set when the owner cancels a running check: its worker stops at the next URL.
+  cancel_requested_at TIMESTAMPTZ,
   -- {"done": N, "total": M} while it runs.
   progress JSONB,
   -- The counts behind the summary line (codoseo_core::list_check::ListSummary) once done.
@@ -57,6 +60,9 @@ CREATE TABLE list_check_urls (
 CREATE TABLE list_check_starts (
   account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   site_id UUID REFERENCES sites(id) ON DELETE SET NULL,
+  -- The check it started; a check cancelled or expired before it ran deletes its row, which
+  -- gives the allowance back.
+  check_id UUID REFERENCES list_checks(id) ON DELETE SET NULL,
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX list_check_starts_account_idx ON list_check_starts (account_id, at);

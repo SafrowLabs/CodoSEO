@@ -318,7 +318,16 @@ fn valid_start(cfg: &CrawlConfig) -> Result<Url, CrawlError> {
 }
 
 pub(crate) fn fetcher_for(cfg: &CrawlConfig) -> Result<Fetcher, CrawlError> {
+    fetcher_with(cfg, None)
+}
+
+/// [`fetcher_for`], refusing redirects to addresses longer than `max_url_len`.
+pub(crate) fn fetcher_with(
+    cfg: &CrawlConfig,
+    max_url_len: Option<usize>,
+) -> Result<Fetcher, CrawlError> {
     let mut fetcher_cfg = FetcherConfig::new(cfg.address_policy);
+    fetcher_cfg.max_url_len = max_url_len;
     fetcher_cfg.user_agent = cfg.user_agent.clone();
     fetcher_cfg.request_timeout = cfg.limits.request_timeout;
     fetcher_cfg.connect_timeout = fetcher_cfg.connect_timeout.min(cfg.limits.request_timeout);

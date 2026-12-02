@@ -30,7 +30,7 @@ use axum::routing::{get, post};
 use codoseo_core::list_check::{CSV_COLUMNS, ListResult, ListSummary, Verdict, indexability_words};
 use codoseo_core::page::Indexability;
 use codoseo_core::plan::PlanLimits;
-use codoseo_crawler::list::{InputKind, ListRules, ParsedList, Rejection, parse_list};
+use codoseo_crawler::list::{InputKind, ListRules, MAX_URL_LEN, ParsedList, Rejection, parse_list};
 use codoseo_crawler::scope::SiteScope;
 use codoseo_store::crawls::ManualWindow;
 use codoseo_store::list_checks::{self, CapWindow, ListCheck, ListStatus, StartCaps, StartOutcome};
@@ -59,6 +59,12 @@ pub const MAX_INPUT_BYTES: usize = 512 * 1024;
 /// The whole request, both fields and the form's framing: a larger body is refused before it is
 /// read.
 const MAX_BODY_BYTES: usize = 2 * MAX_INPUT_BYTES + 64 * 1024;
+/// The most text Start takes: what the preview can hand it, [`HARD_MAX_URLS`] normalised
+/// addresses of up to [`MAX_URL_LEN`] characters each, one per line. Percent-encoding can make
+/// that larger than the raw input the preview read.
+const MAX_START_TEXT: usize = HARD_MAX_URLS as usize * (MAX_URL_LEN + 1);
+/// Start's whole request: the text form-encoded (at most three bytes a character) and framing.
+const MAX_START_BODY: usize = 3 * MAX_START_TEXT + 64 * 1024;
 /// Rejected lines listed one by one in the preview; the rest are counted.
 const SHOWN_REJECTED: usize = 200;
 /// List checks the history shows: every one a site keeps.
@@ -66,13 +72,19 @@ const HISTORY: i64 = list_checks::KEEP_PER_SITE;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/s/{site}/list-checks", get(index).post(start))
+        .route(
+            "/s/{site}/list-checks",
+            get(index)
+                .post(start)
+                .layer(DefaultBodyLimit::max(MAX_START_BODY)),
+        )
         .route(
             "/s/{site}/list-checks/preview",
             post(preview).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
         .route("/s/{site}/list-checks/{id}", get(results))
         .route("/s/{site}/list-checks/{id}/export.csv", get(export))
+        .route("/s/{site}/list-checks/{id}/cancel", post(cancel))
 }
 
 /// One line the preview didn't take.
@@ -99,6 +111,11 @@ pub struct PreviewView {
     pub rejected: Vec<RejectedView>,
     /// Rejected lines past those listed.
     pub rejected_more: usize,
+    /// What starting it costs on a plan with a limited allowance, said before it starts:
+    /// `This uses your 1 manual crawl for this week. You can run another on Dec 9.`
+    pub confirm: Option<String>,
+    /// Start is offered (the allowance is not used up).
+    pub can_start: bool,
 }
 
 /// One list check in the history, or the one in flight.
@@ -144,6 +161,8 @@ pub struct ListIndexPage {
 #[template(path = "list_checks/status.html")]
 pub struct StatusCard {
     pub poll_url: String,
+    /// Where Cancel posts; `None` once a cancel was asked for.
+    pub cancel_url: Option<String>,
     /// `queued` or `running`.
     pub state: &'static str,
     pub title: String,
@@ -199,6 +218,8 @@ pub struct ListResultsPage {
     pub urls: String,
     pub status: Option<StatusCard>,
     pub failure: Option<String>,
+    /// Why a cancelled check has fewer results, or none.
+    pub notice: Option<String>,
     /// The summary line, once done.
     pub summary: Option<String>,
     pub filters: Vec<FilterChip>,
@@ -320,16 +341,68 @@ async fn allowance_note(
     )))
 }
 
+/// On a plan whose manual crawls are limited: what starting a list check costs, in plain words,
+/// and whether one is available now. `None` when the plan has no limit (it starts at once).
+async fn allowance_cost(
+    state: &AppState,
+    site: &Site,
+    user: &CurrentUser,
+) -> Result<Option<(String, bool)>, AppError> {
+    let plan = user.account.plan;
+    let allowance = PlanLimits::for_plan(plan).manual_crawls;
+    let Some(window) = ManualWindow::for_allowance(allowance) else {
+        return Ok(None);
+    };
+    let per = if window.window >= time::Duration::days(7) {
+        "week"
+    } else {
+        "day"
+    };
+    let now = OffsetDateTime::now_utc();
+    let since = now - window.window;
+    let used = codoseo_store::crawls::manual_count_since(&state.pool, site.id, since).await?;
+    if used >= window.max {
+        let oldest = codoseo_store::crawls::oldest_manual_since(&state.pool, site.id, since)
+            .await?
+            .unwrap_or(now);
+        return Ok(Some((
+            format!(
+                "A list check counts as a manual crawl, and your {} plan's are used up for this \
+                 {per}. The next one is available {}.",
+                plan_name(plan),
+                until(oldest + window.window - now)
+            ),
+            false,
+        )));
+    }
+    let text = if window.max == 1 {
+        format!(
+            "This uses your 1 manual crawl for this {per}. You can run another on {}.",
+            fmt::date(now + window.window)
+        )
+    } else {
+        let left = window.max - used - 1;
+        format!(
+            "This uses 1 of your {} manual crawls a {per}; {left} left after this.",
+            window.max
+        )
+    };
+    Ok(Some((text, true)))
+}
+
 fn history_row(base: &str, c: &ListCheck, now: OffsetDateTime) -> HistoryRow {
     let (state, badge_class, label) = match c.status {
         ListStatus::Queued => ("queued", "t-warn", "Waiting"),
         ListStatus::Running => ("running", "t-muted", "Checking"),
         ListStatus::Done => ("done", "t-ok", "Done"),
         ListStatus::Failed => ("failed", "t-err", "Failed"),
+        ListStatus::Cancelled => ("cancelled", "t-muted", "Cancelled"),
     };
     let detail = match (&c.status, &c.summary, &c.progress) {
-        (ListStatus::Done, Some(s), _) => short_summary(s),
-        (ListStatus::Failed, _, _) => c.failure_reason.clone().unwrap_or_default(),
+        (ListStatus::Done | ListStatus::Cancelled, Some(s), _) => short_summary(s),
+        (ListStatus::Failed | ListStatus::Cancelled, _, _) => {
+            c.failure_reason.clone().unwrap_or_default()
+        }
         (ListStatus::Running, _, Some(p)) => format!(
             "{} of {} checked",
             fmt::thousands(p.done),
@@ -504,6 +577,8 @@ fn preview_of(parsed: &ParsedList, domain: &str, cap: u32, subdomains: bool) -> 
             .collect(),
         rejected,
         rejected_more,
+        confirm: None,
+        can_start: accepted > 0,
     }
 }
 
@@ -566,10 +641,15 @@ async fn preview(
     };
     let (rules, subdomains) = rules_for(&state, &user, &site).await?;
     let parsed = parse_list(&text, kind, &rules);
-    if parsed.rejected_total() == 0 && !parsed.urls.is_empty() {
+    let confirm = allowance_cost(&state, &site, &user).await?;
+    if parsed.rejected_total() == 0 && !parsed.urls.is_empty() && confirm.is_none() {
         return queue(&state, &user, &site, &parsed).await;
     }
-    let view = preview_of(&parsed, &site.domain, cap_for(&user), subdomains);
+    let mut view = preview_of(&parsed, &site.domain, cap_for(&user), subdomains);
+    if let Some((text, available)) = confirm {
+        view.confirm = Some(text);
+        view.can_start &= available;
+    }
     render_index(&state, &user, &site, String::new(), None, Some(view)).await
 }
 
@@ -587,15 +667,15 @@ async fn start(
     axum::Form(form): axum::Form<StartForm>,
 ) -> Result<Response, AppError> {
     let site = load_site(&state, &user, site_id(&site)?).await?;
-    if form.urls.len() > MAX_INPUT_BYTES {
+    if form.urls.len() > MAX_START_TEXT {
         return render_index(
             &state,
             &user,
             &site,
             String::new(),
             Some(format!(
-                "The list is over {} KB. Split it and check it in parts.",
-                MAX_INPUT_BYTES / 1024
+                "The list is longer than {} addresses can be. Split it and check it in parts.",
+                fmt::thousands(HARD_MAX_URLS)
             )),
             None,
         )
@@ -694,9 +774,11 @@ async fn load_check(
 
 fn status_card(base: &str, c: &ListCheck) -> Option<StatusCard> {
     let poll_url = format!("{base}/list-checks/{}?part=status", c.id);
+    let cancel_url = (!c.cancel_requested).then(|| format!("{base}/list-checks/{}/cancel", c.id));
     match c.status {
         ListStatus::Queued => Some(StatusCard {
             poll_url,
+            cancel_url,
             state: "queued",
             title: "Waiting for the checker".to_owned(),
             detail: "It starts as soon as the checker is free, and after any crawl of this site \
@@ -714,7 +796,12 @@ fn status_card(base: &str, c: &ListCheck) -> Option<StatusCard> {
             Some(StatusCard {
                 poll_url,
                 state: "running",
-                title: "Checking the addresses".to_owned(),
+                title: if c.cancel_requested {
+                    "Stopping after the address being checked".to_owned()
+                } else {
+                    "Checking the addresses".to_owned()
+                },
+                cancel_url,
                 detail: format!(
                     "{} of {} checked",
                     fmt::thousands(p.done),
@@ -723,7 +810,7 @@ fn status_card(base: &str, c: &ListCheck) -> Option<StatusCard> {
                 pct: (p.done * 100).checked_div(total).unwrap_or(0).min(99),
             })
         }
-        ListStatus::Done | ListStatus::Failed => None,
+        ListStatus::Done | ListStatus::Failed | ListStatus::Cancelled => None,
     }
 }
 
@@ -752,15 +839,14 @@ async fn results(
         });
     }
     let verdict = q.verdict.as_deref().and_then(Verdict::from_slug);
-    let rows = if check.status == ListStatus::Done {
+    let has_results =
+        matches!(check.status, ListStatus::Done | ListStatus::Cancelled) && check.summary.is_some();
+    let rows = if has_results {
         list_checks::rows(&state.pool, check.id, verdict).await?
     } else {
         Vec::new()
     };
-    let summary = check
-        .summary
-        .clone()
-        .filter(|_| check.status == ListStatus::Done);
+    let summary = check.summary.clone().filter(|_| has_results);
     let filters = summary
         .as_ref()
         .map(|s| filters(&base, check.id, s, verdict))
@@ -781,6 +867,15 @@ async fn results(
         status: card,
         failure: (check.status == ListStatus::Failed)
             .then(|| check.failure_reason.clone().unwrap_or_default()),
+        notice: (check.status == ListStatus::Cancelled).then(|| {
+            if has_results {
+                "You cancelled this list check. The addresses it had not reached are marked Not \
+                 checked."
+                    .to_owned()
+            } else {
+                check.failure_reason.clone().unwrap_or_default()
+            }
+        }),
         summary: summary.as_ref().map(ListSummary::line),
         filters,
         filtered: verdict.map(|v| v.filter_label().to_owned()),
@@ -864,6 +959,23 @@ fn result_row(r: list_checks::ListRow) -> Option<ResultRow> {
     })
 }
 
+/// Cancel, from the progress card: a waiting check ends at once (and, if it never ran, gives the
+/// allowance back); a running one stops at the next address and keeps what it checked.
+async fn cancel(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((site, id)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    let (site, check) = load_check(&state, &user, &site, &id).await?;
+    match list_checks::cancel(&state.pool, site.id, check.id).await? {
+        list_checks::CancelOutcome::NotFound => return Err(AppError::NotFound),
+        list_checks::CancelOutcome::Cancelled
+        | list_checks::CancelOutcome::Stopping
+        | list_checks::CancelOutcome::NotActive => {}
+    }
+    Ok(Redirect::to(&format!("{}/list-checks/{}", base_of(&site), check.id)).into_response())
+}
+
 /// The results as CSV, every row whatever the filter, text cells made safe for spreadsheets.
 async fn export(
     State(state): State<AppState>,
@@ -871,7 +983,8 @@ async fn export(
     Path((site, id)): Path<(String, String)>,
 ) -> Result<Response, AppError> {
     let (site, check) = load_check(&state, &user, &site, &id).await?;
-    if check.status != ListStatus::Done {
+    if !matches!(check.status, ListStatus::Done | ListStatus::Cancelled) || check.summary.is_none()
+    {
         return Err(AppError::BadRequest(
             "This list check has no results yet.".to_owned(),
         ));
