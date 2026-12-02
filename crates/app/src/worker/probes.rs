@@ -100,6 +100,7 @@ impl ProbeSettings {
 /// pages that finished, with `stop` set to `budget`. `None` when there is nothing to probe (no
 /// robots verdicts, no HTML 200 page), or when the run panicked or did not stop at its deadline.
 /// Each page is passed to `on_url` as soon as every bot has its verdict there.
+#[allow(clippy::too_many_arguments)] // one probe run's inputs, all from the crawl that ran
 pub async fn probe(
     report: &AccessReport,
     out: &CrawlOutput,
@@ -107,6 +108,7 @@ pub async fn probe(
     limits: &PlanLimits,
     settings: &ProbeSettings,
     policy: AddressPolicy,
+    access: Option<std::sync::Arc<codoseo_crawler::fetch::FetchAccess>>,
     on_url: impl Fn(&url::Url, &ProbedUrl) + Send + Sync + 'static,
 ) -> Option<ProbeReport> {
     // Read only for the crawl delay; the robots verdicts are already in the report.
@@ -119,6 +121,7 @@ pub async fn probe(
         from: settings.from.clone(),
         min_gap: settings.min_gap,
         request_timeout: settings.request_timeout,
+        access,
         ..ProbeConfig::new(
             report,
             plan,

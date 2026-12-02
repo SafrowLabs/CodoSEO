@@ -25,6 +25,7 @@ xxhash-rust.workspace = true
 quick-xml.workspace = true
 flate2.workspace = true
 httpdate.workspace = true
+base64.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 

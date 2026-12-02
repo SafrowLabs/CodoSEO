@@ -547,6 +547,47 @@ fn hreflang_alternates_must_load_be_indexable_and_link_back() {
 }
 
 #[test]
+fn robots_ignored_for_crawling_still_reports_what_it_would_block() {
+    use codoseo_core::output::RobotsIgnored;
+    use codoseo_core::url::url_hash;
+    let hashed = |mut p: codoseo_core::page::PageRecord| {
+        p.url_hash = url_hash(&p.url);
+        p
+    };
+    let pages = vec![hashed(home()), hashed(pg("/private")), hashed(pg("/open"))];
+    let blocked = pages[1].url_hash;
+
+    // The pages were fetched (robots.txt ignored on the owner's request), and robots.txt
+    // disallows /private and the home page.
+    let mut o = out(pages.clone(), &[(0, 1), (0, 2)]);
+    o.robots_ignored = Some(RobotsIgnored {
+        blocks_site: true,
+        pages: vec![blocked],
+    });
+    let r = run_checks(&mut o);
+    assert!(o.pages[1].issues.contains(CheckId::BlockedByRobots));
+    assert!(!o.pages[2].issues.contains(CheckId::BlockedByRobots));
+    assert!(r.counts.contains(&(CheckId::BlockedByRobots, 1)));
+    assert!(r.counts.contains(&(CheckId::RobotsBlocksSite, 1)));
+    assert_eq!(r.summary.robots_ignored, Some(1));
+    // Not indexable once live: robots.txt keeps search engines off it.
+    assert_eq!(r.summary.indexable, 2);
+    // Its content was still checked like any fetched page's.
+    assert_eq!(o.pages[1].status, 200);
+
+    // A normal crawl says nothing of the sort.
+    let mut normal = out(pages, &[(0, 1), (0, 2)]);
+    let r = run_checks(&mut normal);
+    assert!(
+        !r.counts
+            .iter()
+            .any(|(id, _)| matches!(id, CheckId::BlockedByRobots | CheckId::RobotsBlocksSite))
+    );
+    assert_eq!(r.summary.robots_ignored, None);
+    assert_eq!(r.summary.indexable, 3);
+}
+
+#[test]
 fn pages_with_the_same_h2_outline_are_duplicates_and_a_shared_section_is_not() {
     let outline = |p: &mut PageRecord, h2: &[&str]| {
         p.fields.h2 = h2.iter().map(|h| (*h).to_owned()).collect();

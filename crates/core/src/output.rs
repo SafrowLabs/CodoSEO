@@ -546,6 +546,21 @@ pub struct CrawlOutput {
     /// found, never fetched, not counted against the page cap. 0 without settings.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped_by_settings: u32,
+    /// Set when the owner told the crawl to ignore robots.txt (a site that isn't live yet): what
+    /// the file would still block. `None` on every other crawl.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robots_ignored: Option<RobotsIgnored>,
+}
+
+/// What robots.txt disallows on a crawl that was told to fetch past it. The file is still read
+/// and reported; these keep its findings (`robots_blocks_site`, `blocked_by_robots`) in the audit
+/// although the pages were fetched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RobotsIgnored {
+    /// robots.txt disallows the home page: it blocks the whole site.
+    pub blocks_site: bool,
+    /// URL hashes of the crawled pages robots.txt disallows.
+    pub pages: Vec<u64>,
 }
 
 fn is_zero(n: &u32) -> bool {

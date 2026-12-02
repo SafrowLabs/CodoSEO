@@ -442,6 +442,9 @@ fn probe_config(
         max_requests: limits.probe_max_requests,
         min_gap: settings.min_gap,
         request_timeout: settings.request_timeout,
+        // A recheck sends no site credentials: on a site behind a password its probes come back
+        // inconclusive, never as a verdict.
+        access: None,
     })
 }
 

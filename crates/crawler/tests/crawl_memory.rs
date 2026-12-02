@@ -42,6 +42,7 @@ fn an_endless_faceted_site_crawls_in_flat_memory() {
         site_signals: true,
         extra_seeds: Vec::new(),
         settings: Default::default(),
+        access: Default::default(),
     };
 
     PEAK.reset_peak_usage();
@@ -111,6 +112,7 @@ fn fifty_thousand_pages_stay_within_the_memory_budget() {
         site_signals: true,
         extra_seeds: Vec::new(),
         settings: Default::default(),
+        access: Default::default(),
     };
 
     PEAK.reset_peak_usage();

@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::access::Access;
 use crate::crawl_settings::CrawlSettings;
 
 pub const USER_AGENT: &str = "CodoSEObot/0.1 (+https://codoseo.com/bot)";
@@ -104,6 +105,11 @@ pub struct CrawlConfig {
     /// ([`CrawlSettings::politeness`]). The default changes nothing.
     #[serde(default, skip_serializing_if = "CrawlSettings::is_default")]
     pub settings: CrawlSettings,
+    /// How the crawl gets into a protected site: basic auth, custom headers, robots.txt ignored
+    /// for crawling, a user agent ([`Access`]). Sent to the site's own hosts only. Never
+    /// serialized: it holds credentials. The default changes nothing.
+    #[serde(skip)]
+    pub access: Access,
 }
 
 fn yes() -> bool {

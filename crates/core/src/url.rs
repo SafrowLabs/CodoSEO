@@ -148,3 +148,44 @@ fn hex_value(b: u8) -> Option<u8> {
 fn is_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
 }
+
+/// Hosting suffixes where every subdomain is a different customer's site. Without a public
+/// suffix list in the tree, these are the common ones; a site on one of them (or the suffix
+/// itself, as `www.github.io`) is only ever its exact host: never widened to its subdomains or
+/// its `www.` twin for access settings, nor to its subdomains for the crawl scope.
+pub const SHARED_HOST_SUFFIXES: [&str; 24] = [
+    "github.io",
+    "gitlab.io",
+    "pages.dev",
+    "workers.dev",
+    "vercel.app",
+    "netlify.app",
+    "herokuapp.com",
+    "web.app",
+    "firebaseapp.com",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "amazonaws.com",
+    "blogspot.com",
+    "wordpress.com",
+    "wixsite.com",
+    "webflow.io",
+    "onrender.com",
+    "fly.dev",
+    "railway.app",
+    "surge.sh",
+    "glitch.me",
+    "replit.app",
+    "ngrok.io",
+    "ngrok-free.app",
+];
+
+/// Whether `host` (lower-case, without a leading `www.`) is a shared hosting suffix or a site on
+/// one, or has a single label (`localhost`, `com`): its subdomains may belong to someone else.
+pub fn is_shared_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !host.contains('.')
+        || SHARED_HOST_SUFFIXES
+            .iter()
+            .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+}

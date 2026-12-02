@@ -15,6 +15,7 @@ pub mod audit_trend;
 pub mod billing;
 pub mod bot;
 pub mod changes;
+pub mod crawl_access;
 pub mod crawl_settings;
 pub mod crawls;
 pub mod demo;

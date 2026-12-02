@@ -158,6 +158,15 @@ impl TestApp {
         TestApp::build(config, Some(http), None).await
     }
 
+    /// Like [`with_config`](Self::with_config), with site verification checks allowed to reach
+    /// private addresses (the local fake sites), whatever the mode.
+    pub async fn with_private_checks(config: Config) -> TestApp {
+        let mut app = TestApp::build(config, None, None).await;
+        app.state.verify_policy = codoseo_core::crawl::AddressPolicy::AllowPrivate;
+        app.router = codoseo_web::app(app.state.clone());
+        app
+    }
+
     async fn build(
         config: Config,
         http: Option<codoseo_notify::GuardedHttp>,
@@ -561,6 +570,7 @@ impl TestApp {
         let mut out = CrawlOutput {
             outbound: Default::default(),
             skipped_by_settings: 0,
+            robots_ignored: None,
             origin,
             pages,
             links: LinkGraph {

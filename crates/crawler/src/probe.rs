@@ -31,7 +31,7 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
 use url::Url;
 
-use crate::fetch::{FetchError, FetchResult, Fetcher, FetcherConfig, is_html};
+use crate::fetch::{FetchAccess, FetchError, FetchResult, Fetcher, FetcherConfig, is_html};
 use crate::politeness::{Limiter, retry_after_of};
 use crate::robots::fetch_robots;
 
@@ -71,6 +71,11 @@ pub struct ProbeConfig {
     pub max_requests: u16,
     pub min_gap: Duration,
     pub request_timeout: Duration,
+    /// The site's access settings (basic auth, custom headers), so the probes reach a site behind
+    /// a password the way the crawl did. Every request of a URL carries the same ones, the
+    /// baseline's and each bot's alike, so the comparison stays fair; the user agent is always the
+    /// bot's (or CodoSEObot's for the baseline), never the site's preset.
+    pub access: Option<Arc<FetchAccess>>,
 }
 
 impl ProbeConfig {
@@ -112,6 +117,7 @@ impl ProbeConfig {
             max_requests,
             min_gap: DEFAULT_MIN_GAP,
             request_timeout: PROBE_TIMEOUT,
+            access: None,
         }
     }
 }
@@ -138,6 +144,7 @@ pub async fn run_probes_watched(
         request_timeout: cfg.request_timeout,
         connect_timeout: cfg.request_timeout.min(Duration::from_secs(10)),
         max_body_bytes: MAX_PROBE_BODY,
+        access: cfg.access.clone(),
         ..FetcherConfig::new(cfg.address_policy)
     }) {
         Ok(f) => f,
@@ -633,6 +640,7 @@ pub async fn probe_page(
         duration_ms: 0,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        robots_ignored: None,
     };
     let important = important_urls(&out.pages, &origin, &HashSet::new());
     let mut report = build_report(&out, &important);

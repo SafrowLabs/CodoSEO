@@ -68,6 +68,7 @@ fn config(site: &TestSite, paths: &[&str], bots: Vec<ProbeBot>) -> ProbeConfig {
         max_requests: 1000,
         min_gap: Duration::from_millis(50),
         request_timeout: Duration::from_secs(5),
+        access: None,
     }
 }
 
@@ -221,6 +222,7 @@ fn crawl_of(site: &TestSite, paths: &[&str], robots: &str) -> CrawlOutput {
         duration_ms: 1,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        robots_ignored: None,
     }
 }
 
@@ -862,4 +864,52 @@ async fn probe_page_stops_at_its_deadline_with_what_it_has() {
     assert_eq!(verdict(probes, 0, PPLX), stopped);
     assert_eq!(verdict(probes, 0, DUCK), stopped);
     assert_eq!(PAGE_PROBE_DEADLINE, Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn probes_reach_a_site_behind_a_password_with_its_credentials_only() {
+    use codoseo_core::access::{Access, AccessScope, BasicAuth, Credentials, Secret};
+    use codoseo_crawler::fetch::FetchAccess;
+    let site = SiteBuilder::new()
+        .basic_auth("preview", "s3cret")
+        .every_path(ok_page("Home"))
+        .start()
+        .await;
+    let access = Access {
+        credentials: Credentials {
+            basic_auth: Some(BasicAuth {
+                username: "preview".into(),
+                password: Secret::new("s3cret"),
+            }),
+            headers: Vec::new(),
+        },
+        // The site's preset never replaces a bot's own user agent.
+        user_agent: Some("Preset (compatible; CodoSEObot/0.1)".into()),
+        ..Access::default()
+    };
+    let mut cfg = config(&site, &["/"], vec![bot(OAI)]);
+    cfg.access = FetchAccess::new(&access, AccessScope::new(&site.url("/"), false))
+        .unwrap()
+        .map(std::sync::Arc::new);
+    let report = run_probes(cfg).await;
+    assert!(
+        report.urls[0].baseline.is_html_ok(),
+        "{:?}",
+        report.urls[0].baseline
+    );
+    assert_eq!(verdict(&report, 0, OAI), Verdict::Same);
+    let seen = site.logged();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|r| r.header("authorization").is_some()));
+    let agents: Vec<&str> = seen.iter().filter_map(|r| r.header("user-agent")).collect();
+    assert_eq!(agents, [USER_AGENT, bot(OAI).user_agent.as_str()]);
+
+    // Without them, the baseline is refused and nothing is judged.
+    let report = run_probes(config(&site, &["/"], vec![bot(OAI)])).await;
+    assert!(matches!(
+        verdict(&report, 0, OAI),
+        Verdict::Inconclusive {
+            reason: InconclusiveReason::BaselineFailed
+        }
+    ));
 }
