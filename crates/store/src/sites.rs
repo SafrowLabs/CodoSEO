@@ -1,6 +1,7 @@
 //! Sites owned by an account. Every lookup takes the account ID, so one account can never read
 //! another's site: a miss is simply `None`, which the web side turns into a 404.
 
+use codoseo_core::crawl_settings::CrawlSettings;
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -302,5 +303,43 @@ pub async fn delete(pool: &PgPool, account_id: Uuid, site_id: Uuid) -> Result<bo
         .bind(account_id)
         .execute(pool)
         .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// One of the account's sites' crawl settings, or `None` when the site doesn't exist or belongs
+/// to someone else. A stored value that doesn't read gives the defaults, as the worker does.
+pub async fn crawl_settings(
+    pool: &PgPool,
+    account_id: Uuid,
+    site_id: Uuid,
+) -> Result<Option<CrawlSettings>, sqlx::Error> {
+    let stored: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT crawl_settings FROM sites WHERE id = $1 AND account_id = $2")
+            .bind(site_id)
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(stored.map(|v| serde_json::from_value(v).unwrap_or_default()))
+}
+
+/// Saves one of the account's sites' crawl settings; the next crawl uses them. Every field of
+/// `settings` is written over the stored object, so keys it doesn't own (`max_pages`) stay. The
+/// caller validates first ([`CrawlSettings::validate`]). False when the site doesn't exist or
+/// belongs to someone else.
+pub async fn set_crawl_settings(
+    pool: &PgPool,
+    account_id: Uuid,
+    site_id: Uuid,
+    settings: &CrawlSettings,
+) -> Result<bool, sqlx::Error> {
+    let value = serde_json::to_value(settings).expect("crawl settings always serialize");
+    let done = sqlx::query(
+        "UPDATE sites SET crawl_settings = crawl_settings || $3 WHERE id = $1 AND account_id = $2",
+    )
+    .bind(site_id)
+    .bind(account_id)
+    .bind(value)
+    .execute(pool)
+    .await?;
     Ok(done.rows_affected() == 1)
 }
