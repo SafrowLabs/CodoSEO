@@ -561,6 +561,7 @@ impl TestApp {
         let mut out = CrawlOutput {
             outbound: Default::default(),
             skipped_by_settings: 0,
+            robots_ignored: None,
             origin,
             pages,
             links: LinkGraph {

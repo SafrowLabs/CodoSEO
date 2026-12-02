@@ -24,6 +24,7 @@ fn config(start: Url, policy: AddressPolicy) -> CrawlConfig {
         site_signals: true,
         extra_seeds: Vec::new(),
         settings: Default::default(),
+        access: Default::default(),
     }
 }
 

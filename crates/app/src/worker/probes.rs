@@ -107,6 +107,7 @@ pub async fn probe(
     limits: &PlanLimits,
     settings: &ProbeSettings,
     policy: AddressPolicy,
+    access: Option<std::sync::Arc<codoseo_crawler::fetch::FetchAccess>>,
     on_url: impl Fn(&url::Url, &ProbedUrl) + Send + Sync + 'static,
 ) -> Option<ProbeReport> {
     // Read only for the crawl delay; the robots verdicts are already in the report.
@@ -119,6 +120,7 @@ pub async fn probe(
         from: settings.from.clone(),
         min_gap: settings.min_gap,
         request_timeout: settings.request_timeout,
+        access,
         ..ProbeConfig::new(
             report,
             plan,

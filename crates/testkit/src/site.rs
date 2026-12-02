@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::header::{ACCEPT, FROM, HeaderName, HeaderValue, USER_AGENT};
+use axum::http::header::{ACCEPT, AUTHORIZATION, FROM, HOST, HeaderName, HeaderValue, USER_AGENT};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use codoseo_core::Url;
@@ -247,6 +247,16 @@ pub struct SiteBuilder {
     fallback: Option<Page>,
     endless: Option<usize>,
     sitemap: Option<Vec<String>>,
+    gate: Gate,
+}
+
+/// What a request must carry to be answered at all (a staging site's protection).
+#[derive(Default, Clone)]
+struct Gate {
+    /// `Authorization: Basic ...` expected; anything else gets a 401 with `WWW-Authenticate`.
+    basic: Option<String>,
+    /// A header (lower-case name) and value expected; anything else gets a 403.
+    header: Option<(String, String)>,
 }
 
 impl SiteBuilder {
@@ -293,12 +303,28 @@ impl SiteBuilder {
         self
     }
 
+    /// Puts the whole site, robots.txt included, behind HTTP basic auth: a request without these
+    /// credentials gets a 401 with `WWW-Authenticate`.
+    pub fn basic_auth(mut self, user: &str, password: &str) -> Self {
+        use base64::Engine as _;
+        let pair = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+        self.gate.basic = Some(format!("Basic {pair}"));
+        self
+    }
+
+    /// Answers only requests carrying `name: value` (a preview bypass token); others get a 403.
+    pub fn require_header(mut self, name: &str, value: &str) -> Self {
+        self.gate.header = Some((name.to_ascii_lowercase(), value.to_owned()));
+        self
+    }
+
     pub async fn start(self) -> TestSite {
         let state = Arc::new(SiteState {
             pages: self.pages,
             fallback: self.fallback,
             endless: self.endless,
             sitemap: self.sitemap,
+            gate: self.gate,
             base: OnceLock::new(),
             hits: AtomicUsize::new(0),
             counters: Mutex::new(Counters::default()),
@@ -319,6 +345,27 @@ pub struct SeenRequest {
     pub path: String,
     pub user_agent: Option<String>,
     pub from: Option<String>,
+}
+
+/// One request with every header, for tests about what was sent where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedRequest {
+    pub path: String,
+    /// The `Host` header as received (`127.0.0.1:PORT` or `localhost:PORT`).
+    pub host: Option<String>,
+    /// Every header, names lower-cased, in the order received.
+    pub headers: Vec<(String, String)>,
+}
+
+impl LoggedRequest {
+    /// The first value of `name` (any case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// A running fake site.
@@ -352,6 +399,11 @@ impl TestSite {
         self.state.counters().requests.clone()
     }
 
+    /// Every request received so far with all its headers, in order.
+    pub fn logged(&self) -> Vec<LoggedRequest> {
+        self.state.counters().logged.clone()
+    }
+
     /// Requests whose `User-Agent` contains `ua_substring` (case-sensitive).
     pub fn hits_from(&self, ua_substring: &str) -> usize {
         self.state
@@ -372,6 +424,7 @@ struct Counters {
     by_path: HashMap<String, usize>,
     sequence: HashMap<String, usize>,
     requests: Vec<SeenRequest>,
+    logged: Vec<LoggedRequest>,
 }
 
 struct SiteState {
@@ -379,6 +432,7 @@ struct SiteState {
     fallback: Option<Page>,
     endless: Option<usize>,
     sitemap: Option<Vec<String>>,
+    gate: Gate,
     base: OnceLock<String>,
     hits: AtomicUsize,
     counters: Mutex<Counters>,
@@ -408,6 +462,32 @@ impl SiteState {
             user_agent: user_agent.clone(),
             from: header(FROM),
         });
+        counters.logged.push(LoggedRequest {
+            path: key.to_owned(),
+            host: header(HOST),
+            headers: headers
+                .iter()
+                .map(|(n, v)| {
+                    (
+                        n.as_str().to_owned(),
+                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    )
+                })
+                .collect(),
+        });
+        if let Some(expected) = &self.gate.basic
+            && header(AUTHORIZATION).as_deref() != Some(expected.as_str())
+        {
+            return Page::status(401, "<title>Password required</title>")
+                .header("www-authenticate", "Basic realm=\"staging\"");
+        }
+        if let Some((name, value)) = &self.gate.header
+            && headers
+                .get(name.as_str())
+                .is_none_or(|v| v.as_bytes() != value.as_bytes())
+        {
+            return Page::status(403, "<title>Protected preview</title>");
+        }
 
         let registered = [key, path]
             .into_iter()

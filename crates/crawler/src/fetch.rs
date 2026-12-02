@@ -2,12 +2,18 @@
 
 use std::collections::HashSet;
 use std::error::Error as _;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use bytes::Bytes;
+use codoseo_core::access::{Access, AccessScope};
 use codoseo_core::crawl::{AddressPolicy, CrawlLimits, USER_AGENT};
-use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, LOCATION};
+use reqwest::header::{
+    AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, LOCATION,
+    USER_AGENT as USER_AGENT_HEADER,
+};
 use reqwest::redirect::Policy;
 use url::Url;
 
@@ -21,6 +27,77 @@ pub struct FetcherConfig {
     pub connect_timeout: Duration,
     pub max_redirects: u8,
     pub max_body_bytes: usize,
+    /// The site's access settings, sent on every request (each redirect hop judged on its own)
+    /// to a URL their scope covers, and on no other.
+    pub access: Option<Arc<FetchAccess>>,
+}
+
+/// A site's access settings ready to send: the basic auth and custom headers, and the user agent
+/// for the site's own hosts. [`AccessScope`] decides which requests carry them. `Debug` shows
+/// the scope and the header names only.
+pub struct FetchAccess {
+    scope: AccessScope,
+    headers: HeaderMap,
+    user_agent: Option<HeaderValue>,
+    basic_auth: bool,
+    /// Basic auth or a custom header is set (not only a user agent).
+    credentials: bool,
+}
+
+impl std::fmt::Debug for FetchAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchAccess")
+            .field("scope", &self.scope)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("user_agent", &self.user_agent.is_some())
+            .finish()
+    }
+}
+
+impl FetchAccess {
+    /// `None` when `access` sends nothing (no credentials, no user agent). Values that can't be
+    /// sent as headers (the settings were validated, so only a hand-edited value) are an error
+    /// that names the header, never its value.
+    pub fn new(access: &Access, scope: AccessScope) -> Result<Option<FetchAccess>, String> {
+        let creds = &access.credentials;
+        if creds.is_empty() && access.user_agent.is_none() {
+            return Ok(None);
+        }
+        let mut headers = HeaderMap::new();
+        for h in &creds.headers {
+            let name = HeaderName::from_bytes(h.name.as_bytes())
+                .map_err(|_| format!("{} is not a header name", h.name))?;
+            let mut value = HeaderValue::from_str(h.value.expose())
+                .map_err(|_| format!("the value of {} can't be sent", h.name))?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        if let Some(auth) = &creds.basic_auth {
+            let pair = format!("{}:{}", auth.username, auth.password.expose());
+            let encoded = base64::engine::general_purpose::STANDARD.encode(pair);
+            let mut value = HeaderValue::from_str(&format!("Basic {encoded}"))
+                .map_err(|_| "the username or password can't be sent".to_owned())?;
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
+        }
+        let user_agent = access
+            .user_agent
+            .as_deref()
+            .map(|ua| HeaderValue::from_str(ua).map_err(|_| "the user agent can't be sent"))
+            .transpose()?;
+        Ok(Some(FetchAccess {
+            scope,
+            headers,
+            user_agent,
+            basic_auth: creds.basic_auth.is_some(),
+            credentials: !creds.is_empty(),
+        }))
+    }
+
+    /// Whether a request to `url` carries the access settings.
+    pub fn applies(&self, url: &Url) -> bool {
+        self.scope.applies(url)
+    }
 }
 
 impl FetcherConfig {
@@ -33,6 +110,7 @@ impl FetcherConfig {
             connect_timeout: Duration::from_secs(10),
             max_redirects: limits.max_redirects,
             max_body_bytes: limits.max_page_bytes,
+            access: None,
         }
     }
 }
@@ -124,6 +202,30 @@ impl Fetcher {
         self.sent.load(Ordering::Relaxed)
     }
 
+    /// Whether the site's access settings hold credentials (basic auth or a custom header): the
+    /// site is behind a password or a protection, so an address that gets none of them (another
+    /// scheme, say) may answer 401 or 403 for that reason alone.
+    pub fn has_credentials(&self) -> bool {
+        self.cfg.access.as_ref().is_some_and(|a| a.credentials)
+    }
+
+    /// Whether a request to `url` would carry the credentials.
+    pub fn sends_credentials_to(&self, url: &Url) -> bool {
+        self.cfg
+            .access
+            .as_ref()
+            .is_some_and(|a| a.credentials && a.applies(url))
+    }
+
+    /// Whether a request to `url` would carry basic auth: a 401 from it then means the username
+    /// or password was refused, not that the site wants one.
+    pub fn sends_basic_auth_to(&self, url: &Url) -> bool {
+        self.cfg
+            .access
+            .as_ref()
+            .is_some_and(|a| a.basic_auth && a.applies(url))
+    }
+
     /// Fetches a page. Only HTML bodies are read, up to the configured cap.
     pub async fn fetch(&self, url: &Url) -> Result<FetchResult, FetchError> {
         self.run(url, BodyMode::HtmlOnly, None, true).await
@@ -173,6 +275,16 @@ impl Fetcher {
 
             let sent = Instant::now();
             let mut req = self.client.get(current.clone());
+            // Judged on every hop, so a redirect to another host, or down to plain http, never
+            // carries them.
+            if let Some(access) = &self.cfg.access
+                && access.applies(&current)
+            {
+                req = req.headers(access.headers.clone());
+                if let Some(ua) = &access.user_agent {
+                    req = req.header(USER_AGENT_HEADER, ua.clone());
+                }
+            }
             if let Some(headers) = headers {
                 req = req.headers(headers.clone());
             }

@@ -30,6 +30,9 @@ pub struct RobotsRules {
     kind: Kind,
     delay: Option<Duration>,
     sitemaps: Vec<String>,
+    /// The owner asked the crawl to ignore robots.txt ([`RobotsRules::ignoring`]): every URL
+    /// may be fetched, and [`RobotsRules::file_allows`] still says what the file allows.
+    ignored: bool,
 }
 
 impl RobotsRules {
@@ -41,6 +44,7 @@ impl RobotsRules {
             sitemaps: txt.sitemaps().to_vec(),
             delay: rules.crawl_delay().map(cap_delay),
             kind: Kind::Rules(Box::new(txt), rules),
+            ignored: false,
         }
     }
 
@@ -58,6 +62,7 @@ impl RobotsRules {
             kind,
             delay: None,
             sitemaps: Vec::new(),
+            ignored: false,
         }
     }
 
@@ -69,8 +74,28 @@ impl RobotsRules {
         }
     }
 
-    /// Takes an absolute URL or a path (with optional query).
+    /// The same rules, with every URL allowed for crawling: the owner of a site that isn't live
+    /// yet asked the crawl to ignore robots.txt. [`RobotsRules::file_allows`] keeps answering
+    /// for the file, so the audit can still say what it blocks; the crawl delay still applies.
+    pub fn ignoring(mut self, ignore: bool) -> RobotsRules {
+        self.ignored = ignore;
+        self
+    }
+
+    /// Whether robots.txt is being ignored for crawling.
+    pub fn is_ignored(&self) -> bool {
+        self.ignored
+    }
+
+    /// Whether the crawl may fetch the URL: what the file allows, or anything when robots.txt is
+    /// ignored. Takes an absolute URL or a path (with optional query).
     pub fn allowed(&self, url_or_path: &str) -> bool {
+        self.ignored || self.file_allows(url_or_path)
+    }
+
+    /// What the file itself allows, whether or not the crawl ignores it. Takes an absolute URL
+    /// or a path (with optional query).
+    pub fn file_allows(&self, url_or_path: &str) -> bool {
         let (txt, rules) = match &self.kind {
             Kind::AllowAll => return true,
             Kind::BlockAll => return false,
@@ -90,7 +115,8 @@ impl RobotsRules {
         txt.allowed_for(rules, path)
     }
 
-    /// True when the homepage itself is off limits, so there is nothing to crawl.
+    /// True when the homepage itself is off limits, so there is nothing to crawl. Never when
+    /// robots.txt is ignored.
     pub fn blocks_everything(&self) -> bool {
         !self.allowed("/")
     }

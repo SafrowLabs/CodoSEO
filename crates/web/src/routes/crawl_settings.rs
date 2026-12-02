@@ -14,7 +14,7 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::{HeaderName, HeaderValue};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Form, Router};
 use codoseo_core::crawl_settings::{
     CrawlSettings, MAX_DEPTH, MAX_PARAMS, MAX_PATTERNS, MAX_RPS, QueryParams, SettingsError,
@@ -29,10 +29,20 @@ use crate::fmt;
 use crate::layout::{Screen, Shell};
 use crate::render::{Hx, ToastKind, html, toast};
 use crate::routes::audit::site_id;
+use crate::routes::crawl_access::{self, AccessView};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/s/{site}/crawl-settings", get(page).post(save))
+    Router::new()
+        .route("/s/{site}/crawl-settings", get(page).post(save))
+        .route(
+            "/s/{site}/crawl-settings/access",
+            post(super::crawl_access::save),
+        )
+        .route(
+            "/s/{site}/crawl-settings/verify",
+            post(super::crawl_access::verify_now),
+        )
 }
 
 /// The speeds the form offers, fastest first: the default and two gentler ones.
@@ -104,6 +114,8 @@ pub struct CrawlSettingsPage {
     pub max_patterns: usize,
     pub max_params: usize,
     pub max_depth: u16,
+    /// The Access group: basic auth, headers, robots.txt, user agent, and verification.
+    pub access: AccessView,
 }
 
 /// The settings a form describes, or the problems with it. Lists take one entry per line (commas
@@ -356,6 +368,7 @@ async fn build(
     saved: &CrawlSettings,
     form: FormView,
     valid: bool,
+    access: AccessView,
 ) -> Result<CrawlSettingsPage, AppError> {
     Ok(CrawlSettingsPage {
         shell: Shell::load(state, user, Some(site), Screen::Policy).await?,
@@ -369,7 +382,21 @@ async fn build(
         max_patterns: MAX_PATTERNS,
         max_params: MAX_PARAMS,
         max_depth: MAX_DEPTH,
+        access,
     })
+}
+
+/// The screen with the saved settings and `access` as given (the Access group's own saves).
+pub(crate) async fn render_with_access(
+    state: &AppState,
+    user: &CurrentUser,
+    site: &Site,
+    access: AccessView,
+) -> Result<Response, AppError> {
+    let current = saved(state, user, site).await?;
+    let valid = !access.has_errors();
+    let page = build(state, user, site, &current, view(&current), valid, access).await?;
+    Ok(html(&page)?.into_response())
 }
 
 async fn saved(
@@ -389,7 +416,8 @@ async fn page(
 ) -> Result<Response, AppError> {
     let site = load_site(&state, &user, site_id(&site)?).await?;
     let current = saved(&state, &user, &site).await?;
-    let page = build(&state, &user, &site, &current, view(&current), true).await?;
+    let access = crawl_access::view(&state, &user, &site, None).await?;
+    let page = build(&state, &user, &site, &current, view(&current), true, access).await?;
     Ok(html(&page)?.into_response())
 }
 
@@ -405,6 +433,7 @@ async fn save(
     let (settings, input, errors) = from_form(&fields);
     if !errors.is_empty() {
         // Shown in the form as it was sent; nothing is saved.
+        let access = crawl_access::view(&state, &user, &site, None).await?;
         let page = build(
             &state,
             &user,
@@ -412,6 +441,7 @@ async fn save(
             &current,
             sent_view(input, &errors),
             false,
+            access,
         )
         .await?;
         return Ok(html(&page)?.into_response());
@@ -425,7 +455,17 @@ async fn save(
     if !hx.request {
         return Ok(Redirect::to(&to).into_response());
     }
-    let page = build(&state, &user, &site, &settings, view(&settings), true).await?;
+    let access = crawl_access::view(&state, &user, &site, None).await?;
+    let page = build(
+        &state,
+        &user,
+        &site,
+        &settings,
+        view(&settings),
+        true,
+        access,
+    )
+    .await?;
     let url = HeaderValue::from_str(&to).map_err(AppError::internal)?;
     Ok((
         [

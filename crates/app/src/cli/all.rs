@@ -12,7 +12,8 @@ use super::web::{cancel_on_signal, prepare, serve, start_metrics};
 use super::{CliError, Outcome};
 use crate::jobs::{JobContext, job_loop};
 use crate::worker::{
-    DEFAULT_MEMORY_BUDGET, address_policy_from_env, requeue_stale_sweep, worker_loop,
+    DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, requeue_stale_sweep,
+    worker_loop,
 };
 
 #[derive(Debug, Args)]
@@ -55,6 +56,7 @@ pub async fn run(args: AllArgs) -> Outcome {
         shutdown.clone(),
     ));
     let sweep = tokio::spawn(requeue_stale_sweep(crawl_queue.clone(), shutdown.clone()));
+    let worker_settings = WorkerSettings::from_env(&state.config.secret_key);
     let worker = {
         let shutdown = shutdown.clone();
         tokio::spawn(async move {
@@ -65,6 +67,7 @@ pub async fn run(args: AllArgs) -> Outcome {
                 &worker_id,
                 DEFAULT_MEMORY_BUDGET,
                 address_policy_from_env(),
+                worker_settings,
                 shutdown,
             )
             .await;

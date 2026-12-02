@@ -53,6 +53,15 @@ pub(crate) async fn probe(fetcher: &Fetcher, origin: &Url, deadline: Instant) ->
         let Ok(Ok(res)) = timeout_at(limit, fetcher.fetch_raw(&url, 0)).await else {
             continue;
         };
+        // The site is behind a password or a protection header, which only its own address
+        // gets (never plain http, never another host): a refusal here says nothing about the
+        // variant.
+        if fetcher.has_credentials()
+            && matches!(res.status, 401 | 403)
+            && !fetcher.sends_credentials_to(&res.final_url)
+        {
+            continue;
+        }
         out.push(HomeVariant {
             ok: leads_home(origin, res.status, &res.final_url),
             url,

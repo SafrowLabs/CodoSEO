@@ -1,7 +1,7 @@
 //! Checks that need the whole crawl: duplicates, links to bad pages, orphans, canonical and
 //! sitemap problems, and the two site-wide facts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use codoseo_core::check::{CheckId, IssueBits};
@@ -51,6 +51,17 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
         for &from in &target.from {
             if let Some(b) = bits.get_mut(from as usize) {
                 b.insert(id);
+            }
+        }
+    }
+
+    // A crawl told to ignore robots.txt fetched the pages it disallows: the finding stays, since
+    // that is what search engines will meet once the site is live.
+    if let Some(ignored) = &out.robots_ignored {
+        let blocked: HashSet<u64> = ignored.pages.iter().copied().collect();
+        for (i, p) in pages.iter().enumerate() {
+            if blocked.contains(&p.url_hash) {
+                bits[i].insert(CheckId::BlockedByRobots);
             }
         }
     }
@@ -108,7 +119,10 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
 /// The site-wide checks that fire; each counts as 1 and sets no page bit.
 pub(crate) fn site_wide_issues(out: &CrawlOutput) -> Vec<CheckId> {
     let mut fired = Vec::new();
-    if out.stop == StopReason::RobotsBlocked {
+    // Also when the crawl went past robots.txt because the owner asked it to.
+    if out.stop == StopReason::RobotsBlocked
+        || out.robots_ignored.as_ref().is_some_and(|r| r.blocks_site)
+    {
         fired.push(CheckId::RobotsBlocksSite);
     }
     if out.sitemap.url_count == 0 {

@@ -30,6 +30,7 @@ fn cfg(start: Url, settings: CrawlSettings) -> CrawlConfig {
         site_signals: false,
         extra_seeds: Vec::new(),
         settings,
+        access: Default::default(),
     }
 }
 

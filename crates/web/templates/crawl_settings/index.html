@@ -116,6 +116,113 @@
           <span class="pol-save-note">Changes take effect on the next crawl, whether you start it, your schedule runs it or a deploy triggers it.</span>
         </div>
       </form>
+
+      <div class="cs-acc" id="access">
+        <div class="cs-acc-head">
+          <div>
+            <h2 class="cs-acc-title" id="h-cs-access">Access: sites that aren't public yet</h2>
+            <p class="pol-desc">For a staging or preview site behind a password, a protection page or a robots.txt that blocks every robot. Audit it before launch, then switch these off.</p>
+          </div>
+          <span class="badge cs-acc-status {% if access.status_tone == "ok" %}t-ok{% else if access.status_tone == "warn" %}t-warn{% else %}t-muted{% endif %}">{{ access.status }}</span>
+        </div>
+
+        {% if access.cloud %}
+        <section class="card cs-acc-verify{% if access.verified %} is-verified{% endif %}" aria-labelledby="h-cs-verify">
+          <div class="cs-acc-pad">
+            {% if access.verified %}
+            <h3 class="card-title" id="h-cs-verify"><svg class="icon c-ok"><use href="#i-check"/></svg>You proved you control {{ access.host }}</h3>
+            <p class="pol-desc">{% if let Some(n) = access.verified_note %}{{ n }}.{% endif %} We look for your code again before each crawl that uses these settings. If it's gone, they switch off and your crawls carry on without them until you verify again.</p>
+            {% else %}
+            <h3 class="card-title" id="h-cs-verify">First, prove {{ access.host }} is yours</h3>
+            <p class="pol-desc">These settings make our crawler send passwords and headers to a site, or open pages its robots.txt blocks, so they only work on a site you control. Do one of these, then press Check now. You can save the settings below first: if your site asks for a password, we use it to read the file.</p>
+            <ol class="cs-acc-steps">
+              <li><b>Upload a file.</b> Create a plain text file at <code class="cs-acc-code">{{ access.file_url }}</code> holding this line:
+                <code class="cs-acc-token">{{ access.file_line }}</code></li>
+              <li><b>Or add a tag</b> inside the <code>&lt;head&gt;</code> of your start page:
+                <code class="cs-acc-token">{{ access.meta_tag }}</code></li>
+            </ol>
+            {% endif %}
+            {% if let Some(e) = access.check_error %}<p class="cs-acc-error" role="alert">{% if let Some(when) = access.checked_ago %}Last check {{ when }}: {% endif %}{{ e }}</p>{% endif %}
+            <form class="cs-acc-checkform" method="post" action="{{ base }}/crawl-settings/verify">
+              <button class="btn" type="submit"><svg class="icon"><use href="#i-refresh"/></svg>Check now</button>
+              {% if let Some(when) = access.checked_ago %}<span class="pol-save-note">Last checked {{ when }}.</span>{% endif %}
+            </form>
+          </div>
+        </section>
+        {% else %}
+        <p class="cs-acc-selfhost">You run this copy of CodoSEO yourself, so these settings apply from the next crawl. There is nothing to verify.</p>
+        {% endif %}
+
+        {% if access.unreadable %}<div class="pol-errors" role="alert"><b>Your saved username, password and headers can't be read any more</b> (the server's secret key changed). Enter them again and save.</div>{% endif %}
+
+        <form id="cs-access-form" class="pol-form" method="post" action="{{ base }}/crawl-settings/access" autocomplete="off">
+          <div class="stack">
+            <section class="card pol-purpose" aria-labelledby="h-cs-auth">
+              <div class="aia-purpose-main">
+                <div class="aia-purpose-text">
+                  <h3 class="card-title" id="h-cs-auth">Password protection</h3>
+                  <p>The username and password your browser asks for when you open the site (HTTP basic auth). We send them only to {{ access.host }}{% if !access.host.starts_with("www.") %} and www.{{ access.host }}{% endif %}, never to other sites.</p>
+                  <p class="cs-example">Example: username <code>preview</code>, password <code>launch-2026</code></p>
+                </div>
+              </div>
+              <div class="pol-fields">
+                <label class="pol-field pol-field-grow" for="cs-auth-user"><span>Username</span><input class="input" id="cs-auth-user" name="auth_user" value="{{ access.auth_user }}" autocomplete="off" spellcheck="false"{% if !access.auth_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-auth-err"{% endif %}></label>
+                <label class="pol-field pol-field-grow" for="cs-auth-pass"><span>Password{% if access.auth_saved %} <span class="badge t-ok cs-acc-saved">Saved</span>{% endif %}</span><input class="input" id="cs-auth-pass" name="auth_pass" type="password" value="" autocomplete="new-password" placeholder="{% if access.auth_saved %}Leave empty to keep the saved one{% endif %}"{% if !access.auth_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-auth-err"{% endif %}></label>
+                {% if access.auth_saved %}<label class="pol-switch cs-acc-remove" for="cs-auth-remove"><input class="check" type="checkbox" id="cs-auth-remove" name="auth_remove" value="on">Remove</label>{% endif %}
+              </div>
+              {% if !access.auth_errors.is_empty() %}<div id="cs-auth-err">{% for e in access.auth_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
+            </section>
+
+            <section class="card pol-purpose" aria-labelledby="h-cs-headers">
+              <div class="aia-purpose-main">
+                <div class="aia-purpose-text">
+                  <h3 class="card-title" id="h-cs-headers">Extra request headers</h3>
+                  <p>Up to {{ access.max_headers }} headers sent with every request to your site, such as the bypass token of a Vercel or Cloudflare protected preview. Like the password, they never go to other sites. Saved values are never shown again.</p>
+                  <p class="cs-example">Example: <code>x-vercel-protection-bypass</code> with the token from your Vercel project</p>
+                </div>
+              </div>
+              <div class="cs-acc-rows">
+                {% for h in access.headers %}
+                <div class="cs-acc-row">
+                  <label class="pol-field" for="cs-h{{ h.index }}-name"><span>Header {{ h.index + 1 }} name</span><input class="input mono" id="cs-h{{ h.index }}-name" name="h{{ h.index }}_name" value="{{ h.name }}" autocomplete="off" spellcheck="false" placeholder="{% if h.index == 0 %}x-vercel-protection-bypass{% endif %}"></label>
+                  <label class="pol-field" for="cs-h{{ h.index }}-value"><span>Value{% if h.saved %} <span class="badge t-ok cs-acc-saved">Saved</span>{% endif %}</span><input class="input mono" id="cs-h{{ h.index }}-value" name="h{{ h.index }}_value" type="password" value="" autocomplete="new-password" placeholder="{% if h.saved %}Leave empty to keep the saved one{% endif %}"></label>
+                  {% if h.saved %}<label class="pol-switch cs-acc-remove" for="cs-h{{ h.index }}-remove"><input class="check" type="checkbox" id="cs-h{{ h.index }}-remove" name="h{{ h.index }}_remove" value="on">Remove</label>{% endif %}
+                </div>
+                {% endfor %}
+              </div>
+              {% if !access.header_errors.is_empty() %}<div id="cs-headers-err">{% for e in access.header_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
+            </section>
+
+            <section class="card pol-purpose" aria-labelledby="h-cs-robots">
+              <div class="aia-purpose-main">
+                <div class="aia-purpose-text">
+                  <h3 class="card-title" id="h-cs-robots">Ignore robots.txt</h3>
+                  <p>Staging sites often block every robot. Switch this on to crawl the pages your robots.txt blocks. We still read it, and the audit still lists every page it would block, so you know what to change before launch.</p>
+                  <p class="cs-example">Example: a staging robots.txt with <code>Disallow: /</code></p>
+                </div>
+                <input type="hidden" name="ignore_robots" value="off">
+                <label class="pol-switch" for="cs-ignore-robots"><input class="check" type="checkbox" id="cs-ignore-robots" name="ignore_robots" value="on"{% if access.ignore_robots %} checked{% endif %}>Crawl past robots.txt</label>
+              </div>
+            </section>
+
+            <section class="card pol-purpose" aria-labelledby="h-cs-ua">
+              <div class="aia-purpose-main">
+                <div class="aia-purpose-text">
+                  <h3 class="card-title" id="h-cs-ua">Crawl as</h3>
+                  <p>Some sites show different pages to phones or to search engines. Pick how our crawler introduces itself to your site. Every choice still names CodoSEObot, so your logs show it was us. Other sites always see CodoSEObot.</p>
+                  <p class="cs-example">Example: Like Googlebot on a phone, to see what Google's mobile crawler gets</p>
+                </div>
+                <label class="pol-field" for="cs-ua"><span>User agent</span><select class="select" id="cs-ua" name="user_agent">{% for o in access.agents %}<option value="{{ o.slug }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
+              </div>
+            </section>
+          </div>
+
+          <div class="aia-savebar pol-savebar">
+            <button class="btn btn-primary" type="submit"><svg class="icon"><use href="#i-check"/></svg>Save access settings</button>
+            <span class="pol-save-note">{% if access.cloud && !access.verified %}Saved settings stay off until you verify the site.{% else %}They apply from the next crawl. A no-signup audit never uses them.{% endif %}</span>
+          </div>
+        </form>
+      </div>
     </div>
 
     <aside class="pol-rail" aria-label="What the latest crawl did">

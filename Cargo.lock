@@ -715,6 +715,7 @@ name = "codoseo-crawler"
 version = "0.1.0-rc.1"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "codoseo-core",
  "codoseo-geo",
@@ -859,6 +860,7 @@ name = "codoseo-testkit"
 version = "0.1.0-rc.1"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "codoseo-core",
  "flate2",
  "futures-util",

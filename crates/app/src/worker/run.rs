@@ -13,9 +13,11 @@ use codoseo_core::output::{
 };
 use codoseo_core::plan::{Plan, PlanLimits};
 use codoseo_crawler::crawl::{Live, crawl_watched};
+use codoseo_crawler::preflight::AUTH_REJECTED_MSG;
 use codoseo_diff::{diff, key_pages};
 use codoseo_geo::report::{AccessReport, build_report, important_urls};
 use codoseo_geo::robots::{RobotsAvailability, availability};
+use codoseo_notify::AccessKey;
 use codoseo_store::crawl_queue::{ClaimedCrawl, CrawlQueue, CrawlTrigger};
 use codoseo_store::finalize::finalize_with_policy;
 use codoseo_store::geo::{self, GeoInput};
@@ -65,6 +67,9 @@ pub struct WorkerSettings {
     pub probes: ProbeSettings,
     /// How often a liveness heartbeat is forced; [`LIVENESS_INTERVAL`] outside tests.
     pub liveness_interval: Duration,
+    /// Opens the credentials in sites' access settings (derived from `SECRET_KEY`). Without it
+    /// no crawl uses any access setting.
+    pub access_key: Option<AccessKey>,
 }
 
 impl Default for WorkerSettings {
@@ -72,15 +77,18 @@ impl Default for WorkerSettings {
         WorkerSettings {
             probes: ProbeSettings::default(),
             liveness_interval: LIVENESS_INTERVAL,
+            access_key: None,
         }
     }
 }
 
 impl WorkerSettings {
-    /// The settings from the environment (`CODOSEO_PROBE_FROM`, `CODOSEO_PROBE_URLS`).
-    pub fn from_env() -> WorkerSettings {
+    /// The settings from the environment (`CODOSEO_PROBE_FROM`, `CODOSEO_PROBE_URLS`), with the
+    /// access key derived from `secret_key` (the process's `SECRET_KEY`).
+    pub fn from_env(secret_key: &str) -> WorkerSettings {
         WorkerSettings {
             probes: ProbeSettings::from_env(),
+            access_key: Some(AccessKey::derive(secret_key)),
             ..WorkerSettings::default()
         }
     }
@@ -373,7 +381,7 @@ async fn run_one_crawl(
     } else {
         site_settings(&claimed.crawl_settings)
     };
-    let cfg = CrawlConfig {
+    let mut cfg = CrawlConfig {
         start_url,
         limits: CrawlLimits {
             max_pages,
@@ -393,7 +401,23 @@ async fn run_one_crawl(
         // Must-work and starred pages are fetched even when no link leads there.
         extra_seeds,
         settings: crawl_settings,
+        access: Default::default(),
     };
+    // Basic auth, custom headers, robots.txt ignored, a user agent: self-hosted always, in the
+    // cloud only for a site that has proved its owner (checked again now). Never for a no-signup
+    // audit.
+    if claimed.trigger != CrawlTrigger::Quick {
+        cfg.access = crate::worker::access::for_crawl(
+            pool,
+            settings.access_key.as_ref(),
+            claimed.site_id,
+            &cfg.start_url,
+            policy,
+        )
+        .await;
+    }
+    // The probes reach a protected site with the same credentials (the bots' own user agents).
+    let probe_access = codoseo_crawler::crawl::access_for(&cfg).ok().flatten();
 
     let crawl_id = claimed.id;
     // A crawl claimed again after a dead worker lists its pages from the start.
@@ -564,6 +588,7 @@ async fn run_one_crawl(
             &limits,
             &settings.probes,
             policy,
+            probe_access,
             move |url, probed| {
                 let _ = tx.send(LiveMsg::Probes(url.to_string(), live_probes(probed)));
             },
@@ -687,6 +712,10 @@ async fn record_failed_robots(
 
 fn stop_reason_message(stop: &StopReason) -> String {
     match stop {
+        // The owner can fix this one, so the message says where.
+        StopReason::Blocked(reason) if reason == AUTH_REJECTED_MSG => format!(
+            "{BLOCKED_REASON_PREFIX}: {reason}. Check the username and password under Crawl settings, Access"
+        ),
         StopReason::Unreachable(reason) => format!("{UNREACHABLE_REASON_PREFIX}: {reason}"),
         StopReason::Blocked(reason) => format!("{BLOCKED_REASON_PREFIX}: {reason}"),
         other => format!("{other:?}"),
@@ -712,10 +741,10 @@ pub async fn worker_loop(
     worker_id: &str,
     default_budget: u64,
     policy: AddressPolicy,
+    settings: WorkerSettings,
     shutdown: CancellationToken,
 ) {
     let mut backoff = Duration::from_secs(1);
-    let settings = WorkerSettings::from_env();
 
     loop {
         if shutdown.is_cancelled() {
