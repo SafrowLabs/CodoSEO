@@ -65,7 +65,7 @@
                 <p>How far from your start page we follow links. With 3, we open the pages your start page links to, the pages they link to, and one step further. Pages listed in your sitemap are still checked.</p>
                 <p class="cs-example">Example: <code>3</code>. Leave it empty for no limit.</p>
               </div>
-              <label class="pol-field" for="cs-depth"><span>Clicks</span><input class="input mono pol-input-sm" id="cs-depth" name="depth" type="number" inputmode="numeric" min="1" max="{{ max_depth }}" value="{{ form.depth }}" placeholder="No limit" autocomplete="off"{% if !form.depth_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-depth-err"{% endif %}></label>
+              <label class="pol-field" for="cs-depth"><span>Clicks</span><input class="input mono pol-input-sm cs-depth" id="cs-depth" name="depth" type="number" inputmode="numeric" min="1" max="{{ max_depth }}" value="{{ form.depth }}" placeholder="No limit" autocomplete="off"{% if !form.depth_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-depth-err"{% endif %}></label>
             </div>
             {% if !form.depth_errors.is_empty() %}<div id="cs-depth-err">{% for e in form.depth_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
           </section>
