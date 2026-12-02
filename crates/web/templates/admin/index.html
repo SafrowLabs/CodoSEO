@@ -30,6 +30,21 @@
       {% endfor %}
     </div>
 
+    <div class="card" id="interest">
+      <div class="card-head"><span class="card-title">Asked for bigger or JavaScript crawls</span><span class="card-aside">one per address, newest first</span></div>
+      <div class="card-pad" style="display:flex;flex-wrap:wrap;gap:8px 28px">{% for (label, value) in interest.totals %}<span><b class="mono" data-interest="{{ label }}">{{ value }}</b> <span class="muted">{{ label }}</span></span>{% endfor %}</div>
+      {% if interest.rows.is_empty() %}
+      <div class="card-pad muted" style="border-top:1px solid var(--line-soft)">Nobody yet.</div>
+      {% else %}
+      <ul style="list-style:none;margin:0;padding:0">
+        {% for r in interest.rows %}
+        <li class="card-pad" data-interest-row style="border-top:1px solid var(--line-soft);display:grid;gap:4px"><span><b style="overflow-wrap:anywhere">{{ r.email }}</b> <span class="muted">· {{ r.wants }}{% if !r.size.is_empty() %} · {{ r.size }} pages{% endif %} · {{ r.who }} · from {{ r.source }} · {{ r.when }}</span></span>{% if !r.note.is_empty() %}<span style="font-size:12.5px;overflow-wrap:anywhere;white-space:pre-wrap">{{ r.note }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% if interest.more %}<div class="card-pad hint" style="border-top:1px solid var(--line-soft)">Showing the newest 100.</div>{% endif %}
+      {% endif %}
+    </div>
+
     <div class="card">
       <div class="card-head"><span class="card-title">Failed jobs</span><span class="card-aside">newest 20, kept 30 days</span></div>
       {% if jobs.is_empty() %}

@@ -11,6 +11,7 @@
       <div class="au-title-row">
         <h1>Site audit</h1>
         {% if let Some(stop) = d.stop_chip %}<span class="chip">{{ stop }}</span>{% endif %}
+        {% if d.interest_link %}<a class="au-itr" href="/interest?from=audit">Need bigger crawls? Tell us</a>{% endif %}
       </div>
       <div class="au-meta" title="Finished {{ d.finished }}">{{ d.meta }}</div>
     </div>
