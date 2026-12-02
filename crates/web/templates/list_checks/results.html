@@ -9,7 +9,7 @@
     {% if summary.is_some() %}<a class="btn" href="{{ base }}/list-checks/{{ id }}/export.csv" hx-boost="false" download><svg class="icon"><use href="#i-download"/></svg>Download CSV</a>{% endif %}
     <a class="btn btn-primary" href="{{ base }}/list-checks">Check another list</a>
   </div>
-  <p class="page-sub">Started {{ started }} on {{ domain }}. Each address was opened once and its redirects followed to the end. This does not change your audit, scores or alerts.</p>
+  <p class="page-sub">Listed {{ started }} on {{ domain }}.{% if summary.is_some() %} Each address was opened once and its redirects followed to the end.{% endif %} A list check does not change your audit, scores or alerts.</p>
 
   {% if let Some(card) = status %}{{ card|safe }}{% endif %}
   {% if let Some(f) = failure %}<div class="lc-alert" role="alert">This list check could not finish: {{ f }}</div>{% endif %}
