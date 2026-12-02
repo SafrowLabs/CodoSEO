@@ -153,6 +153,7 @@ pub(crate) fn from_error(
         FetchError::TooManyRedirects { chain } => (FetchFailure::TooManyRedirects, Some(chain)),
         FetchError::RedirectLoop { chain } => (FetchFailure::RedirectLoop, Some(chain)),
         FetchError::InvalidRedirect { .. } => (FetchFailure::InvalidRedirect, None),
+        FetchError::RedirectTooLong { chain } => (FetchFailure::InvalidRedirect, Some(chain)),
         FetchError::Http(_) | FetchError::Client(_) => (FetchFailure::Other, None),
     };
     if let Some(chain) = chain {

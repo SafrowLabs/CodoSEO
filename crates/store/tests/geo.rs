@@ -3719,3 +3719,87 @@ async fn the_robots_body_is_stored_and_its_last_change_carried_forward() {
     let (_, since) = robots_since(&db.pool, site).await.unwrap();
     assert_eq!((since.crawl_id, since.changed), (changed, true));
 }
+
+#[tokio::test]
+async fn no_recheck_while_a_list_check_of_the_site_is_queued_or_running() {
+    let db = TestDb::new().await;
+    let (site, id) = site_with_incident(&db.pool).await;
+    let owner = make_account(&db.pool, "o@example.com").await;
+    let check: Uuid = sqlx::query_scalar(
+        "INSERT INTO list_checks (site_id, domain, url_count) VALUES ($1, 'example.com', 1) \
+         RETURNING id",
+    )
+    .bind(site)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(geo::list_check_active(&db.pool, site).await.unwrap());
+    for status in ["queued", "running"] {
+        sqlx::query("UPDATE list_checks SET status = $2 WHERE id = $1")
+            .bind(check)
+            .bind(status)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                geo::request_recheck(&db.pool, site, id, owner, &limits_with(None)).await,
+                Err(RecheckError::ListCheckActive)
+            ),
+            "{status}"
+        );
+    }
+    sqlx::query("UPDATE list_checks SET status = 'done' WHERE id = $1")
+        .bind(check)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(!geo::list_check_active(&db.pool, site).await.unwrap());
+    geo::request_recheck(&db.pool, site, id, owner, &limits_with(None))
+        .await
+        .unwrap();
+}
+
+/// Follow-ups put off by list checks keep coming back; those put off by crawls stop after
+/// `MAX_INCONCLUSIVE_FOLLOWUPS` in a row, as before.
+#[tokio::test]
+async fn follow_ups_put_off_by_list_checks_do_not_use_up_the_retries() {
+    let db = TestDb::new().await;
+    let (site, id) = site_with_incident(&db.pool).await;
+    sqlx::query("UPDATE ai_incidents SET recovered_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let queued_followup = |pool: sqlx::PgPool| async move {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT max(id) FROM ai_rechecks WHERE incident_id = $1 AND origin = 'followup' \
+             AND status = 'queued'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    sqlx::query(
+        "INSERT INTO ai_rechecks (site_id, incident_id, origin, due_at) \
+         VALUES ($1, $2, 'followup', now())",
+    )
+    .bind(site)
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    for round in 0..geo::MAX_INCONCLUSIVE_FOLLOWUPS + 2 {
+        let next = queued_followup(db.pool.clone())
+            .await
+            .unwrap_or_else(|| panic!("no follow-up queued after {round} list checks"));
+        assert!(geo::postpone_for_list_check(&db.pool, next).await.unwrap());
+    }
+    // A crawl in the way still counts: after the limit, no follow-up is queued.
+    for _ in 0..geo::MAX_INCONCLUSIVE_FOLLOWUPS {
+        let next = queued_followup(db.pool.clone()).await.unwrap();
+        assert!(geo::supersede_recheck(&db.pool, next).await.unwrap());
+    }
+    assert_eq!(queued_followup(db.pool.clone()).await, None);
+}

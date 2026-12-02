@@ -194,6 +194,20 @@ async fn execute(
         tracing::info!("a crawl of the site is under way; it will judge the incident");
         return Ok(Ran::Superseded);
     }
+    // Nor beside a list check of the site: its requests would add to the list check's. A
+    // follow-up is queued again for later without counting toward the follow-up limit (a list
+    // check never judges the incident); a manual one ends superseded, which does not count
+    // against the owner's daily rechecks.
+    if geo::list_check_active(pool, recheck.site_id)
+        .await
+        .map_err(db("the site's list checks"))?
+    {
+        geo::postpone_for_list_check(pool, recheck.id)
+            .await
+            .map_err(|e| format!("could not postpone the recheck: {e}"))?;
+        tracing::info!("a list check of the site is under way; the recheck waits");
+        return Ok(Ran::Superseded);
+    }
 
     let (start_url, crawl_settings): (String, Value) =
         sqlx::query_as("SELECT start_url, crawl_settings FROM sites WHERE id = $1")

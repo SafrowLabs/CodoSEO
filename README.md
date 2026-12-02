@@ -123,6 +123,7 @@ codoseo diff baseline.json audit.json
 | `codoseo probe <URL>` | Synthetic check: fetch one page as each AI search and user-triggered bot with its documented user agent and compare with CodoSEObot (`--bots` for a subset; `crawl --probes` does it for up to 5 pages) |
 | `codoseo llms-txt <URL>` | Fetch the site's `/llms.txt` and check it against the llmstxt.org format and Lighthouse's audit (`--format table\|json\|markdown`). Informational, never scored; exits 2 if robots.txt disallows it |
 | `codoseo redirects <URL>` | Follow a URL's redirect chain hop by hop |
+| `codoseo check-list <FILE>` | List mode: check exactly the addresses a file lists (one per line, or a `.csv` file's first column; `-` reads stdin), follow each one's redirects and say whether it lands on a live, indexable page. Links on the pages are not followed. For checking a migration: list the old addresses |
 | `codoseo diff <BEFORE> <AFTER>` | Compare two saved JSON audits; surface new issues and regressions |
 | `codoseo policy init\|validate\|export\|import` | The [site policy](docs/policy.md) file, `codoseo.toml`: write a starting file, check one, or move a monitored site's policy to and from the hosted app |
 | `codoseo mcp` | Run the local MCP server over stdio, for AI agents (see [MCP for AI agents](#mcp-for-ai-agents)) |
@@ -185,6 +186,25 @@ codoseo diff baseline.json audit.json
 | Flag | Default | Description |
 |---|---|---|
 | `--format table\|json` | table | Output format |
+
+**`check-list`**
+
+| Flag | Default | Description |
+|---|---|---|
+| `--base URL` | none | The site that paths such as `/old-page` belong to; without it, lines that are only a path are skipped (and listed on stderr) |
+| `--csv` | off | Read the file as CSV (first column) whatever its name; a `.csv` file always is |
+| `--max-urls N` | 10000 | Most addresses to check (up to 50,000); later lines are skipped |
+| `--max-time SECS` | 600 | Stop after N seconds; addresses not reached are reported as not checked |
+| `--rps N` | 5 | Requests per second (1 to 50) |
+| `--ignore-robots` | off | Fetch addresses robots.txt disallows (otherwise they are reported as blocked) |
+| `--format table\|json\|csv` | table | Output format |
+| `-o FILE` | stdout | Write output to a file |
+
+Lines that can't be checked (not a web address, a duplicate, over the limit) are listed on stderr with the reason. Each address gets a verdict: OK, redirects to a live page, redirect chain of N hops, redirects to an error, broken, loop, too many redirects, blocked by robots.txt, could not be fetched, or not checked.
+
+```sh
+codoseo check-list old-urls.txt --base https://example.com --format csv -o migration.csv
+```
 
 **`diff`**
 
@@ -501,7 +521,7 @@ This repository is also a Claude Code plugin marketplace: `/plugin marketplace a
 
 ## Web app and self-hosting
 
-The web app lets you add sites, run crawls, and work through them in a URL explorer (filters for status, indexability, content type and every check; a SERP preview; inlinks; reconstructed headers), a site audit (Overall, SEO and GEO scores, one ranked fix list across SEO and AI with a fix prompt for each issue, the score trend, which AI products can reach your pages, then response codes, response time, crawl depth and issues by area), and a changes view that compares each crawl with the one before. It can crawl on a schedule and alert you by email, Slack, Discord or webhook. It runs on Postgres and needs nothing else: no Redis, no outside requests (fonts and scripts are bundled).
+The web app lets you add sites, run crawls, and work through them in a URL explorer (filters for status, indexability, content type and every check; a SERP preview; inlinks; reconstructed headers), a site audit (Overall, SEO and GEO scores, one ranked fix list across SEO and AI with a fix prompt for each issue, the score trend, which AI products can reach your pages, then response codes, response time, crawl depth and issues by area), and a changes view that compares each crawl with the one before. It can crawl on a schedule and alert you by email, Slack, Discord or webhook. After a migration or a redesign, **Check a list of URLs** (on the Crawls page) takes the old addresses, pasted or as a `.txt` or `.csv` file, and shows where each one ends up: the redirect chain with each hop's status, whether it lands on a live, indexable page, and the page's issues, with a CSV download. A list check is not a crawl: it fetches exactly the listed addresses (no query parameter stripped) on the site's own hosts, at the site's crawl speed and under its robots.txt and access settings (its pages to skip and keep to don't apply), and never changes the audit, scores, changes or alerts. It counts as a manual crawl against the plan's allowance, and each site keeps its last 10. It runs on Postgres and needs nothing else: no Redis, no outside requests (fonts and scripts are bundled).
 
 ![The site audit: the Overall, SEO and GEO score cards, the ranked fix list, the score trend and the AI bots table](docs/images/site-audit/site-audit-light.png)
 

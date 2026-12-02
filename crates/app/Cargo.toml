@@ -62,6 +62,7 @@ predicates.workspace = true
 tempfile.workspace = true
 insta = { workspace = true, features = ["filters"] }
 jsonschema.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

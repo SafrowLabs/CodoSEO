@@ -30,6 +30,9 @@ pub struct FetcherConfig {
     /// The site's access settings, sent on every request (each redirect hop judged on its own)
     /// to a URL their scope covers, and on no other.
     pub access: Option<Arc<FetchAccess>>,
+    /// The longest address a redirect may lead to, in bytes; a longer one ends the chain with
+    /// [`FetchError::RedirectTooLong`]. `None` (crawls, the default) follows any length.
+    pub max_url_len: Option<usize>,
 }
 
 /// A site's access settings ready to send: the basic auth and custom headers, and the user agent
@@ -111,6 +114,7 @@ impl FetcherConfig {
             max_redirects: limits.max_redirects,
             max_body_bytes: limits.max_page_bytes,
             access: None,
+            max_url_len: None,
         }
     }
 }
@@ -152,6 +156,10 @@ pub enum FetchError {
     RedirectLoop { chain: Vec<Hop> },
     #[error("invalid redirect target: {location}")]
     InvalidRedirect { location: String },
+    /// A redirect led to an address longer than [`FetcherConfig::max_url_len`]; `chain` ends
+    /// with the hop that gave it.
+    #[error("a redirect leads to an address longer than allowed")]
+    RedirectTooLong { chain: Vec<Hop> },
     #[error("request failed: {0}")]
     Http(String),
     #[error("could not build HTTP client: {0}")]
@@ -188,6 +196,25 @@ impl Fetcher {
             builder = builder.dns_resolver(GuardedResolver::new(SystemLookup));
         }
         let client = builder
+            .build()
+            .map_err(|e| FetchError::Client(e.to_string()))?;
+        Ok(Fetcher {
+            client,
+            cfg,
+            sent: AtomicU32::new(0),
+        })
+    }
+
+    /// A fetcher whose client resolves names without the address guard, while every hop's
+    /// address check ([`check_url`]) still follows `cfg.address_policy`: lets a unit test start a
+    /// chain at a local name and see the guard refuse a private address further down it.
+    #[cfg(test)]
+    pub(crate) fn without_dns_guard(cfg: FetcherConfig) -> Result<Self, FetchError> {
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .user_agent(cfg.user_agent.clone())
+            .timeout(cfg.request_timeout)
+            .no_proxy()
             .build()
             .map_err(|e| FetchError::Client(e.to_string()))?;
         Ok(Fetcher {
@@ -297,6 +324,15 @@ impl Fetcher {
                 && resp.status().is_redirection()
                 && let Some(location) = resp.headers().get(LOCATION)
             {
+                if let Some(max) = self.cfg.max_url_len
+                    && location.len() > max
+                {
+                    chain.push(Hop {
+                        status,
+                        url: current,
+                    });
+                    return Err(FetchError::RedirectTooLong { chain });
+                }
                 let location = String::from_utf8_lossy(location.as_bytes()).into_owned();
                 let next = current
                     .join(&location)
@@ -307,6 +343,14 @@ impl Fetcher {
                     status,
                     url: current,
                 });
+                // Resolved and percent-encoded, it can be longer than the header was.
+                if self
+                    .cfg
+                    .max_url_len
+                    .is_some_and(|max| next.as_str().len() > max)
+                {
+                    return Err(FetchError::RedirectTooLong { chain });
+                }
                 if seen.contains(next.as_str()) {
                     return Err(FetchError::RedirectLoop { chain });
                 }

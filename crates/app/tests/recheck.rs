@@ -913,3 +913,28 @@ async fn probes_switched_off_for_the_site_make_the_recheck_inconclusive() {
         "no bot user agent"
     );
 }
+
+#[tokio::test]
+async fn a_recheck_never_runs_beside_a_list_check_of_the_site() {
+    let w = World::new("lite").await;
+    let incident = blocked_bot(&w, "OAI-SearchBot").await;
+    let manual = w.request(incident.id).await.unwrap();
+    // A list check queued after the recheck was asked for: the recheck sends nothing.
+    sqlx::query(
+        "INSERT INTO list_checks (site_id, domain, url_count) VALUES ($1, 'example.test', 1)",
+    )
+    .bind(w.site_id)
+    .execute(w.pool())
+    .await
+    .unwrap();
+    let mark = w.site.mark();
+    w.run(manual).await;
+    assert_eq!(w.recheck(manual).await.status, RecheckStatus::Superseded);
+    assert!(w.site.since(mark).is_empty(), "nothing fetched");
+    // And none can be asked for while it waits.
+    w.cool_down().await;
+    assert!(matches!(
+        w.request(incident.id).await,
+        Err(RecheckError::ListCheckActive)
+    ));
+}

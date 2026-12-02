@@ -433,9 +433,9 @@ fn probe_fetch(
                     (FetchErrorKind::TooManyRedirects, chain.len())
                 }
                 FetchError::Blocked(_) => (FetchErrorKind::Blocked, 0),
-                FetchError::InvalidRedirect { .. } | FetchError::Client(_) => {
-                    (FetchErrorKind::Other, 0)
-                }
+                FetchError::InvalidRedirect { .. }
+                | FetchError::RedirectTooLong { .. }
+                | FetchError::Client(_) => (FetchErrorKind::Other, 0),
             };
             return ProbeFetch {
                 error: Some(error),
