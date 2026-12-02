@@ -302,6 +302,56 @@ pub struct PageRecord {
 }
 
 impl PageRecord {
+    /// The bytes this record keeps, near enough: its own size plus every string, URL and list it
+    /// owns on the heap (by capacity). What a crawl's memory budget counts per page.
+    pub fn retained_bytes(&self) -> usize {
+        fn opt(s: &Option<String>) -> usize {
+            s.as_ref().map_or(0, String::capacity)
+        }
+        fn url(u: &Url) -> usize {
+            u.as_str().len()
+        }
+        let f = &self.fields;
+        let pair = std::mem::size_of::<(String, String)>();
+        std::mem::size_of::<PageRecord>()
+            + url(&self.url)
+            + self.redirect_chain.capacity() * std::mem::size_of::<(u16, Url)>()
+            + self
+                .redirect_chain
+                .iter()
+                .map(|(_, u)| url(u))
+                .sum::<usize>()
+            + self.redirect_target.as_ref().map_or(0, url)
+            + opt(&self.content_type)
+            + opt(&f.title)
+            + opt(&f.meta_description)
+            + opt(&f.meta_robots)
+            + opt(&f.x_robots_tag)
+            + f.canonical.as_ref().map_or(0, url)
+            + f.hreflang.capacity() * std::mem::size_of::<(String, Url)>()
+            + f.hreflang
+                .iter()
+                .map(|(l, u)| l.capacity() + url(u))
+                .sum::<usize>()
+            + (f.h1.capacity() + f.h2.capacity()) * std::mem::size_of::<String>()
+            + f.h1
+                .iter()
+                .chain(&f.h2)
+                .map(String::capacity)
+                .sum::<usize>()
+            + opt(&f.og.title)
+            + opt(&f.og.description)
+            + opt(&f.og.image)
+            + f.ai.bot_meta.capacity() * pair
+            + f.ai
+                .bot_meta
+                .iter()
+                .map(|(a, b)| a.capacity() + b.capacity())
+                .sum::<usize>()
+            + opt(&f.ai.tdm_reservation)
+            + opt(&f.ai.tdm_policy)
+    }
+
     /// Hash of the fields change detection compares: status, title, description, first H1,
     /// canonical, both robots directives, indexability, redirect target and sitemap
     /// membership. Timings and counts are left out so they don't read as changes.

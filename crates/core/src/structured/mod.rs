@@ -365,6 +365,21 @@ pub struct ItemReport {
     pub more: u16,
 }
 
+impl ItemReport {
+    /// The bytes this report keeps: its own size plus its strings and problems (by capacity).
+    pub fn retained_bytes(&self) -> usize {
+        let opt = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
+        std::mem::size_of::<ItemReport>()
+            + self.types.capacity()
+            + self.problems.capacity() * std::mem::size_of::<Problem>()
+            + self
+                .problems
+                .iter()
+                .map(|p| p.subject.capacity() + opt(&p.extra) + opt(&p.on))
+                .sum::<usize>()
+    }
+}
+
 /// Items reported per page; the rest are counted in [`StructuredSummary::items`] only.
 pub const MAX_ITEMS_PER_PAGE: usize = 20;
 /// Problems kept per item.

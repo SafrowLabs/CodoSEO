@@ -41,6 +41,9 @@ const MAX_LINKS: usize = 5_000;
 /// `hreflang` alternates kept per page: more languages and regions than real sites list (the
 /// largest have a hundred or so).
 pub const MAX_HREFLANG: usize = 200;
+/// The most address text kept in a page's `hreflang` alternates, in bytes: 150 locales at 100
+/// characters each (more than the largest sites list) take 15 KB.
+pub const MAX_HREFLANG_BYTES: usize = 32 * 1024;
 /// The longest `hreflang` value kept, in characters (a language-region code is a few).
 pub const MAX_HREFLANG_CODE: usize = 35;
 /// Bot-named robots metas kept per page.
@@ -1198,11 +1201,20 @@ impl State {
             x_robots_tag: None,
             // An address over the limit reads as no address, as one that doesn't parse does.
             canonical: self.canonical_raw.as_deref().and_then(&mut target),
-            hreflang: self
-                .hreflang_raw
-                .drain(..)
-                .filter_map(|(lang, href)| Some((lang, target(&href)?)))
-                .collect(),
+            hreflang: {
+                // Up to MAX_HREFLANG_BYTES of addresses in all: far more than real sites list,
+                // and it keeps a hostile page's alternates to a fraction of what 200 addresses at
+                // the URL limit would take.
+                let mut bytes = 0usize;
+                self.hreflang_raw
+                    .drain(..)
+                    .filter_map(|(lang, href)| Some((lang, target(&href)?)))
+                    .take_while(|(_, u)| {
+                        bytes += u.as_str().len();
+                        bytes <= MAX_HREFLANG_BYTES
+                    })
+                    .collect()
+            },
             h1: std::mem::take(&mut self.h1),
             h2: std::mem::take(&mut self.h2),
             word_count: self.words.count,

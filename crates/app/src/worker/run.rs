@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use url::Url;
 
+use crate::worker::budget::HostMemory;
 use crate::worker::live::{LiveTracker, LiveWrite, live_probes};
 use crate::worker::probes::{self, ProbeSettings};
 use crate::worker::site_policy::{self, SitePolicyRun};
@@ -48,8 +49,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// The cap on Postgres-down backoff.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// Default memory budget (`budget::memory_budget_bytes`'s fallback) when no cgroup limit is
-/// readable — 1 GB, generous for a dev machine or an unrestricted CI runner.
+/// Default memory budget (`budget::memory_budget_bytes`'s fallback) when neither a cgroup limit
+/// nor the machine's memory is readable: 1 GB.
 pub const DEFAULT_MEMORY_BUDGET: u64 = 1_000_000_000;
 /// A `running` crawl whose heartbeat is older than this is considered dead and eligible for
 /// [`requeue_stale_sweep`] — comfortably past [`LIVENESS_INTERVAL`] so a merely slow (not dead)
@@ -103,7 +104,9 @@ pub enum WorkerError {
 /// One claim-and-run cycle: claims the next eligible crawl (if any) and runs it to completion
 /// in a spawned task, isolating a panic to that crawl. Returns `Ok(true)` when a crawl was
 /// claimed and handled (whether it ended `done` or `failed`), `Ok(false)` when the queue was
-/// empty. Uses the default [`WorkerSettings`].
+/// empty. Uses the default [`WorkerSettings`]. The memory budget is 70% of `default_budget`
+/// and does not depend on the machine (the cgroup and its memory are not read), so tests get
+/// the same answer everywhere; [`worker_loop`] reads the machine.
 pub async fn worker_loop_once(
     pool: &PgPool,
     crawl_queue: &CrawlQueue,
@@ -134,12 +137,14 @@ pub async fn worker_loop_once_with(
     policy: AddressPolicy,
     settings: &WorkerSettings,
 ) -> Result<bool, WorkerError> {
+    // Fixed, whatever the machine: 70% of `default_budget`, as on a host with no limit to read.
+    let budget = HostMemory::UNKNOWN.budget(default_budget);
     let Some((crawl_id, handle)) = claim_and_spawn(
         pool,
         crawl_queue,
         job_queue,
         worker_id,
-        default_budget,
+        budget,
         policy,
         settings,
     )
@@ -164,7 +169,7 @@ async fn claim_and_spawn(
     crawl_queue: &CrawlQueue,
     _job_queue: &JobQueue,
     worker_id: &str,
-    default_budget: u64,
+    budget: u64,
     policy: AddressPolicy,
     settings: &WorkerSettings,
 ) -> Result<Option<(uuid::Uuid, JoinHandle<Result<(), String>>)>, WorkerError> {
@@ -192,7 +197,7 @@ async fn claim_and_spawn(
             &pool_for_task,
             &crawl_queue_for_task,
             &worker_id,
-            default_budget,
+            budget,
             policy,
             &settings,
             claimed,
@@ -332,7 +337,7 @@ async fn run_one_crawl(
     pool: &PgPool,
     crawl_queue: &CrawlQueue,
     worker_id: &str,
-    default_budget: u64,
+    budget: u64,
     policy: AddressPolicy,
     settings: &WorkerSettings,
     claimed: ClaimedCrawl,
@@ -363,7 +368,6 @@ async fn run_one_crawl(
         .max_duration
         .unwrap_or(CrawlLimits::default().max_duration);
 
-    let budget = crate::worker::budget::memory_budget_bytes(default_budget);
     metrics::worker_memory_budget(budget);
     if !crate::worker::budget::fits(max_pages, budget) {
         return Err(format!(
@@ -388,6 +392,9 @@ async fn run_one_crawl(
             max_duration,
             llms_link_checks: limits.llms_link_checks,
             outbound_checks: limits.outbound_checks,
+            // What the crawl may keep in memory: never more than a quarter of the worker's
+            // budget (`budget::crawl_allowance`).
+            max_bytes: Some(crate::worker::budget::crawl_allowance(max_pages, budget)),
             ..CrawlLimits::default()
         },
         // The settings may slow the crawl down, never speed it up.
@@ -548,10 +555,21 @@ async fn run_one_crawl(
     let must_work = site_policy.must_work_changes(&out, &report, previous.as_ref());
     let mut changes = match previous {
         Some(prev) => {
-            let curr = codoseo_core::snapshot::Snapshot::from_output(&out);
+            // The pages move into the snapshot for the diff and back after, rather than being
+            // copied: with the previous crawl's pages also loaded, a copy would hold three crawls'
+            // pages at once.
+            let curr = codoseo_core::snapshot::Snapshot {
+                origin: out.origin.clone(),
+                stop: out.stop.clone(),
+                pages: std::mem::take(&mut out.pages),
+                robots: out.robots.clone(),
+                sitemap: out.sitemap.clone(),
+            };
             // Key pages: the origin, the top 20 by inlinks and the pages the user starred.
             let key = key_pages(&curr, starred);
-            diff(&prev, &curr, &key)
+            let changes = diff(&prev, &curr, &key);
+            out.pages = curr.pages;
+            changes
         }
         None => Vec::new(),
     };
@@ -746,6 +764,8 @@ pub async fn worker_loop(
     shutdown: CancellationToken,
 ) {
     let mut backoff = Duration::from_secs(1);
+    // The machine's own limit: its cgroup, else its memory, else `default_budget`.
+    let budget = HostMemory::read().budget(default_budget);
 
     loop {
         if shutdown.is_cancelled() {
@@ -757,7 +777,7 @@ pub async fn worker_loop(
             crawl_queue,
             job_queue,
             worker_id,
-            default_budget,
+            budget,
             policy,
             &settings,
         )

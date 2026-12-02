@@ -641,3 +641,20 @@ fn the_summary_counts_urls_too_long_and_leaves_the_score_alone() {
     assert_eq!(a.health_score, b.health_score);
     assert_eq!(a.counts, b.counts);
 }
+
+#[test]
+fn links_to_problem_pages_are_listed_up_to_the_cap_and_the_rest_counted() {
+    // Two pages linking to a broken page through more edges than the cap lists.
+    let extra = codoseo_core::output::MAX_PROBLEM_INLINKS;
+    let edges: Vec<(u32, u32)> = (0..extra + 30).map(|i| ((i % 2) as u32, 2)).collect();
+    let mut o = out(vec![home(), pg("/a"), broken("/gone")], &edges);
+    let report = run_checks(&mut o);
+    let to_gone = report
+        .inlink_samples
+        .iter()
+        .filter(|s| s.target == 2)
+        .count();
+    assert_eq!(to_gone, MAX_INLINK_SAMPLES + extra);
+    assert_eq!(o.dropped.inlinks, 30 - MAX_INLINK_SAMPLES as u32);
+    assert_eq!(report.summary.dropped.inlinks, o.dropped.inlinks);
+}

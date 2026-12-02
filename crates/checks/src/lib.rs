@@ -76,11 +76,13 @@ pub fn run_checks_with(out: &mut CrawlOutput, t: &Thresholds) -> CrawlReport {
         .collect();
 
     let total = t.base_checks();
+    let (inlink_samples, inlinks_dropped) = inlinks::sample_inlinks(out);
+    out.dropped.inlinks = inlinks_dropped;
     CrawlReport {
         health_score: health_score(&counts, out.pages.len() as u32),
         checks_passed: (total - counts.len()) as u16,
         checks_total: total as u16,
-        inlink_samples: inlinks::sample_inlinks(out),
+        inlink_samples,
         summary: summary::summarise(out),
         counts,
         excluded: Default::default(),

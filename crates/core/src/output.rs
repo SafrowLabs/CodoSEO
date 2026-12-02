@@ -98,6 +98,35 @@ impl OutboundReport {
     }
 }
 
+/// What a crawl's caps on counts left out. Each cap is far above what a normal site reaches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dropped {
+    /// Links between pages not kept in the link graph past [`MAX_EDGES_PER_PAGE`] per page of
+    /// the page cap, over the whole crawl.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edges: u32,
+    /// Links to redirecting or broken pages not listed past [`MAX_PROBLEM_INLINKS`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inlinks: u32,
+    /// `Sitemap:` lines of robots.txt past [`MAX_SITEMAP_SEEDS`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sitemap_seeds: u32,
+}
+
+impl Dropped {
+    pub fn is_empty(&self) -> bool {
+        *self == Dropped::default()
+    }
+}
+
+/// Links between pages a crawl keeps, on average per page of its page cap (a large shop's page
+/// has a few hundred).
+pub const MAX_EDGES_PER_PAGE: u64 = 1000;
+/// Links to redirecting or broken pages listed beyond the first 20 per page, over a crawl.
+pub const MAX_PROBLEM_INLINKS: usize = 200_000;
+/// `Sitemap:` lines of robots.txt followed.
+pub const MAX_SITEMAP_SEEDS: usize = 50;
+
 /// Why a crawl ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "reason")]
@@ -108,6 +137,10 @@ pub enum StopReason {
     Unreachable(String),
     Blocked(String),
     RobotsBlocked,
+    /// The crawl kept as much as one crawl may hold in memory
+    /// (`CrawlLimits::byte_allowance`): it stopped, like at the page limit, and keeps the pages
+    /// it has. Only a site whose pages carry far more data than usual gets here.
+    SizeLimit,
 }
 
 impl StopReason {
@@ -120,7 +153,10 @@ impl StopReason {
     pub fn crawl_ran(&self) -> bool {
         matches!(
             self,
-            StopReason::Completed | StopReason::PageLimit | StopReason::TimeLimit
+            StopReason::Completed
+                | StopReason::PageLimit
+                | StopReason::TimeLimit
+                | StopReason::SizeLimit
         )
     }
 }
@@ -551,6 +587,14 @@ pub struct CrawlOutput {
     /// [`crate::url::MAX_URL_LEN`]: never fetched or kept. 0 on nearly every crawl.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub urls_too_long: u32,
+    /// What the crawl's caps on counts left out (link-graph edges, inlink rows, robots.txt
+    /// sitemap lines). All 0, and not written, on nearly every crawl.
+    #[serde(default, skip_serializing_if = "Dropped::is_empty")]
+    pub dropped: Dropped,
+    /// The bytes the crawl kept in memory at its end, as its byte allowance counts them
+    /// (`CrawlLimits::byte_allowance`). Not written anywhere.
+    #[serde(skip)]
+    pub retained_bytes: u64,
     /// Set when the owner told the crawl to ignore robots.txt (a site that isn't live yet): what
     /// the file would still block. `None` on every other crawl.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -577,7 +621,13 @@ pub struct StructuredItems {
     /// Distinct reports by hash, to find a repeat.
     #[serde(skip)]
     index: std::collections::HashMap<u64, Vec<u32>>,
+    /// What the distinct reports and their index take, as [`StructuredItems::add`] counts it.
+    #[serde(skip)]
+    distinct_bytes: usize,
 }
+
+/// A distinct report's entry in the index: the hash key, its list and one id, near enough.
+const INDEX_ENTRY: usize = 48;
 
 impl StructuredItems {
     /// The most items one crawl keeps (and stores, one row each). A large site with several
@@ -586,10 +636,16 @@ impl StructuredItems {
     pub const MAX_ITEMS: usize = 50_000;
     /// The most distinct item reports one crawl keeps.
     pub const MAX_DISTINCT: usize = 20_000;
+    /// The most bytes the distinct item reports may take. A report holds a site's type and
+    /// property names, so a hostile site could make each one large; past this, new reports
+    /// are dropped (the pages' summaries, and so the checks, still count).
+    pub const MAX_DISTINCT_BYTES: usize = 8 * 1024 * 1024;
 
-    /// Adds page `page`'s items, as far as the caps allow.
-    pub fn add(&mut self, page: u32, items: Vec<crate::structured::ItemReport>) {
+    /// Adds page `page`'s items, as far as the caps allow. Returns the bytes this added: 8 per
+    /// item reference, and a new distinct report's size with its index entry.
+    pub fn add(&mut self, page: u32, items: Vec<crate::structured::ItemReport>) -> usize {
         use std::hash::{Hash, Hasher};
+        let mut added = 0;
         for item in items {
             if self.items.len() >= StructuredItems::MAX_ITEMS {
                 self.dropped = self.dropped.saturating_add(1);
@@ -605,19 +661,26 @@ impl StructuredItems {
             });
             let id = match found {
                 Some(id) => id,
-                None if self.distinct.len() < StructuredItems::MAX_DISTINCT => {
+                None => {
+                    let size = item.retained_bytes() + INDEX_ENTRY;
+                    if self.distinct.len() >= StructuredItems::MAX_DISTINCT
+                        || self.distinct_bytes + size > StructuredItems::MAX_DISTINCT_BYTES
+                    {
+                        self.dropped = self.dropped.saturating_add(1);
+                        continue;
+                    }
                     let id = u32::try_from(self.distinct.len()).unwrap_or(u32::MAX);
                     self.distinct.push(item);
                     self.index.entry(key).or_default().push(id);
+                    self.distinct_bytes += size;
+                    added += size;
                     id
-                }
-                None => {
-                    self.dropped = self.dropped.saturating_add(1);
-                    continue;
                 }
             };
             self.items.push((page, id));
+            added += std::mem::size_of::<(u32, u32)>();
         }
+        added
     }
 
     /// The items as `(page index, item)`, in page order.

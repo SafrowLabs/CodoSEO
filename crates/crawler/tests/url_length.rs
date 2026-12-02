@@ -311,12 +311,18 @@ async fn the_most_a_page_can_hold_is_bounded() {
     record.fields.x_robots_tag = Some("x".repeat(codoseo_crawler::fetch::MAX_HEADER_TEXT));
     let bytes = approx_bytes(&record);
     println!(
-        "worst case per page: {bytes} bytes ({}x the 1,536-byte reservation)",
-        bytes / 1536
+        "worst case per page: {bytes} bytes of text ({} B as the crawl counts it)",
+        record.retained_bytes()
     );
-    assert_eq!(
-        record.fields.hreflang.len(),
-        codoseo_crawler::extract::MAX_HREFLANG
-    );
-    assert!(bytes < 600 * 1024, "{bytes} bytes");
+    // The alternates stop at their byte cap, well before their count cap.
+    let alternates: usize = record
+        .fields
+        .hreflang
+        .iter()
+        .map(|(_, u)| u.as_str().len())
+        .sum();
+    assert!(alternates <= codoseo_crawler::extract::MAX_HREFLANG_BYTES);
+    assert!(record.fields.hreflang.len() < codoseo_crawler::extract::MAX_HREFLANG);
+    assert!(bytes < 160 * 1024, "{bytes} bytes");
+    assert!(record.retained_bytes() >= bytes);
 }

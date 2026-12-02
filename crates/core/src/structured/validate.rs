@@ -257,7 +257,7 @@ fn check_node(n: &Node, problems: &mut Vec<Problem>) {
     if !judge_props {
         return;
     }
-    let on = || Some(n.schema_types().collect::<Vec<_>>().join(", "));
+    let on = || Some(types_of(n));
     for p in &n.props {
         if problems.len() >= MAX_VOCAB_PROBLEMS {
             return;

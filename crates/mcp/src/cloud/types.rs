@@ -40,8 +40,8 @@ pub struct CrawlHealth {
     pub pages_crawled: u32,
     /// Human words, e.g. "completed" or "page limit reached".
     pub stop_reason: String,
-    /// A stable name to branch on: `completed`, `page_limit`, `time_limit`, `unreachable`,
-    /// `blocked` or `robots_blocked`.
+    /// A stable name to branch on: `completed`, `page_limit`, `time_limit`, `size_limit`,
+    /// `unreachable`, `blocked` or `robots_blocked`.
     pub stop_code: String,
     /// Most severe first, at most 15, each with 3 example URLs.
     pub failing_checks: Vec<FailingCheck>,

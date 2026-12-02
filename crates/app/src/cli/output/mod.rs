@@ -80,6 +80,9 @@ pub fn stop_text(stop: &StopReason) -> String {
         StopReason::Completed => "Completed".to_owned(),
         StopReason::PageLimit => "Page limit reached".to_owned(),
         StopReason::TimeLimit => "Time limit reached".to_owned(),
+        StopReason::SizeLimit => "Stopped early (this site sent far more data per page than a \
+                                  normal site; the pages crawled so far are kept)"
+            .to_owned(),
         StopReason::Unreachable(why) => format!("Site unreachable ({})", clean(why)),
         StopReason::Blocked(why) => format!("Blocked ({})", clean(why)),
         StopReason::RobotsBlocked => "Blocked by robots.txt".to_owned(),

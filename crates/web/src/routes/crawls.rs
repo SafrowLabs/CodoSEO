@@ -402,6 +402,11 @@ fn stop_note(stop: &StopReason) -> Option<String> {
         StopReason::Completed => None,
         StopReason::PageLimit => Some("page limit reached".to_owned()),
         StopReason::TimeLimit => Some("time limit reached".to_owned()),
+        StopReason::SizeLimit => Some(
+            "stopped early: this site sent far more data per page than a normal site; the pages \
+             crawled so far are kept"
+                .to_owned(),
+        ),
         StopReason::RobotsBlocked => Some("blocked by robots.txt".to_owned()),
         // The owner can fix this one: say where.
         StopReason::Blocked(r) if r == codoseo_crawler::preflight::AUTH_REJECTED_MSG => {

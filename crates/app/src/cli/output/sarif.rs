@@ -17,7 +17,6 @@ use std::io::Write;
 use codoseo_checks::{CHECKS, Category, CheckDef, Scope, def};
 use codoseo_core::audit::Audit;
 use codoseo_core::check::{CheckId, Severity};
-use codoseo_core::output::StopReason;
 use codoseo_geo::findings::{Finding, FindingKind};
 use codoseo_geo::ledger::for_kind;
 use serde_json::{Value, json};
@@ -373,10 +372,7 @@ pub fn document(audit: &Audit, verdict: &Verdict) -> Value {
     }
 
     // A crawl that never got going (unreachable, blocked) did not do its job.
-    let ran = matches!(
-        audit.snapshot.stop,
-        StopReason::Completed | StopReason::PageLimit | StopReason::TimeLimit
-    );
+    let ran = audit.snapshot.stop.crawl_ran();
     let mut properties = json!({
         "startUrl": start,
         "healthScore": audit.report.health_score,

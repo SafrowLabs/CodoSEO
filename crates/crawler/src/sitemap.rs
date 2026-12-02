@@ -367,7 +367,22 @@ pub async fn discover(
     max_urls: u32,
     deadline: Instant,
 ) -> SitemapDiscovery {
+    discover_within(fetcher, limiter, seeds, max_urls, u64::MAX, deadline).await
+}
+
+/// [`discover`], also stopping (as at the URL cap: `truncated`) once the URLs kept would take
+/// more than `max_bytes`, so a sitemap of very long addresses can't fill a crawl's memory.
+pub async fn discover_within(
+    fetcher: &Fetcher,
+    limiter: Option<&Limiter>,
+    seeds: &[Url],
+    max_urls: u32,
+    max_bytes: u64,
+    deadline: Instant,
+) -> SitemapDiscovery {
     let max_urls = max_urls as usize;
+    // The URLs kept, in both lists, near enough.
+    let mut kept_bytes: u64 = 0;
     let max_members = max_urls.saturating_mul(2);
     let mut known: HashSet<String> = HashSet::new();
     // Each sitemap with its depth and the index into `sitemap_files` of the index listing it.
@@ -462,8 +477,13 @@ pub async fn discover(
                         too_long_locs = too_long_locs.saturating_add(1);
                         return true;
                     }
+                    if kept_bytes > max_bytes {
+                        truncated = true;
+                        return false;
+                    }
                     if members < max_members {
                         members += 1;
+                        kept_bytes += (url.as_str().len() + size_of::<String>()) as u64;
                         file.urls.push(url.as_str().to_owned());
                     }
                     if !seen.insert(url_hash(&url)) {
@@ -473,6 +493,7 @@ pub async fn discover(
                         truncated = true;
                         return false;
                     }
+                    kept_bytes += (url.as_str().len() + size_of::<Url>()) as u64;
                     urls.push(url);
                     true
                 }

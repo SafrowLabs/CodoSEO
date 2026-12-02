@@ -9,3 +9,7 @@ wendys microdata 0.83->1.26, synthetic 418KB listing 8.38->9.77. RESERVATION_PER
 Screenshots: /data/workspace/codoseo-schema-shots/.
 In flight: per-crate test runs. Remaining: web tests, app tests, PR via gh pr create.
 PR opened: https://github.com/SafrowLabs/CodoSEO/pull/90. All per-crate tests passed; web suite passed.
+Follow-up 1 done (commit "Structured data fixtures: synthetic..."): 7 synthetic fixtures replace the real pages; same findings; pushed.
+Follow-up 2 waiting: PR #89 (crawl byte budget) not on main yet as of this check. When merged: merge origin/main, count
+structured fields in PageRecord::retained_bytes + crawl-wide distinct item table, reconcile RESERVATION_PER_PAGE (mine 1792 vs #89 1536),
+run crates/crawler/tests/crawl_budget.rs incl. ignored Pro-cap test, extend hostile-site test.
