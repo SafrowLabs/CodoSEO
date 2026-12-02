@@ -4,12 +4,19 @@
 //! Every request goes through one [`Limiter`]. A level starts only when every fetch of
 //! the previous one has finished, so depth is exact even with parallel connections.
 //! Pages found only in sitemaps come after link exploration, with no depth.
+//!
+//! The site's crawl settings ([`CrawlConfig::settings`]) narrow what is fetched: URLs their
+//! include and exclude lists keep out and links past their click depth are never queued, so they
+//! cost no request and no place under the page cap; they are counted in
+//! [`CrawlOutput::skipped_by_settings`]. The start address is always fetched. With subdomains in
+//! scope, each other host's robots.txt is read before its first page.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
+use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
     CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, Progress,
     SiteSignals, StopReason,
@@ -32,11 +39,15 @@ use crate::outbound::{self, Targets};
 use crate::politeness::{Limiter, retry_after_of};
 use crate::preflight::{BLOCKED_MSG, LOGIN_MSG, Preflight, fetch_tdmrep, origin_of, preflight};
 use crate::record::{self, Built};
-use crate::robots::RobotsRules;
+use crate::robots::{RobotsRules, fetch_robots};
 use crate::scope::SiteScope;
 
 /// This many 401/403/429 responses in a row stop the crawl as `Blocked`.
 const MAX_BLOCKED_STREAK: u32 = 10;
+/// URLs kept out by the crawl settings are remembered up to this many, so a faceted shop's
+/// endless filter links can't grow the set without bound; past it, each new one is counted once
+/// per sighting (the count is then at least the true number).
+const MAX_SKIPPED_TRACKED: usize = 200_000;
 
 /// Why a crawl could not run at all. A crawl that ran and stopped early is a
 /// `StopReason`, not an error.
@@ -133,6 +144,7 @@ pub async fn crawl_shared(
             duration_ms: elapsed_ms(started),
             signals: SiteSignals::default(),
             outbound: OutboundReport::default(),
+            skipped_by_settings: 0,
         });
     };
     let Preflight {
@@ -189,7 +201,13 @@ pub async fn crawl_shared(
         .iter()
         .filter_map(|u| normalize(u, u.as_str()))
         .filter(|u| scope.is_internal(u))
+        .map(|u| scope.clean(u))
         .collect();
+    let (extras, kept_out): (Vec<Url>, Vec<Url>) =
+        extras.into_iter().partition(|u| run.settings.allows(u));
+    for u in &kept_out {
+        run.skip(u);
+    }
     run.frontier.reserve(extras);
     let on_progress = |progress: Progress, pages: &[PageRecord]| {
         on_live(&Live {
@@ -208,11 +226,15 @@ pub async fn crawl_shared(
         run.crawl(&fetcher, &limiter, sitemap_urls, deadline, &on_progress)
             .await;
     }
+    let targets = std::mem::take(&mut run.outbound);
+    // What the checks after the crawl may request on the site: what robots.txt allows (each
+    // host's own, with subdomains in scope) and the crawl settings don't exclude.
+    let may_request = |u: &Url| run.may_fetch(u) && !run.settings.excludes(u);
     if let Some(llms) = signals.llms_txt.as_mut() {
         let check = LinkCheck {
             fetcher: &fetcher,
             limiter: &limiter,
-            rules: &run.rules,
+            allowed: &may_request,
             origin: &origin,
             max_requests: cfg.limits.llms_link_checks,
             timeout: run.fetch_timeout,
@@ -228,12 +250,12 @@ pub async fn crawl_shared(
         let check = outbound::Check {
             fetcher: &fetcher,
             limiter: &limiter,
-            rules: &run.rules,
+            allowed: &may_request,
             scope: &run.scope,
             max_checks: cfg.limits.outbound_checks,
             deadline,
         };
-        outbound::check(std::mem::take(&mut run.outbound), check).await
+        outbound::check(targets, check).await
     } else {
         OutboundReport::default()
     };
@@ -333,6 +355,13 @@ struct PendingEdge {
 struct Run {
     scope: SiteScope,
     rules: RobotsRules,
+    /// robots.txt of the other hosts in scope (subdomains), by [`host_of`], read before their
+    /// first page.
+    host_rules: HashMap<String, RobotsRules>,
+    settings: CrawlSettings,
+    /// URLs the settings kept out, by hash (see [`MAX_SKIPPED_TRACKED`]).
+    skipped: HashSet<u64>,
+    skipped_untracked: u32,
     frontier: Frontier,
     in_sitemap: HashSet<u64>,
     pages: Vec<PageRecord>,
@@ -365,11 +394,27 @@ impl Run {
         sitemap_urls: &[Url],
         started: Instant,
     ) -> Run {
+        let scope = SiteScope::new(origin)
+            .with_subdomains(cfg.settings.subdomains)
+            .with_params(cfg.settings.query_params.clone());
+        // In the form the crawl keeps, so a stripped sitemap URL still reads as listed.
+        let in_sitemap = if scope.drops_params() {
+            sitemap_urls
+                .iter()
+                .map(|u| url_hash(&scope.clean(u.clone())))
+                .collect()
+        } else {
+            sitemap_urls.iter().map(url_hash).collect()
+        };
         Run {
-            scope: SiteScope::new(origin),
+            scope,
             rules,
+            host_rules: HashMap::new(),
+            settings: cfg.settings.clone(),
+            skipped: HashSet::new(),
+            skipped_untracked: 0,
             frontier: Frontier::new(cfg.limits.max_pages),
-            in_sitemap: sitemap_urls.iter().map(url_hash).collect(),
+            in_sitemap,
             pages: Vec::new(),
             edges: Vec::new(),
             anchors: HashMap::new(),
@@ -419,7 +464,11 @@ impl Run {
         while self.stop.is_none() {
             while in_flight.len() < self.connections {
                 let Some(q) = self.frontier.pop() else { break };
-                if self.rules.allowed(q.url.as_str()) {
+                if self.scope.is_other_host(&q.url) {
+                    self.read_host_robots(fetcher, limiter, &q.url, deadline)
+                        .await;
+                }
+                if self.may_fetch(&q.url) {
                     in_flight.push(fetch_one(fetcher, limiter, q, deadline, self.fetch_timeout));
                 } else {
                     let in_sitemap = self.is_in_sitemap(&q.url);
@@ -436,8 +485,15 @@ impl Run {
                 if let Some(urls) = sitemap_urls.take() {
                     self.frontier.queue_reserved();
                     let scope = &self.scope;
-                    self.frontier
-                        .add_sitemap_urls(urls.into_iter().filter(|u| scope.is_internal(u)));
+                    let (urls, kept_out): (Vec<Url>, Vec<Url>) = urls
+                        .into_iter()
+                        .filter(|u| scope.is_internal(u))
+                        .map(|u| scope.clean(u))
+                        .partition(|u| self.settings.allows(u));
+                    for u in &kept_out {
+                        self.skip(u);
+                    }
+                    self.frontier.add_sitemap_urls(urls);
                     if self.frontier.advance() {
                         continue;
                     }
@@ -499,17 +555,23 @@ impl Run {
                     self.consecutive_failures = 0;
                 }
                 let in_sitemap = &self.in_sitemap;
-                let rules = &self.rules;
+                let (rules, host_rules, settings) = (&self.rules, &self.host_rules, &self.settings);
+                let scope = &self.scope;
                 let frontier = &mut self.frontier;
                 // An internal redirect target costs no fetch, so it is admitted past the
-                // page limit; one robots.txt disallows is not recorded as a fetched page.
+                // page limit; one robots.txt disallows, or the crawl settings keep out, is not
+                // recorded as a fetched page.
                 let built = record::from_fetch(
                     &q.url,
                     q.depth,
                     |u| in_sitemap.contains(&url_hash(u)),
                     &r,
-                    &self.scope,
-                    |u| rules.allowed(u.as_str()) && frontier.admit_redirect_target(u),
+                    scope,
+                    |u| {
+                        allowed_by(rules, host_rules, scope, u)
+                            && settings.allows(u)
+                            && frontier.admit_redirect_target(u)
+                    },
                 );
                 for b in built {
                     self.add(b);
@@ -545,9 +607,15 @@ impl Run {
         if b.follow_links
             && let Some(d) = depth
         {
+            let follow = self.settings.follows_from(d);
             for link in &b.links {
-                if self.scope.is_internal(&link.url) {
+                if !self.scope.is_internal(&link.url) {
+                    continue;
+                }
+                if follow && self.settings.allows(&link.url) {
                     self.frontier.push_link(link.url.clone(), d);
+                } else {
+                    self.skip(&link.url);
                 }
             }
         }
@@ -579,6 +647,52 @@ impl Run {
             });
         }
         self.pages.push(b.record);
+    }
+
+    /// Notes a URL the settings kept out. One the crawl already has is not skipped.
+    fn skip(&mut self, url: &Url) {
+        if self.frontier.is_seen(url) {
+            return;
+        }
+        let hash = url_hash(url);
+        if self.skipped.len() < MAX_SKIPPED_TRACKED {
+            self.skipped.insert(hash);
+        } else if !self.skipped.contains(&hash) {
+            self.skipped_untracked = self.skipped_untracked.saturating_add(1);
+        }
+    }
+
+    /// Whether robots.txt lets the crawl fetch `url`: the robots.txt of its own host for a
+    /// subdomain whose file was read, else the site's.
+    fn may_fetch(&self, url: &Url) -> bool {
+        allowed_by(&self.rules, &self.host_rules, &self.scope, url)
+    }
+
+    /// Reads the robots.txt of a subdomain the crawl is about to fetch from, once per host. A
+    /// file that can't be fetched allows everything, as for the site's own; a crawl delay it
+    /// sets slows the whole crawl.
+    async fn read_host_robots(
+        &mut self,
+        fetcher: &Fetcher,
+        limiter: &Limiter,
+        url: &Url,
+        deadline: Instant,
+    ) {
+        let key = host_of(url);
+        if self.host_rules.contains_key(&key) {
+            return;
+        }
+        let fetched = timeout_at(deadline, async {
+            let _permit = limiter.acquire().await;
+            fetch_robots(fetcher, url).await
+        })
+        .await;
+        let rules = match fetched {
+            Ok(Ok((rules, _))) => rules,
+            _ => RobotsRules::from_status(404),
+        };
+        limiter.set_crawl_delay(rules.crawl_delay());
+        self.host_rules.insert(key, rules);
     }
 
     fn intern(&mut self, text: String) -> u32 {
@@ -661,6 +775,16 @@ impl Run {
         for (text, id) in self.anchors {
             anchors[id as usize] = text;
         }
+        // A URL kept out by one rule may still have been fetched another way (listed in the
+        // sitemap, or reached by a shorter path): only those never fetched count.
+        let skipped = self
+            .skipped
+            .iter()
+            .filter(|&&h| !index.contains_key(&h))
+            .count();
+        let skipped_by_settings = u32::try_from(skipped)
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.skipped_untracked);
         CrawlOutput {
             origin,
             pages: self.pages,
@@ -672,6 +796,29 @@ impl Run {
             duration_ms: elapsed_ms(self.started),
             signals,
             outbound,
+            skipped_by_settings,
         }
     }
+}
+
+/// [`Run::may_fetch`], on borrowed parts.
+fn allowed_by(
+    rules: &RobotsRules,
+    host_rules: &HashMap<String, RobotsRules>,
+    scope: &SiteScope,
+    url: &Url,
+) -> bool {
+    if scope.is_other_host(url)
+        && let Some(r) = host_rules.get(&host_of(url))
+    {
+        return r.allowed(url.as_str());
+    }
+    rules.allowed(url.as_str())
+}
+
+/// The key of a host's robots.txt: the host without a leading `www.`, and the port.
+fn host_of(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    format!("{host}:{}", url.port_or_known_default().unwrap_or(0))
 }

@@ -141,6 +141,12 @@ codoseo diff baseline.json audit.json
 | `--max-pages N` | 500 | Stop after N pages |
 | `--max-time SECS` | 600 | Stop after N seconds |
 | `--rps N` | 5 | Requests per second (1–50) |
+| `--exclude PATTERNS` | none | Never fetch URLs whose path matches one of these patterns, e.g. `/search,/cart/*` (`*` matches anything, `/` included; repeatable or comma-separated). Skipped URLs don't count against `--max-pages` |
+| `--include PATTERNS` | none | Only fetch URLs whose path matches one of these patterns, e.g. `/blog/*`; the start address is always fetched |
+| `--max-depth N` | no limit | Follow links at most N clicks from the start page (1 to 100); pages listed in the sitemap are still fetched |
+| `--strip-param NAMES` | none | Drop these query parameters from every URL so variants are one page, e.g. `utm_*,sort,color` |
+| `--strip-all-params` | off | Drop every query string from URLs |
+| `--subdomains` | off | Also crawl the hosts below the start host (`blog.example.com` when starting from `example.com` or `www.example.com`); each host's robots.txt is read first |
 | `--format table\|json\|md\|csv\|sarif\|github` | table | Output format (`sarif`: SARIF 2.1.0 for code scanning; `github`: GitHub Actions annotations) |
 | `-o FILE` | — | Write output to a file |
 | `--save FILE` | — | Also write the report to FILE in the format its extension names (`.json`, `.sarif`, `.md`, `.csv`, `.txt`); repeatable |

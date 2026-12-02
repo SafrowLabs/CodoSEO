@@ -560,6 +560,7 @@ impl TestApp {
             .collect();
         let mut out = CrawlOutput {
             outbound: Default::default(),
+            skipped_by_settings: 0,
             origin,
             pages,
             links: LinkGraph {

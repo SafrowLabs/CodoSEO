@@ -5,6 +5,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::crawl_settings::CrawlSettings;
+
 pub const USER_AGENT: &str = "CodoSEObot/0.1 (+https://codoseo.com/bot)";
 
 /// The `From` header (RFC 9110 §10.1.2) on every synthetic AI fetch probe and its baseline, so a
@@ -97,6 +99,11 @@ pub struct CrawlConfig {
     /// they count toward `max_pages` and keep their place under the cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_seeds: Vec<Url>,
+    /// The site's crawl settings: which URLs are fetched (include, exclude, depth, query
+    /// parameters, subdomains). The pace is applied by whoever builds `politeness`
+    /// ([`CrawlSettings::politeness`]). The default changes nothing.
+    #[serde(default, skip_serializing_if = "CrawlSettings::is_default")]
+    pub settings: CrawlSettings,
 }
 
 fn yes() -> bool {

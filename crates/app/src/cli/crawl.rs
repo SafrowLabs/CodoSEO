@@ -7,8 +7,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::Args;
 use codoseo_core::audit::{AUDIT_FORMAT_VERSION, Audit};
 use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+use codoseo_core::crawl_settings::{CrawlSettings, QueryParams};
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::output::{Progress, StopReason};
+use codoseo_core::pattern::PathPattern;
 use codoseo_core::snapshot::Snapshot;
 use codoseo_crawler::crawl::crawl;
 use codoseo_crawler::probe::{ProbeConfig, probe_from_env, run_probes};
@@ -41,6 +43,34 @@ pub struct CrawlArgs {
     /// Requests per second (1 to 50)
     #[arg(long, default_value_t = 5)]
     rps: u32,
+    /// Never fetch URLs whose path matches this pattern; `*` matches anything, / included
+    /// (repeatable or comma-separated): --exclude '/search,/cart/*'
+    #[arg(long, value_name = "PATTERN", value_delimiter = ',')]
+    exclude: Vec<String>,
+    /// Only fetch URLs whose path matches one of these patterns (repeatable or comma-separated);
+    /// the start address is always fetched: --include '/blog/*'
+    #[arg(long, value_name = "PATTERN", value_delimiter = ',')]
+    include: Vec<String>,
+    /// Follow links at most N clicks from the start page (1 to 100); pages listed in the sitemap
+    /// are still fetched
+    #[arg(long, value_name = "N")]
+    max_depth: Option<u16>,
+    /// Drop this query parameter from every URL, so pages that differ only by it are one page
+    /// (repeatable or comma-separated; utm_* matches every utm_ parameter)
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_delimiter = ',',
+        conflicts_with = "strip_all_params"
+    )]
+    strip_param: Vec<String>,
+    /// Drop every query string from URLs
+    #[arg(long)]
+    strip_all_params: bool,
+    /// Also crawl the hosts below the start host: blog.example.com when starting from
+    /// example.com or www.example.com (each host's robots.txt is read first)
+    #[arg(long)]
+    subdomains: bool,
     #[arg(long, value_enum, default_value_t = CrawlFormat::Table)]
     format: CrawlFormat,
     /// Write the report to this file instead of stdout
@@ -74,8 +104,49 @@ pub struct CrawlArgs {
 }
 
 impl CrawlArgs {
-    fn config(&self) -> CrawlConfig {
-        CrawlConfig {
+    /// The crawl settings the flags ask for, checked as the web form checks them.
+    fn settings(&self) -> Result<CrawlSettings, String> {
+        let patterns = |list: &[String]| -> Vec<PathPattern> {
+            list.iter()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .map(|p| PathPattern(p.to_owned()))
+                .collect()
+        };
+        let query_params = if self.strip_all_params {
+            QueryParams::StripAll
+        } else if self.strip_param.is_empty() {
+            QueryParams::Keep
+        } else {
+            QueryParams::Strip(
+                self.strip_param
+                    .iter()
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty())
+                    .collect(),
+            )
+        };
+        let settings = CrawlSettings {
+            exclude: patterns(&self.exclude),
+            include: patterns(&self.include),
+            max_depth: self.max_depth,
+            query_params,
+            subdomains: self.subdomains,
+            // --rps sets the pace on the command line, up to 50.
+            requests_per_sec: None,
+        };
+        settings.validate().map_err(|errors| {
+            errors
+                .iter()
+                .map(|e| format!("--{}: {}", flag_of(e.field), e.message))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        Ok(settings)
+    }
+
+    fn config(&self) -> Result<CrawlConfig, String> {
+        Ok(CrawlConfig {
             start_url: self.url.clone(),
             limits: CrawlLimits {
                 max_pages: self.max_pages,
@@ -90,7 +161,19 @@ impl CrawlArgs {
             user_agent: USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
-        }
+            settings: self.settings()?,
+        })
+    }
+}
+
+/// The flag a settings field comes from, for error messages.
+fn flag_of(field: &str) -> &'static str {
+    match field {
+        "exclude" => "exclude",
+        "include" => "include",
+        "max_depth" => "max-depth",
+        "query_params" => "strip-param",
+        _ => "rps",
     }
 }
 
@@ -125,7 +208,7 @@ impl ProgressLine {
 }
 
 pub async fn run(args: CrawlArgs) -> Outcome {
-    let cfg = args.config();
+    let cfg = args.config().map_err(CliError::msg)?;
     // Read and opened first, so a bad path fails at once instead of after a long crawl.
     let baseline = args
         .baseline
@@ -283,7 +366,62 @@ mod tests {
         }
         let mut argv = vec!["codoseo", "http://example.com/"];
         argv.extend_from_slice(args);
-        Wrap::parse_from(argv).args.config()
+        Wrap::parse_from(argv).args.config().expect("valid flags")
+    }
+
+    fn config_error(args: &[&str]) -> String {
+        #[derive(Parser)]
+        struct Wrap {
+            #[command(flatten)]
+            args: CrawlArgs,
+        }
+        let mut argv = vec!["codoseo", "http://example.com/"];
+        argv.extend_from_slice(args);
+        Wrap::parse_from(argv).args.config().unwrap_err()
+    }
+
+    #[test]
+    fn no_scope_flags_means_the_default_settings() {
+        assert!(config(&[]).settings.is_default());
+    }
+
+    #[test]
+    fn scope_flags_become_the_crawl_settings() {
+        let cfg = config(&[
+            "--exclude",
+            "/search,/cart/*",
+            "--exclude",
+            "/tag/*",
+            "--include",
+            "/blog/*",
+            "--max-depth",
+            "3",
+            "--strip-param",
+            "utm_*,sort",
+            "--subdomains",
+        ]);
+        let s = &cfg.settings;
+        let pats = |v: &[PathPattern]| v.iter().map(|p| p.as_str().to_owned()).collect::<Vec<_>>();
+        assert_eq!(pats(&s.exclude), ["/search", "/cart/*", "/tag/*"]);
+        assert_eq!(pats(&s.include), ["/blog/*"]);
+        assert_eq!(s.max_depth, Some(3));
+        assert_eq!(
+            s.query_params,
+            QueryParams::Strip(vec!["utm_*".into(), "sort".into()])
+        );
+        assert!(s.subdomains);
+        assert_eq!(s.requests_per_sec, None);
+        assert_eq!(
+            config(&["--strip-all-params"]).settings.query_params,
+            QueryParams::StripAll
+        );
+    }
+
+    #[test]
+    fn bad_scope_flags_are_refused_with_the_flag_named() {
+        assert!(config_error(&["--exclude", "cart"]).contains("--exclude"));
+        assert!(config_error(&["--max-depth", "0"]).contains("--max-depth"));
+        assert!(config_error(&["--strip-param", "a=b"]).contains("--strip-param"));
     }
 
     #[test]

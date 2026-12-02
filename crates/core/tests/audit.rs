@@ -22,6 +22,7 @@ fn output() -> CrawlOutput {
         stop: StopReason::Completed,
         duration_ms: 1500,
         signals: SiteSignals::default(),
+        skipped_by_settings: 0,
     }
 }
 
@@ -55,6 +56,7 @@ fn audit() -> Audit {
                 depth: vec![0, 1],
                 no_depth: 0,
                 avg_response_ms: 120,
+                skipped_by_settings: 0,
             },
             excluded: Default::default(),
         },

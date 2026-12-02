@@ -247,7 +247,7 @@ pub(super) fn summary(audit: &Audit) -> Vec<(&'static str, String)> {
     if s.no_depth > 0 {
         depth.push(format!("sitemap only: {}", s.no_depth));
     }
-    vec![
+    let mut rows = vec![
         ("Pages", format!("{} ({} indexable)", s.pages, s.indexable)),
         (
             "Status",
@@ -269,7 +269,21 @@ pub(super) fn summary(audit: &Audit) -> Vec<(&'static str, String)> {
             "Duration",
             format!("{:.1} s", audit.duration_ms as f64 / 1000.0),
         ),
-    ]
+    ];
+    // Only when --exclude, --include or --max-depth kept URLs out, so other reports read as before.
+    if s.skipped_by_settings > 0 {
+        rows.insert(
+            1,
+            (
+                "Skipped",
+                format!(
+                    "{} URLs kept out by --exclude, --include or --max-depth",
+                    s.skipped_by_settings
+                ),
+            ),
+        );
+    }
+    rows
 }
 
 pub fn write_changes(
