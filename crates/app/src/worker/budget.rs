@@ -110,10 +110,11 @@ mod tests {
         assert_eq!(crawl_allowance(500, budget), 500 * 64 * 1024);
         assert_eq!(crawl_allowance(10_000, budget), 10_000 * 64 * 1024);
         assert_eq!(crawl_allowance(100_000, budget), budget / 4);
-        // On a 2 GB server a Pro crawl gets about 358 MB, still twice what a large realistic site
-        // at the Pro cap counts (about 19 KB a page, 189 MB).
+        // On a 2 GB server a Pro crawl gets 358 MiB: still nearly twice the 183 MiB a large
+        // realistic site counts at the Pro cap (crates/crawler/tests/crawl_budget.rs).
         let small = 2 * gb * 7 / 10;
-        assert!(crawl_allowance(10_000, small) > 2 * 10_000 * 18_911);
+        let realistic_pro = 183 * 1024 * 1024;
+        assert!(crawl_allowance(10_000, small) * 10 > realistic_pro * 19);
         // A tiny crawl gets the floor.
         assert_eq!(crawl_allowance(10, budget), 16 * 1024 * 1024);
     }

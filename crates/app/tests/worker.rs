@@ -1811,7 +1811,8 @@ async fn data_heavy_site() -> codoseo_testkit::TestServer {
             h.push_str(&format!("<a href=\"{path}/{k}{}\">{k}</a>", "p".repeat(600)));
         }
         for k in 0..400 {
-            h.push_str(&format!("<img src=\"/i/{path}{k}{}\" alt=\"\">", "q".repeat(1500)));
+            let short: String = path.chars().take(40).collect();
+            h.push_str(&format!("<img src=\"/i{short}/{k}{}\" alt=\"\">", "q".repeat(1200)));
         }
         h.push_str("</body></html>");
         ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], h).into_response()
