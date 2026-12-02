@@ -195,15 +195,16 @@ async fn execute(
         return Ok(Ran::Superseded);
     }
     // Nor beside a list check of the site: its requests would add to the list check's. A
-    // follow-up is queued again for later (as for a crawl); a manual one ends superseded,
-    // which does not count against the owner's daily rechecks.
+    // follow-up is queued again for later without counting toward the follow-up limit (a list
+    // check never judges the incident); a manual one ends superseded, which does not count
+    // against the owner's daily rechecks.
     if geo::list_check_active(pool, recheck.site_id)
         .await
         .map_err(db("the site's list checks"))?
     {
-        geo::supersede_recheck(pool, recheck.id)
+        geo::postpone_for_list_check(pool, recheck.id)
             .await
-            .map_err(|e| format!("could not supersede the recheck: {e}"))?;
+            .map_err(|e| format!("could not postpone the recheck: {e}"))?;
         tracing::info!("a list check of the site is under way; the recheck waits");
         return Ok(Ran::Superseded);
     }

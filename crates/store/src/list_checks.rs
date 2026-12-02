@@ -197,55 +197,8 @@ pub async fn start(
     let Some(domain) = domain else {
         return Ok(StartOutcome::NotFound);
     };
-    let busy: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM list_checks \
-         WHERE site_id = $1 AND status IN ('queued', 'running'))",
-    )
-    .bind(site_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if busy {
-        return Ok(StartOutcome::Busy);
-    }
-    for (window, cap, hours) in [
-        (CapWindow::Hour, caps.per_hour, 1),
-        (CapWindow::Day, caps.per_day, 24),
-    ] {
-        let Some(cap) = cap else { continue };
-        let used: Vec<OffsetDateTime> = sqlx::query_scalar(
-            "SELECT at FROM list_check_starts \
-             WHERE account_id = $1 AND at > now() - make_interval(hours => $2) ORDER BY at",
-        )
-        .bind(account_id)
-        .bind(hours)
-        .fetch_all(&mut *tx)
-        .await?;
-        let cap = usize::try_from(cap).unwrap_or(0);
-        if used.len() >= cap {
-            // A slot frees when enough of the oldest leave the window to drop below the cap.
-            let oldest = used
-                .get(used.len() - cap)
-                .copied()
-                .unwrap_or_else(OffsetDateTime::now_utc);
-            return Ok(StartOutcome::AccountCap {
-                window,
-                frees_at: oldest + time::Duration::hours(i64::from(hours)),
-            });
-        }
-    }
-    if let Some(allowance) = allowance {
-        let now = OffsetDateTime::now_utc();
-        let (used, oldest): (i64, Option<OffsetDateTime>) =
-            sqlx::query_as(&format!("SELECT count(*), min(at) FROM {MANUAL_STARTS}"))
-                .bind(site_id)
-                .bind(now - allowance.window)
-                .fetch_one(&mut *tx)
-                .await?;
-        if used >= allowance.max {
-            return Ok(StartOutcome::LimitReached {
-                frees_at: oldest.unwrap_or(now) + allowance.window,
-            });
-        }
+    if let Some(refusal) = refusal(&mut tx, account_id, site_id, caps, allowance).await? {
+        return Ok(refusal);
     }
 
     let id: Uuid = sqlx::query_scalar(
@@ -283,6 +236,92 @@ pub async fn start(
     Ok(StartOutcome::Queued(id))
 }
 
+/// Why a start would be refused now (the site busy, an account cap, the allowance), or `None`.
+async fn refusal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: Uuid,
+    site_id: Uuid,
+    caps: StartCaps,
+    allowance: Option<ManualWindow>,
+) -> Result<Option<StartOutcome>, sqlx::Error> {
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM list_checks \
+         WHERE site_id = $1 AND status IN ('queued', 'running'))",
+    )
+    .bind(site_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if busy {
+        return Ok(Some(StartOutcome::Busy));
+    }
+    for (window, cap, hours) in [
+        (CapWindow::Hour, caps.per_hour, 1),
+        (CapWindow::Day, caps.per_day, 24),
+    ] {
+        let Some(cap) = cap else { continue };
+        let used: Vec<OffsetDateTime> = sqlx::query_scalar(
+            "SELECT at FROM list_check_starts \
+             WHERE account_id = $1 AND at > now() - make_interval(hours => $2) ORDER BY at",
+        )
+        .bind(account_id)
+        .bind(hours)
+        .fetch_all(&mut **tx)
+        .await?;
+        let cap = usize::try_from(cap).unwrap_or(0);
+        if used.len() >= cap {
+            // A slot frees when enough of the oldest leave the window to drop below the cap.
+            let oldest = used
+                .get(used.len() - cap)
+                .copied()
+                .unwrap_or_else(OffsetDateTime::now_utc);
+            return Ok(Some(StartOutcome::AccountCap {
+                window,
+                frees_at: oldest + time::Duration::hours(i64::from(hours)),
+            }));
+        }
+    }
+    if let Some(allowance) = allowance {
+        let now = OffsetDateTime::now_utc();
+        let (used, oldest): (i64, Option<OffsetDateTime>) =
+            sqlx::query_as(&format!("SELECT count(*), min(at) FROM {MANUAL_STARTS}"))
+                .bind(site_id)
+                .bind(now - allowance.window)
+                .fetch_one(&mut **tx)
+                .await?;
+        if used >= allowance.max {
+            return Ok(Some(StartOutcome::LimitReached {
+                frees_at: oldest.unwrap_or(now) + allowance.window,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// What [`start`] would answer right now, without locking or writing anything: `None` when a
+/// start may go ahead. The web app asks before it reads a list, so a refused start never
+/// costs reading one; [`start`] checks again under its locks.
+pub async fn precheck(
+    pool: &PgPool,
+    account_id: Uuid,
+    site_id: Uuid,
+    caps: StartCaps,
+    allowance: Option<ManualWindow>,
+) -> Result<Option<StartOutcome>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let owned: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sites WHERE id = $1 AND account_id = $2)")
+            .bind(site_id)
+            .bind(account_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !owned {
+        return Ok(Some(StartOutcome::NotFound));
+    }
+    let found = refusal(&mut tx, account_id, site_id, caps, allowance).await?;
+    tx.rollback().await?;
+    Ok(found)
+}
+
 /// Deletes the site's finished list checks past the newest [`KEEP_PER_SITE`] (their URLs go
 /// with them).
 async fn prune(
@@ -308,11 +347,14 @@ pub async fn starts_since(
     site_id: Uuid,
     since: OffsetDateTime,
 ) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("SELECT count(*) FROM list_check_starts WHERE site_id = $1 AND at >= $2")
-        .bind(site_id)
-        .bind(since)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(
+        "SELECT count(*) FROM list_check_starts \
+         WHERE site_id = $1 AND at >= $2 AND refunded_at IS NULL",
+    )
+    .bind(site_id)
+    .bind(since)
+    .fetch_one(pool)
+    .await
 }
 
 /// The site's list checks, newest first.
@@ -600,8 +642,8 @@ pub async fn cancel(pool: &PgPool, site_id: Uuid, id: Uuid) -> Result<CancelOutc
     Ok(outcome)
 }
 
-/// Ends a check that never ran with `status` and `reason`, and deletes its start, so it uses
-/// neither the plan's allowance nor the account's caps.
+/// Ends a check that never ran with `status` and `reason`, and refunds its start: it no longer
+/// uses the plan's allowance (it still counts toward the account's caps).
 async fn end_unstarted(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
@@ -617,10 +659,16 @@ async fn end_unstarted(
     .bind(reason)
     .execute(&mut **tx)
     .await?;
-    sqlx::query("DELETE FROM list_check_starts WHERE check_id = $1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
+    // Refunded, not deleted: it stops counting against the plan's manual allowance but still
+    // counts toward the account's hourly and daily caps, so starting and cancelling in a loop
+    // stays capped.
+    sqlx::query(
+        "UPDATE list_check_starts SET refunded_at = now() \
+         WHERE check_id = $1 AND refunded_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -630,22 +678,39 @@ pub const QUEUE_LIMIT_HOURS: i64 = 6;
 pub const EXPIRED_REASON: &str = "Not started within 6 hours because the checker was busy. It did \
      not count against your manual crawls; please run it again.";
 
-/// Fails list checks queued for more than [`QUEUE_LIMIT_HOURS`] that never started, giving
-/// their starts back. Returns how many.
+/// The reason on a list check that had started, was queued again after its worker stopped, and
+/// then waited too long.
+pub const EXPIRED_STARTED_REASON: &str = "The checker stopped partway and could not pick this \
+     list check up again within 6 hours. Please run it again.";
+
+/// Fails list checks queued for more than [`QUEUE_LIMIT_HOURS`]: one that never started gets
+/// its start back ([`EXPIRED_REASON`]); one that had started and was queued again after a dead
+/// worker keeps it used ([`EXPIRED_STARTED_REASON`]). Returns how many.
 pub async fn expire_queued(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM list_checks WHERE status = 'queued' AND started_at IS NULL \
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, started_at IS NOT NULL FROM list_checks WHERE status = 'queued' \
            AND created_at < now() - make_interval(hours => $1) FOR UPDATE SKIP LOCKED",
     )
     .bind(i32::try_from(QUEUE_LIMIT_HOURS).unwrap_or(6))
     .fetch_all(&mut *tx)
     .await?;
-    for id in &ids {
-        end_unstarted(&mut tx, *id, "failed", EXPIRED_REASON).await?;
+    for (id, started) in &rows {
+        if *started {
+            sqlx::query(
+                "UPDATE list_checks SET status = 'failed', finished_at = now(), \
+                   failure_reason = $2 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(EXPIRED_STARTED_REASON)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            end_unstarted(&mut tx, *id, "failed", EXPIRED_REASON).await?;
+        }
     }
     tx.commit().await?;
-    Ok(ids.len() as u64)
+    Ok(rows.len() as u64)
 }
 
 /// Ends a running list check as failed, with a reason for the owner.
@@ -667,17 +732,32 @@ pub async fn fail(
     Ok(())
 }
 
+/// The reason on a list check its owner cancelled while its worker died: nothing was saved.
+pub const STALE_CANCELLED_REASON: &str =
+    "Cancelled. The checker stopped before it could save what it had checked.";
+
 /// The reason on a list check whose worker died twice.
 pub const STALE_REASON: &str = "The checker stopped before it finished. Please run it again.";
 
-/// Running list checks whose heartbeat is older than `older_than` (their worker died): queued
-/// again the first time, failed the second. Returns how many moved.
+/// Running list checks whose heartbeat is older than `older_than` (their worker died): ended as
+/// cancelled when their owner had asked to cancel, else queued again the first time and failed
+/// the second. Returns how many moved.
 pub async fn requeue_stale(
     pool: &PgPool,
     older_than: std::time::Duration,
 ) -> Result<u64, sqlx::Error> {
     let age = time::Duration::try_from(older_than).unwrap_or(time::Duration::ZERO);
     let threshold = OffsetDateTime::now_utc() - age;
+    // Its owner cancelled it: it ends cancelled rather than queued again. A worker writes its
+    // results only at the end, so a dead one leaves none to keep.
+    let cancelled = sqlx::query(
+        "UPDATE list_checks SET status = 'cancelled', finished_at = now(), failure_reason = $2 \
+         WHERE status = 'running' AND heartbeat_at < $1 AND cancel_requested_at IS NOT NULL",
+    )
+    .bind(threshold)
+    .bind(STALE_CANCELLED_REASON)
+    .execute(pool)
+    .await?;
     let failed = sqlx::query(
         "UPDATE list_checks SET status = 'failed', finished_at = now(), failure_reason = $2 \
          WHERE status = 'running' AND heartbeat_at < $1 AND attempt > 0",
@@ -694,5 +774,5 @@ pub async fn requeue_stale(
     .bind(threshold)
     .execute(pool)
     .await?;
-    Ok(failed.rows_affected() + requeued.rows_affected())
+    Ok(cancelled.rows_affected() + failed.rows_affected() + requeued.rows_affected())
 }

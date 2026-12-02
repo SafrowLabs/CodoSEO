@@ -13,6 +13,7 @@ use codoseo_core::list_check::{Hop, ListResult, Verdict};
 use codoseo_core::page::Indexability;
 use codoseo_core::plan::Plan;
 use codoseo_store::list_checks::{self, ListProgress};
+use futures_util::StreamExt as _;
 use support::{TestApp, TestResponse, cloud_config};
 use uuid::Uuid;
 
@@ -376,8 +377,8 @@ async fn one_check_per_site_at_a_time() {
     let res = app.post(&path, &form("/b"), Some(&cookie)).await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.body.contains("already under way"), "{}", res.body);
-    // What was typed stays in the box.
-    assert!(res.body.contains("https://shop.example/b"));
+    // Refused before the list is read, so it is not shown back.
+    assert!(!res.body.contains("https://shop.example/b"));
     assert!(res.body.contains("A list check is under way"));
     assert_eq!(checks(&app, site.id).await.len(), 1);
 }
@@ -884,10 +885,13 @@ async fn on_a_limited_plan_a_clean_list_asks_before_it_uses_a_manual_crawl() {
         vec![ok("https://shop.example/a"), ok("https://shop.example/b")],
     )
     .await;
-    // Used up: it says when the next one is available and offers no Start.
+    // Used up: it says when the next one is available, before reading the list.
     let res = preview(&app, site.id, &cookie, "/c\n", None).await;
     let main = main_part(&res.body);
-    assert!(main.contains("are used up for this week"), "{main}");
+    assert!(
+        main.contains("your Free plan includes 1 manual crawl a week. The next one is available"),
+        "{main}"
+    );
     assert!(!main.contains("Check 1 address"));
 
     // Lite: 5 a day, and it says how many are left.
@@ -944,4 +948,136 @@ async fn start_takes_every_list_the_preview_can_take() {
         .await;
     assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
     assert_eq!(checks(&app, site.id).await[0].url_count, 600);
+}
+
+/// A body that counts the chunks the server pulled from it: 300 chunks of 64 KB (about 19 MB,
+/// past every limit).
+fn counted_body(pulled: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Body {
+    let chunk = bytes::Bytes::from(vec![b'a'; 64 * 1024]);
+    let mut first = true;
+    let stream = futures_util::stream::iter(0..300).map(move |_| {
+        pulled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let c = if first {
+            first = false;
+            bytes::Bytes::from_static(b"urls=")
+        } else {
+            chunk.clone()
+        };
+        Ok::<_, std::io::Error>(c)
+    });
+    Body::from_stream(stream)
+}
+
+async fn post_counted(
+    app: &TestApp,
+    path: &str,
+    cookie: &str,
+    multipart: bool,
+) -> (TestResponse, usize) {
+    let pulled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let content_type = if multipart {
+        format!("multipart/form-data; boundary={BOUNDARY}")
+    } else {
+        "application/x-www-form-urlencoded".to_owned()
+    };
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(counted_body(pulled.clone()))
+        .unwrap();
+    let started = std::time::Instant::now();
+    let res = app.send(req).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    (res, pulled.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn a_list_is_not_read_for_another_accounts_site_or_a_start_that_cant_happen() {
+    let app = TestApp::with_config(cloud_config()).await;
+    let (ana, ana_cookie) = app
+        .login_with_plan("ana@example.com", Some(Plan::Free))
+        .await;
+    let (_bob, bob_cookie) = app
+        .login_with_plan("bob@example.com", Some(Plan::Pro))
+        .await;
+    let site = app.site(&ana, "shop.example").await;
+    for (path, multipart) in [
+        (format!("/s/{}/list-checks", site.id), false),
+        (format!("/s/{}/list-checks/preview", site.id), true),
+    ] {
+        let (res, pulled) = post_counted(&app, &path, &bob_cookie, multipart).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(
+            pulled <= 1,
+            "{path}: {pulled} chunks read for another account's site"
+        );
+    }
+    // Ana's own site, with her week's manual crawl used: refused before the list is read.
+    app.post(
+        &format!("/s/{}/list-checks", site.id),
+        &form("/a"),
+        Some(&ana_cookie),
+    )
+    .await;
+    let id = checks(&app, site.id).await[0].id;
+    finish_with(&app, id, vec![ok("https://shop.example/a")]).await;
+    let (res, pulled) = post_counted(
+        &app,
+        &format!("/s/{}/list-checks", site.id),
+        &ana_cookie,
+        false,
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(
+        res.body.contains("The next one is available"),
+        "{}",
+        res.body
+    );
+    assert!(
+        pulled <= 1,
+        "{pulled} chunks read for a start that can't happen"
+    );
+    assert_eq!(checks(&app, site.id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_account_reads_at_most_two_lists_at_once() {
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let site = app.site(&account, "shop.example").await;
+    let held: Vec<_> = (0..codoseo_web::routes::list_checks::MAX_READS_PER_ACCOUNT)
+        .map(|_| codoseo_web::routes::list_checks::reading_slot(account.id).unwrap())
+        .collect();
+    let res = preview(&app, site.id, &cookie, "/a\n", None).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        res.body
+            .contains("Another list is being read for your account")
+    );
+    let res = app
+        .post(
+            &format!("/s/{}/list-checks", site.id),
+            &form("/a"),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(checks(&app, site.id).await.is_empty());
+    // Another account is not held up.
+    let (other, other_cookie) = app.login("bob@example.com").await;
+    let osite = app.site(&other, "other.example").await;
+    assert_eq!(
+        preview(&app, osite.id, &other_cookie, "/a\n", None)
+            .await
+            .status,
+        StatusCode::SEE_OTHER
+    );
+    drop(held);
+    assert_eq!(
+        preview(&app, site.id, &cookie, "/a\n", None).await.status,
+        StatusCode::SEE_OTHER
+    );
 }

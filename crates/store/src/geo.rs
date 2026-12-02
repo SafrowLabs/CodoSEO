@@ -989,6 +989,7 @@ async fn retry_followup(
         "SELECT count(*) FROM ai_rechecks \
          WHERE incident_id = $1 AND origin = 'followup' \
            AND (outcome = 'inconclusive' OR status = 'superseded') \
+           AND (observations->>'postponed') IS DISTINCT FROM 'list_check' \
            AND id > COALESCE((SELECT max(id) FROM ai_rechecks \
                               WHERE incident_id = $1 AND origin = 'manual'), 0)",
     )
@@ -1054,13 +1055,24 @@ async fn crawl_active(
 /// not judge it (it only held the finding, or failed), and the incident must not stay
 /// recovered for good. Returns whether it was superseded.
 async fn supersede_in(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<bool, sqlx::Error> {
+    supersede_marked(tx, id, None).await
+}
+
+/// [`supersede_in`], keeping `observations` (when given) on the superseded row.
+async fn supersede_marked(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    observations: Option<Value>,
+) -> Result<bool, sqlx::Error> {
     let row: Option<(Uuid, i64, String)> = sqlx::query_as(
         "UPDATE ai_rechecks SET status = 'superseded', finished_at = now(), \
-           started_at = COALESCE(started_at, now()) \
+           started_at = COALESCE(started_at, now()), \
+           observations = COALESCE($2, observations) \
          WHERE id = $1 AND status IN ('queued', 'running') \
          RETURNING site_id, incident_id, origin",
     )
     .bind(id)
+    .bind(observations)
     .fetch_optional(&mut **tx)
     .await?;
     let Some((site_id, incident_id, origin)) = row else {
@@ -1088,6 +1100,23 @@ async fn supersede_in(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<boo
 pub async fn supersede_recheck(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let done = supersede_in(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
+/// Marks a queued or running recheck superseded because a list check of the site is under way:
+/// it waits rather than add its requests to the list check's. Unlike a crawl, a list check never
+/// judges the incident, so this does not count toward [`MAX_INCONCLUSIVE_FOLLOWUPS`]: a follow-up
+/// of a still-recovered incident is queued again [`FOLLOWUP_RETRY_HOURS`] on however many list
+/// checks got in its way. Returns whether it was superseded.
+pub async fn postpone_for_list_check(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let done = supersede_marked(
+        &mut tx,
+        id,
+        Some(serde_json::json!({ "postponed": "list_check" })),
+    )
+    .await?;
     tx.commit().await?;
     Ok(done)
 }

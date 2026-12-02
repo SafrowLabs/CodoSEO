@@ -72,12 +72,7 @@ const HISTORY: i64 = list_checks::KEEP_PER_SITE;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/s/{site}/list-checks",
-            get(index)
-                .post(start)
-                .layer(DefaultBodyLimit::max(MAX_START_BODY)),
-        )
+        .route("/s/{site}/list-checks", get(index).post(start))
         .route(
             "/s/{site}/list-checks/preview",
             post(preview).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
@@ -608,6 +603,10 @@ async fn preview(
     multipart: Multipart,
 ) -> Result<Response, AppError> {
     let site = load_site(&state, &user, site_id(&site)?).await?;
+    let _slot = match before_reading(&state, &user, &site).await? {
+        Ok(slot) => slot,
+        Err(response) => return Ok(response),
+    };
     let input = match read_input(multipart).await {
         Ok(input) => input,
         Err(e) => return render_index(&state, &user, &site, String::new(), Some(e), None).await,
@@ -653,21 +652,36 @@ async fn preview(
     render_index(&state, &user, &site, String::new(), None, Some(view)).await
 }
 
-#[derive(Deserialize)]
-struct StartForm {
-    #[serde(default)]
-    urls: String,
-}
-
 /// Start, from the preview: the addresses it took, checked again.
 async fn start(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(site): Path<String>,
-    axum::Form(form): axum::Form<StartForm>,
+    body: axum::body::Body,
 ) -> Result<Response, AppError> {
+    // Nothing of the body is read until the site is the user's and a start could go ahead.
     let site = load_site(&state, &user, site_id(&site)?).await?;
-    if form.urls.len() > MAX_START_TEXT {
+    let _slot = match before_reading(&state, &user, &site).await? {
+        Ok(slot) => slot,
+        Err(response) => return Ok(response),
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_START_BODY).await else {
+        return render_index(
+            &state,
+            &user,
+            &site,
+            String::new(),
+            Some(unreadable()),
+            None,
+        )
+        .await;
+    };
+    let urls = url::form_urlencoded::parse(&bytes)
+        .find(|(k, _)| k == "urls")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    drop(bytes);
+    if urls.len() > MAX_START_TEXT {
         return render_index(
             &state,
             &user,
@@ -682,13 +696,125 @@ async fn start(
         .await;
     }
     let (rules, subdomains) = rules_for(&state, &user, &site).await?;
-    let parsed = parse_list(&form.urls, InputKind::Lines, &rules);
+    let parsed = parse_list(&urls, InputKind::Lines, &rules);
     if parsed.urls.is_empty() || parsed.rejected_total() > 0 {
         // The settings changed since the preview, or the form was edited: show it again.
         let view = preview_of(&parsed, &site.domain, cap_for(&user), subdomains);
         return render_index(&state, &user, &site, String::new(), None, Some(view)).await;
     }
     queue(&state, &user, &site, &parsed).await
+}
+
+/// The caps and the allowance a start of `user`'s runs under.
+fn start_limits(state: &AppState, user: &CurrentUser) -> (StartCaps, Option<ManualWindow>) {
+    let caps = match state.config.mode {
+        Mode::Cloud => StartCaps::CLOUD,
+        Mode::SelfHost => StartCaps::NONE,
+    };
+    let allowance = PlanLimits::for_plan(user.account.plan).manual_crawls;
+    (caps, ManualWindow::for_allowance(allowance))
+}
+
+/// Why a start is refused, in plain words.
+fn refusal_text(outcome: &StartOutcome, user: &CurrentUser) -> String {
+    let plan = user.account.plan;
+    let now = OffsetDateTime::now_utc();
+    match outcome {
+        StartOutcome::AccountCap { window, frees_at } => {
+            let (n, per) = match window {
+                CapWindow::Hour => (list_checks::STARTS_PER_HOUR, "an hour"),
+                CapWindow::Day => (list_checks::STARTS_PER_DAY, "a day"),
+            };
+            format!(
+                "An account can start {n} list checks {per}. The next one is available {}.",
+                until(*frees_at - now)
+            )
+        }
+        StartOutcome::LimitReached { frees_at } => {
+            let allowance = PlanLimits::for_plan(plan).manual_crawls;
+            let phrase = allowance_phrase(allowance).unwrap_or_else(|| "manual crawls".to_owned());
+            format!(
+                "A list check counts as a manual crawl, and your {} plan includes {phrase}. The \
+                 next one is available {}.",
+                plan_name(plan),
+                until(*frees_at - now)
+            )
+        }
+        _ => "A list check of this site is already under way. When it finishes, you can start \
+              the next one."
+            .to_owned(),
+    }
+}
+
+/// Before any list is read: one of the account's few reading slots, and whether a start could
+/// go ahead at all. `Err` is the response to send instead, without reading the body.
+async fn before_reading(
+    state: &AppState,
+    user: &CurrentUser,
+    site: &Site,
+) -> Result<Result<ReadSlot, Response>, AppError> {
+    let Some(slot) = reading_slot(user.id()) else {
+        let page = render_index(
+            state,
+            user,
+            site,
+            String::new(),
+            Some("Another list is being read for your account. Try again in a moment.".to_owned()),
+            None,
+        )
+        .await?;
+        return Ok(Err((StatusCode::TOO_MANY_REQUESTS, page).into_response()));
+    };
+    let (caps, allowance) = start_limits(state, user);
+    match list_checks::precheck(&state.pool, user.id(), site.id, caps, allowance).await? {
+        None => Ok(Ok(slot)),
+        Some(StartOutcome::NotFound) => Err(AppError::NotFound),
+        Some(refusal) => {
+            let text = refusal_text(&refusal, user);
+            Ok(Err(render_index(
+                state,
+                user,
+                site,
+                String::new(),
+                Some(text),
+                None,
+            )
+            .await?))
+        }
+    }
+}
+
+/// Lists being read (preview and Start) per account, in this process.
+static READING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Uuid, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+/// The most lists one account may have read at once.
+pub const MAX_READS_PER_ACCOUNT: usize = 2;
+
+/// One of an account's [`MAX_READS_PER_ACCOUNT`] slots, given back when dropped.
+pub struct ReadSlot(Uuid);
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        let mut map = READING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = map.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Takes one of the account's reading slots, if one is free.
+#[doc(hidden)]
+pub fn reading_slot(account: Uuid) -> Option<ReadSlot> {
+    let mut map = READING.lock().unwrap_or_else(|e| e.into_inner());
+    let n = map.entry(account).or_insert(0);
+    if *n >= MAX_READS_PER_ACCOUNT {
+        return None;
+    }
+    *n += 1;
+    Some(ReadSlot(account))
 }
 
 /// Queues the check and goes to its page, or shows why it can't start.
@@ -698,50 +824,16 @@ async fn queue(
     site: &Site,
     parsed: &ParsedList,
 ) -> Result<Response, AppError> {
-    let plan = user.account.plan;
-    let allowance = PlanLimits::for_plan(plan).manual_crawls;
-    let caps = match state.config.mode {
-        Mode::Cloud => StartCaps::CLOUD,
-        Mode::SelfHost => StartCaps::NONE,
-    };
+    let (caps, allowance) = start_limits(state, user);
     let urls: Vec<String> = parsed.urls.iter().map(|u| u.as_str().to_owned()).collect();
-    let outcome = list_checks::start(
-        &state.pool,
-        user.id(),
-        site.id,
-        &urls,
-        caps,
-        ManualWindow::for_allowance(allowance),
-    )
-    .await?;
-    let now = OffsetDateTime::now_utc();
+    let outcome =
+        list_checks::start(&state.pool, user.id(), site.id, &urls, caps, allowance).await?;
     let refusal = match outcome {
         StartOutcome::Queued(id) => {
             return Ok(Redirect::to(&format!("{}/list-checks/{id}", base_of(site))).into_response());
         }
         StartOutcome::NotFound => return Err(AppError::NotFound),
-        StartOutcome::Busy => "A list check of this site is already under way. When it finishes, \
-                               you can start the next one."
-            .to_owned(),
-        StartOutcome::AccountCap { window, frees_at } => {
-            let (n, per) = match window {
-                CapWindow::Hour => (list_checks::STARTS_PER_HOUR, "an hour"),
-                CapWindow::Day => (list_checks::STARTS_PER_DAY, "a day"),
-            };
-            format!(
-                "An account can start {n} list checks {per}. The next one is available {}.",
-                until(frees_at - now)
-            )
-        }
-        StartOutcome::LimitReached { frees_at } => {
-            let phrase = allowance_phrase(allowance).unwrap_or_else(|| "manual crawls".to_owned());
-            format!(
-                "A list check counts as a manual crawl, and your {} plan includes {phrase}. The \
-                 next one is available {}.",
-                plan_name(plan),
-                until(frees_at - now)
-            )
-        }
+        other => refusal_text(&other, user),
     };
     // The list stays in the box, so nothing typed is lost.
     let text = urls.join("\n");

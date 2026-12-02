@@ -430,14 +430,6 @@ fn weekly() -> Option<ManualWindow> {
     })
 }
 
-async fn status_of(db: &TestDb, s: Uuid, id: Uuid) -> ListStatus {
-    list_checks::get(&db.pool, s, id)
-        .await
-        .unwrap()
-        .unwrap()
-        .status
-}
-
 #[tokio::test]
 async fn cancelling_a_waiting_check_gives_its_allowance_back() {
     let db = TestDb::new().await;
@@ -566,21 +558,25 @@ async fn a_check_waiting_too_long_is_given_up_and_its_allowance_given_back() {
             .unwrap(),
         StartOutcome::Queued(_)
     ));
-    // One that ran once (queued again after a dead worker) is not given up this way, and a
-    // cancel of it keeps the allowance used.
+    // One that ran once (queued again after a dead worker) is given up too, and its start stays
+    // used.
     let id2 = list_checks::history(&db.pool, s, 1).await.unwrap()[0].id;
     list_checks::claim(&db.pool, "w").await.unwrap().unwrap();
     sqlx::query(
-        "UPDATE list_checks SET status = 'queued', created_at = now() - interval '7 hours' \
-         WHERE id = $1",
+        "UPDATE list_checks SET status = 'queued', attempt = 1, \
+           created_at = now() - interval '7 hours' WHERE id = $1",
     )
     .bind(id2)
     .execute(&db.pool)
     .await
     .unwrap();
-    assert_eq!(list_checks::expire_queued(&db.pool).await.unwrap(), 0);
-    list_checks::cancel(&db.pool, s, id2).await.unwrap();
-    assert_eq!(status_of(&db, s, id2).await, ListStatus::Cancelled);
+    assert_eq!(list_checks::expire_queued(&db.pool).await.unwrap(), 1);
+    let check = list_checks::get(&db.pool, s, id2).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Failed);
+    assert_eq!(
+        check.failure_reason.as_deref(),
+        Some(list_checks::EXPIRED_STARTED_REASON)
+    );
     assert!(matches!(
         list_checks::start(&db.pool, ana, s, &urls(1), StartCaps::NONE, weekly())
             .await
@@ -603,4 +599,127 @@ async fn results_are_written_in_batches_whatever_the_list_size() {
             .all(|r| r.result.as_ref().is_some_and(|x| x.url == r.url))
     );
     assert_eq!(rows[599].n, 600);
+}
+
+#[tokio::test]
+async fn a_refunded_start_frees_the_allowance_but_still_counts_toward_the_caps() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let caps = StartCaps {
+        per_hour: Some(2),
+        per_day: Some(20),
+    };
+    for _ in 0..2 {
+        let id = queued(
+            list_checks::start(&db.pool, ana, s, &urls(1), caps, weekly())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            list_checks::cancel(&db.pool, s, id).await.unwrap(),
+            list_checks::CancelOutcome::Cancelled
+        );
+        // The week's manual crawl is free again...
+        assert_eq!(
+            crawls::manual_count_since(
+                &db.pool,
+                s,
+                time::OffsetDateTime::now_utc() - time::Duration::days(7)
+            )
+            .await
+            .unwrap(),
+            0
+        );
+    }
+    // ...but a start and cancel loop still meets the hourly cap.
+    assert!(matches!(
+        list_checks::start(&db.pool, ana, s, &urls(1), caps, weekly())
+            .await
+            .unwrap(),
+        StartOutcome::AccountCap {
+            window: CapWindow::Hour,
+            ..
+        }
+    ));
+    let refunded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM list_check_starts WHERE refunded_at IS NOT NULL")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(refunded, 2);
+    // The refund and the pruning find a start by its check through an index.
+    let indexed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE tablename = 'list_check_starts' \
+           AND indexdef LIKE '%(check_id)%')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(indexed);
+}
+
+#[tokio::test]
+async fn a_dead_workers_check_its_owner_cancelled_ends_cancelled() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let id = queued(start(&db, ana, s, &urls(1)).await);
+    list_checks::claim(&db.pool, "w").await.unwrap().unwrap();
+    list_checks::cancel(&db.pool, s, id).await.unwrap();
+    sqlx::query("UPDATE list_checks SET heartbeat_at = now() - interval '10 minutes'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        list_checks::requeue_stale(&db.pool, std::time::Duration::from_secs(45))
+            .await
+            .unwrap(),
+        1
+    );
+    let check = list_checks::get(&db.pool, s, id).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Cancelled, "not queued again");
+    assert_eq!(
+        check.failure_reason.as_deref(),
+        Some(list_checks::STALE_CANCELLED_REASON)
+    );
+    // The site's slot is free.
+    assert!(matches!(
+        start(&db, ana, s, &urls(1)).await,
+        StartOutcome::Queued(_)
+    ));
+}
+
+#[tokio::test]
+async fn precheck_answers_like_start_and_writes_nothing() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let bob = account(&db, "bob@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let check = |who: Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            list_checks::precheck(&pool, who, s, StartCaps::NONE, weekly())
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(check(ana).await, None);
+    assert_eq!(check(bob).await, Some(StartOutcome::NotFound));
+    let id = queued(
+        list_checks::start(&db.pool, ana, s, &urls(1), StartCaps::NONE, weekly())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(check(ana).await, Some(StartOutcome::Busy));
+    run(&db, id).await;
+    assert!(matches!(
+        check(ana).await,
+        Some(StartOutcome::LimitReached { .. })
+    ));
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM list_checks")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
 }

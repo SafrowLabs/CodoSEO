@@ -53,17 +53,21 @@ CREATE TABLE list_check_urls (
 );
 
 -- Every list check an account starts, for the per-account hourly and daily caps and, by site,
--- the plan's manual allowance (a list check counts as a manual crawl). Kept apart from
--- list_checks, which only keeps the last few per site, so pruning never resets a count. Rows
--- older than 8 days (past the longest window) are dropped as new ones are written. Deleting a
--- site keeps its rows for the account's caps (site_id goes NULL), as site_verify_checks does.
+-- the plan's manual allowance (a list check counts as a manual crawl; a refunded one does not).
+-- Kept apart from list_checks, which only keeps the last few per site, so pruning never resets
+-- a count. Rows older than 8 days (past the longest window) are dropped as new ones are
+-- written. Deleting a site keeps its rows for the account's caps (site_id goes NULL), as site_verify_checks does.
 CREATE TABLE list_check_starts (
   account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   site_id UUID REFERENCES sites(id) ON DELETE SET NULL,
-  -- The check it started; a check cancelled or expired before it ran deletes its row, which
-  -- gives the allowance back.
+  -- The check it started.
   check_id UUID REFERENCES list_checks(id) ON DELETE SET NULL,
-  at TIMESTAMPTZ NOT NULL DEFAULT now()
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Set when the check was cancelled or given up before it ever ran: the start then no longer
+  -- counts against the plan's manual allowance, but still counts toward the account's caps.
+  refunded_at TIMESTAMPTZ
 );
 CREATE INDEX list_check_starts_account_idx ON list_check_starts (account_id, at);
 CREATE INDEX list_check_starts_site_idx ON list_check_starts (site_id, at);
+-- For the refund, and for ON DELETE SET NULL when checks are pruned or a site is deleted.
+CREATE INDEX list_check_starts_check_idx ON list_check_starts (check_id);

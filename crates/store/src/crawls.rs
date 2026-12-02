@@ -283,12 +283,14 @@ pub async fn history(pool: &PgPool, site_id: Uuid, limit: i64) -> Result<Vec<Cra
 
 /// What counts against the plan's manual allowance for site `$1` since `$2`, as a subquery
 /// with one column, `at`: the manual crawls queued (Run crawl, the API, deploy hooks) and the list
-/// checks started ([`crate::list_checks`]), which are work the owner asked for too. With no list
+/// checks started ([`crate::list_checks`]), which are work the owner asked for too, except those
+/// cancelled or given up before they ran. With no list
 /// check ever started, the second half is empty and the count is the manual crawls alone.
 pub const MANUAL_STARTS: &str = "(SELECT created_at AS at FROM crawls \
        WHERE site_id = $1 AND trigger = 'manual' AND created_at >= $2 \
      UNION ALL \
-     SELECT at FROM list_check_starts WHERE site_id = $1 AND at >= $2) manual_starts";
+     SELECT at FROM list_check_starts \
+       WHERE site_id = $1 AND at >= $2 AND refunded_at IS NULL) manual_starts";
 
 /// Manual crawls queued and list checks started for the site since `since` (for the plan's
 /// manual allowance; see [`MANUAL_STARTS`]).
