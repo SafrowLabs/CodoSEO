@@ -85,10 +85,13 @@ pub(crate) async fn preflight(
 
     let mut files = LiveFiles::default();
     on_phase(LivePhase::Robots, files);
-    let ignore = cfg.access.ignore_robots;
+    // Only on the hosts the owner's access settings cover: a start page that moves to another
+    // host is crawled there under that host's robots.txt, as without the settings.
+    let scope = codoseo_core::access::AccessScope::new(&cfg.start_url, cfg.settings.subdomains);
+    let ignore_on = |url: &Url| cfg.access.ignore_robots && scope.applies(url);
     let (rules, robots) = robots_for(fetcher, limiter, &requested).await?;
     // The owner asked to crawl past robots.txt: the file is still read and kept for the report.
-    let rules = rules.ignoring(ignore);
+    let rules = rules.ignoring(ignore_on(&requested));
     files.robots = Some(robots.as_ref().map_or(0, |f| f.status));
     let stop = robots_stop(&rules, robots.as_ref()).or_else(|| {
         let path = path_and_query(&requested);
@@ -124,7 +127,7 @@ pub(crate) async fn preflight(
     } else {
         let (rules, file) = robots_for(fetcher, limiter, &final_url).await?;
         files.robots = Some(file.as_ref().map_or(0, |f| f.status));
-        (rules.ignoring(ignore), file)
+        (rules.ignoring(ignore_on(&final_url)), file)
     };
 
     let signals = SiteSignals {

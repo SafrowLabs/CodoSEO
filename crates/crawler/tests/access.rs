@@ -363,6 +363,7 @@ async fn the_file_proves_it_even_behind_a_password() {
         &with_creds(USER, PASS),
         AddressPolicy::AllowPrivate,
         None,
+        false,
     )
     .await;
     assert_eq!(ok, VerifyOutcome::Verified(Proof::File));
@@ -378,6 +379,7 @@ async fn the_file_proves_it_even_behind_a_password() {
         &with_creds(USER, "nope"),
         AddressPolicy::AllowPrivate,
         None,
+        false,
     )
     .await;
     assert_eq!(wrong, VerifyOutcome::AuthRejected);
@@ -388,6 +390,7 @@ async fn the_file_proves_it_even_behind_a_password() {
         &Access::default(),
         AddressPolicy::AllowPrivate,
         None,
+        false,
     )
     .await
     {
@@ -400,6 +403,7 @@ async fn the_file_proves_it_even_behind_a_password() {
         &with_creds(USER, PASS),
         AddressPolicy::AllowPrivate,
         None,
+        false,
     )
     .await
     {
@@ -423,6 +427,7 @@ async fn the_tag_on_the_start_page_proves_it() {
         &Access::default(),
         AddressPolicy::AllowPrivate,
         None,
+        false,
     )
     .await;
     assert_eq!(out, VerifyOutcome::Verified(Proof::Meta));
@@ -433,6 +438,7 @@ async fn the_tag_on_the_start_page_proves_it() {
         &Access::default(),
         AddressPolicy::AllowPrivate,
         Some(Proof::Meta),
+        false,
     )
     .await;
     assert_eq!(out, VerifyOutcome::Verified(Proof::Meta));
@@ -465,6 +471,7 @@ async fn a_proof_on_another_site_does_not_count_and_gets_no_credentials() {
         &with_creds(USER, PASS),
         AddressPolicy::AllowPrivate,
         None,
+        false,
     )
     .await;
     match out {
@@ -489,8 +496,198 @@ async fn the_cloud_check_keeps_to_public_addresses() {
         &with_creds(USER, PASS),
         AddressPolicy::Public,
         None,
+        false,
     )
     .await;
     assert!(matches!(out, VerifyOutcome::Unreachable(_)), "{out:?}");
     assert_eq!(site.hits(), 0);
+}
+
+async fn check(
+    site: &TestSite,
+    start: &str,
+    access: &Access,
+    proven_before: bool,
+) -> VerifyOutcome {
+    verify(
+        &site.url(start),
+        TOKEN,
+        access,
+        AddressPolicy::AllowPrivate,
+        None,
+        proven_before,
+    )
+    .await
+}
+
+fn head_tag() -> String {
+    format!(
+        "<!doctype html><html><head><title>x</title><meta name=\"codoseo-verify\" content=\"{TOKEN}\"></head><body>x</body></html>"
+    )
+}
+
+#[tokio::test]
+async fn the_tag_counts_only_on_the_home_page_in_its_head_served_as_html() {
+    // A start address on a host that serves visitors' content: the tag at that path proves
+    // nothing about the host.
+    let paste = SiteBuilder::new()
+        .page("/paste/1", Page::html(&head_tag()))
+        .html("/", "Home", &[])
+        .start()
+        .await;
+    for start in ["/paste/1", "/paste/1?raw=1"] {
+        let out = check(&paste, start, &Access::default(), false).await;
+        assert!(matches!(out, VerifyOutcome::Missing(_)), "{start}: {out:?}");
+    }
+    assert_eq!(paste.path_hits("/paste/1"), 0, "only the root was read");
+
+    // The home page itself, but not as HTML.
+    let raw = SiteBuilder::new()
+        .page(
+            "/",
+            Page::status(200, &head_tag()).header("content-type", "text/plain"),
+        )
+        .start()
+        .await;
+    match check(&raw, "/", &Access::default(), false).await {
+        VerifyOutcome::Missing(why) => assert!(why.contains("not served as an HTML page"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    // In the body, where visitors' content goes.
+    let in_body = SiteBuilder::new()
+        .page(
+            "/",
+            Page::html(&format!(
+                "<html><head><title>x</title></head><body><meta name=\"codoseo-verify\" content=\"{TOKEN}\"></body></html>"
+            )),
+        )
+        .start()
+        .await;
+    assert!(matches!(
+        check(&in_body, "/", &Access::default(), false).await,
+        VerifyOutcome::Missing(_)
+    ));
+
+    // The home page's head: accepted, whatever path the start address has.
+    let home = SiteBuilder::new()
+        .page("/", Page::html(&head_tag()))
+        .html("/shop", "Shop", &[])
+        .start()
+        .await;
+    assert_eq!(
+        check(&home, "/shop?x=1", &Access::default(), false).await,
+        VerifyOutcome::Verified(Proof::Meta)
+    );
+}
+
+#[tokio::test]
+async fn the_file_is_read_at_the_root_and_must_not_move_elsewhere_on_the_host() {
+    let site = SiteBuilder::new()
+        .page(
+            "/.well-known/codoseo-verify.txt",
+            Page::status(200, TOKEN).header("content-type", "text/plain"),
+        )
+        .page(
+            "/users/me/.well-known/codoseo-verify.txt",
+            Page::status(200, "nothing").header("content-type", "text/plain"),
+        )
+        .start()
+        .await;
+    assert_eq!(
+        check(&site, "/users/me/", &Access::default(), false).await,
+        VerifyOutcome::Verified(Proof::File)
+    );
+    assert_eq!(
+        site.path_hits("/users/me/.well-known/codoseo-verify.txt"),
+        0
+    );
+
+    // A redirect from the file to a page a user controls on the same host doesn't count.
+    let moved = SiteBuilder::new()
+        .page(
+            "/.well-known/codoseo-verify.txt",
+            Page::redirect(302, "/uploads/u1.txt"),
+        )
+        .page(
+            "/uploads/u1.txt",
+            Page::status(200, TOKEN).header("content-type", "text/plain"),
+        )
+        .html("/", "Home", &[])
+        .start()
+        .await;
+    match check(&moved, "/", &Access::default(), false).await {
+        VerifyOutcome::Missing(why) => assert!(why.contains("must be served at"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_unproven_site_gets_the_password_but_never_the_headers() {
+    let site = SiteBuilder::new()
+        .basic_auth(USER, PASS)
+        .page(
+            "/.well-known/codoseo-verify.txt",
+            Page::status(200, TOKEN).header("content-type", "text/plain"),
+        )
+        .start()
+        .await;
+    let out = check(&site, "/", &with_creds(USER, PASS), false).await;
+    assert_eq!(out, VerifyOutcome::Verified(Proof::File));
+    let seen = site.logged();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|r| r.header("authorization").is_some()));
+    assert!(
+        seen.iter().all(|r| r.header(BYPASS).is_none()),
+        "headers went to an unproven host: {seen:?}"
+    );
+    // A site that proved itself before gets them.
+    check(&site, "/", &with_creds(USER, PASS), true).await;
+    assert!(
+        site.logged()
+            .iter()
+            .any(|r| r.header(BYPASS) == Some(BYPASS_VALUE))
+    );
+}
+
+#[tokio::test]
+async fn a_missing_proof_wins_over_a_refused_password_elsewhere() {
+    // The file is plainly gone (404); the home page answers 401 although basic auth was sent.
+    let site = SiteBuilder::new()
+        .page("/", Page::status(401, "<title>no</title>"))
+        .start()
+        .await;
+    let out = check(&site, "/", &with_creds(USER, PASS), false).await;
+    assert!(matches!(out, VerifyOutcome::Missing(_)), "{out:?}");
+    // Both places refusing the password is still that.
+    let walled = SiteBuilder::new().basic_auth(USER, PASS).start().await;
+    assert_eq!(
+        check(&walled, "/", &with_creds(USER, "wrong"), false).await,
+        VerifyOutcome::AuthRejected
+    );
+}
+
+#[tokio::test]
+async fn robots_ignored_never_follows_the_start_page_to_another_host() {
+    // The owner's verified host redirects its home page to someone else's site, whose
+    // robots.txt keeps every robot out.
+    let victim = SiteBuilder::new()
+        .robots(200, "User-agent: *\nDisallow: /\n")
+        .html("/", "Victim", &["/secret"])
+        .html("/secret", "Secret", &[])
+        .start()
+        .await;
+    let start = SiteBuilder::new()
+        .page("/", Page::redirect(301, victim.url("/").as_str()))
+        .start()
+        .await;
+    let access = Access {
+        ignore_robots: true,
+        ..with_creds(USER, PASS)
+    };
+    let out = crawl(cfg(start.url("/"), access), |_| {}).await.unwrap();
+    assert_eq!(out.stop, StopReason::RobotsBlocked);
+    assert!(out.robots_ignored.is_none());
+    assert_eq!(victim.path_hits("/secret"), 0);
+    assert!(victim.logged().iter().all(|r| !carries_access(r)));
 }

@@ -28,3 +28,12 @@ CREATE TABLE site_access (
   credentials_sealed BYTEA,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Every "Check now" an account starts, for the hourly cap across its sites. Rows older than a
+-- day are dropped as new ones are written.
+CREATE TABLE site_verify_checks (
+  account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  site_id UUID NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX site_verify_checks_account_idx ON site_verify_checks (account_id, at);

@@ -251,3 +251,51 @@ async fn the_code_is_made_once_and_checks_move_verification_as_they_should() {
         "the code stays the same"
     );
 }
+
+#[tokio::test]
+async fn a_check_slot_is_claimed_once_per_ten_seconds_and_twenty_an_hour() {
+    use codoseo_store::site_access::{CheckClaim, MAX_CHECKS_PER_HOUR, claim_check};
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let bob = account(&db, "bob@example.com").await;
+    let s = site(&db, ana).await;
+    assert_eq!(
+        claim_check(&db.pool, ana, s).await.unwrap(),
+        CheckClaim::Claimed
+    );
+    assert_eq!(
+        claim_check(&db.pool, ana, s).await.unwrap(),
+        CheckClaim::TooSoon
+    );
+    assert_eq!(
+        claim_check(&db.pool, bob, s).await.unwrap(),
+        CheckClaim::NotFound
+    );
+
+    // Many at once on a fresh site: exactly one wins.
+    let fresh = site(&db, ana).await;
+    let tries = (0..8).map(|_| claim_check(&db.pool, ana, fresh));
+    let won = futures_util::future::join_all(tries)
+        .await
+        .into_iter()
+        .filter(|r| *r.as_ref().unwrap() == CheckClaim::Claimed)
+        .count();
+    assert_eq!(won, 1);
+
+    // The hourly cap counts every site of the account.
+    sqlx::query(
+        "INSERT INTO site_verify_checks (account_id, site_id) \
+         SELECT $1, $2 FROM generate_series(1, $3)",
+    )
+    .bind(ana)
+    .bind(s)
+    .bind((MAX_CHECKS_PER_HOUR - 2) as i32)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let third = site(&db, ana).await;
+    assert_eq!(
+        claim_check(&db.pool, ana, third).await.unwrap(),
+        CheckClaim::AccountCap
+    );
+}

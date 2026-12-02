@@ -22,7 +22,7 @@ use codoseo_core::output::{
     CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, Progress,
     RobotsIgnored, SiteSignals, StopReason,
 };
-use codoseo_core::page::PageRecord;
+use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::sitemap::SitemapFile;
 use codoseo_core::url::{normalize, url_hash};
 use futures_util::StreamExt;
@@ -398,8 +398,10 @@ struct Run {
     depth: u16,
     started: Instant,
     stop: Option<StopReason>,
-    /// The owner asked to ignore robots.txt for crawling (each host's rules are read that way).
+    /// The owner asked to ignore robots.txt for crawling: on the hosts `access_scope` covers only.
     ignore_robots: bool,
+    /// The hosts the site's access settings cover (built from the configured start address).
+    access_scope: AccessScope,
     /// Basic auth is sent to the site, so a run of 401s means it was refused.
     basic_auth: bool,
 }
@@ -450,6 +452,7 @@ impl Run {
             started,
             stop: None,
             ignore_robots: cfg.access.ignore_robots,
+            access_scope: AccessScope::new(&cfg.start_url, cfg.settings.subdomains),
             basic_auth: cfg.access.has_basic_auth(),
         }
     }
@@ -711,7 +714,7 @@ impl Run {
             Ok(Ok((rules, _))) => rules,
             _ => RobotsRules::from_status(404),
         }
-        .ignoring(self.ignore_robots);
+        .ignoring(self.ignore_robots && self.access_scope.applies(url));
         limiter.set_crawl_delay(rules.crawl_delay());
         self.host_rules.insert(key, rules);
     }
@@ -808,12 +811,18 @@ impl Run {
         let skipped_by_settings = u32::try_from(skipped)
             .unwrap_or(u32::MAX)
             .saturating_add(self.skipped_untracked);
-        let robots_ignored = self.ignore_robots.then(|| RobotsIgnored {
+        // Only when the site's own robots.txt was ignored (not when the start page moved to a host
+        // the settings don't cover), and only pages fetched past it (an obeyed host's blocked
+        // pages are already recorded as blocked).
+        let robots_ignored = self.rules.is_ignored().then(|| RobotsIgnored {
             blocks_site: !self.rules.file_allows("/"),
             pages: self
                 .pages
                 .iter()
-                .filter(|p| !file_allows(&self.rules, &self.host_rules, &self.scope, &p.url))
+                .filter(|p| {
+                    p.indexability != Indexability::BlockedByRobots
+                        && !file_allows(&self.rules, &self.host_rules, &self.scope, &p.url)
+                })
                 .map(|p| p.url_hash)
                 .collect(),
         });

@@ -2,16 +2,22 @@
 //! published on the site's own host.
 //!
 //! Two ways to publish it:
-//! - [`Proof::File`]: the file [`VERIFY_PATH`] holds the token (on a line of its own or anywhere
-//!   in it, as `codoseo-verify=TOKEN` or bare).
-//! - [`Proof::Meta`]: the start page has `<meta name="codoseo-verify" content="TOKEN">`.
+//! - [`Proof::File`]: the file [`VERIFY_PATH`] at the root of the site's origin holds the token
+//!   (as `codoseo-verify=TOKEN` or bare).
+//! - [`Proof::Meta`]: the home page, `/` of the site's origin with no query, served as HTML, has
+//!   `<meta name="codoseo-verify" content="TOKEN">` inside its `<head>`.
 //!
-//! The check goes through the same address guard as a crawl, at most [`MAX_HOPS`] redirects, and
-//! only redirects that stay on the site's own host (its `www.` twin included, never down from
-//! `https` to `http`): a token served by another site proves nothing. A staging site is often
-//! behind a password from the first page, so the check may carry the basic auth and headers the
-//! owner entered (still inactive for crawls), on the same host rule as a crawl. The owner's user
-//! agent choice is not used: the check is CodoSEObot.
+//! Both live where only the host's owner can put them: never the start address the owner typed
+//! (on a host that serves user content, a paste or a profile page would verify the whole host),
+//! never a page's body. The check goes through the same address guard as a crawl, at most
+//! [`MAX_HOPS`] redirects, and only redirects that stay on the site's own host (its `www.` twin
+//! included, never down from `https` to `http`) and land back on the same path: a token served
+//! anywhere else proves nothing.
+//!
+//! A staging site is often behind a password from the first page, so the check may carry the
+//! basic auth the owner entered (still inactive for crawls), on the same host rule as a crawl.
+//! The custom headers go only to a site that has proved itself before: until then they could be
+//! anything sent to anyone. The owner's user agent choice is not used: the check is CodoSEObot.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -80,24 +86,32 @@ enum Fetched {
     Answer(Box<FetchResult>),
     /// A redirect to another host (or down to `http`): not followed.
     OffSite(Url),
+    /// It answered, but not in a way that can count (another path, not HTML): the reason.
+    Refused(String),
     Failed(String),
 }
 
-/// Checks `start`'s host for `token`, the method `first` first (the one that worked before),
-/// then the other. `access` is what the owner entered: its credentials go with the requests to
-/// the site's own host.
+/// Checks the host of `start` for `token`, the method `first` first (the one that worked
+/// before), then the other. Only the origin's root is read, whatever path `start` has. `access`
+/// is what the owner entered: its basic auth goes with the requests to the site's own host, and
+/// its custom headers too only when the site has `proven_before`.
 pub async fn verify(
     start: &Url,
     token: &str,
     access: &Access,
     address_policy: AddressPolicy,
     first: Option<Proof>,
+    proven_before: bool,
 ) -> VerifyOutcome {
-    let scope = AccessScope::new(start, false);
-    let creds = Access {
+    let root = crate::preflight::origin_of(start);
+    let scope = AccessScope::new(&root, false);
+    let mut creds = Access {
         credentials: access.credentials.clone(),
         ..Access::default()
     };
+    if !proven_before {
+        creds.credentials.headers.clear();
+    }
     let fetch_access = match FetchAccess::new(&creds, scope.clone()) {
         Ok(a) => a.map(Arc::new),
         Err(e) => {
@@ -122,13 +136,36 @@ pub async fn verify(
     let mut findings = Vec::new();
     for proof in order {
         let (url, cap) = match proof {
-            Proof::File => match start.join(VERIFY_PATH) {
+            Proof::File => match root.join(VERIFY_PATH) {
                 Ok(u) => (u, MAX_FILE_BYTES),
                 Err(_) => continue,
             },
-            Proof::Meta => (start.clone(), MAX_PAGE_BYTES),
+            Proof::Meta => (root.clone(), MAX_PAGE_BYTES),
         };
-        let fetched = get_on_site(&fetcher, &scope, &url, cap).await;
+        let fetched = match get_on_site(&fetcher, &scope, &url, cap).await {
+            // Landed elsewhere on the host (a redirect to a user's page, say): doesn't count.
+            Fetched::Answer(res)
+                if (200..300).contains(&res.status)
+                    && (res.final_url.path() != url.path() || res.final_url.query().is_some()) =>
+            {
+                Fetched::Refused(format!(
+                    "redirects to {}; it must be served at {} itself",
+                    res.final_url.path(),
+                    url.path()
+                ))
+            }
+            Fetched::Answer(res)
+                if proof == Proof::Meta
+                    && (200..300).contains(&res.status)
+                    && !res
+                        .content_type
+                        .as_deref()
+                        .is_some_and(|ct| crate::fetch::is_html(Some(ct))) =>
+            {
+                Fetched::Refused("is not served as an HTML page".to_owned())
+            }
+            other => other,
+        };
         if let Fetched::Answer(res) = &fetched
             && (200..300).contains(&res.status)
         {
@@ -148,12 +185,23 @@ pub async fn verify(
 
 /// Why neither place held the token, in the owner's words.
 fn judge(fetcher: &Fetcher, findings: &[(Proof, Fetched)]) -> VerifyOutcome {
-    let mut answered = false;
+    // A place that plainly lacks the proof (it answered without the code, 404 or 410, served it
+    // elsewhere) settles it, whatever the other place said: the proof is missing.
+    let definite = findings.iter().any(|(_, f)| match f {
+        Fetched::Answer(res) => {
+            (200..300).contains(&res.status) || res.status == 404 || res.status == 410
+        }
+        Fetched::OffSite(_) | Fetched::Refused(_) => true,
+        Fetched::Failed(_) => false,
+    });
+    let mut answered = definite;
     let mut unreachable = None;
     for (_, f) in findings {
         match f {
             Fetched::Answer(res)
-                if res.status == 401 && fetcher.sends_basic_auth_to(&res.final_url) =>
+                if !definite
+                    && res.status == 401
+                    && fetcher.sends_basic_auth_to(&res.final_url) =>
             {
                 return VerifyOutcome::AuthRejected;
             }
@@ -165,7 +213,7 @@ fn judge(fetcher: &Fetcher, findings: &[(Proof, Fetched)]) -> VerifyOutcome {
                     )
                 });
             }
-            Fetched::Answer(_) | Fetched::OffSite(_) => answered = true,
+            Fetched::Answer(_) | Fetched::OffSite(_) | Fetched::Refused(_) => answered = true,
             Fetched::Failed(why) => {
                 unreachable.get_or_insert_with(|| why.clone());
             }
@@ -178,17 +226,18 @@ fn judge(fetcher: &Fetcher, findings: &[(Proof, Fetched)]) -> VerifyOutcome {
     for (proof, f) in findings {
         let place = match proof {
             Proof::File => "The file",
-            Proof::Meta => "The start page",
+            Proof::Meta => "The home page",
         };
         let what = match f {
             Fetched::Answer(res) if (200..300).contains(&res.status) => match proof {
                 Proof::File => "doesn't hold the code".to_owned(),
-                Proof::Meta => "has no codoseo-verify tag with the code".to_owned(),
+                Proof::Meta => "has no codoseo-verify tag with the code in its head".to_owned(),
             },
             Fetched::Answer(res) if res.status == 401 || res.status == 403 => format!(
-                "asked for a password or was refused (HTTP {}); add the username and password or the header below first",
+                "asked for a password or was refused (HTTP {}); add the username and password below first",
                 res.status
             ),
+            Fetched::Refused(why) => why.clone(),
             Fetched::Answer(res) if res.status == 404 || res.status == 410 => {
                 "was not found (HTTP 404)".to_owned()
             }
@@ -247,16 +296,37 @@ fn file_holds(body: &[u8], token: &str) -> bool {
     !token.is_empty() && String::from_utf8_lossy(body).contains(token)
 }
 
-/// The page has `<meta name="codoseo-verify" content="TOKEN">` (name in any case).
+/// Where the reader is in the page.
+#[derive(Default)]
+struct MetaScan {
+    heads: u32,
+    in_body: bool,
+    found: bool,
+}
+
+/// The page has `<meta name="codoseo-verify" content="TOKEN">` (name in any case) inside its
+/// first `<head>`, before any `<body>`: never in the body, where visitors' content goes.
 fn meta_holds(body: &[u8], token: &str) -> bool {
     if token.is_empty() {
         return false;
     }
-    let found = Rc::new(RefCell::new(false));
-    let seen = Rc::clone(&found);
+    let scan = Rc::new(RefCell::new(MetaScan::default()));
+    let (on_head, on_body, on_meta) = (Rc::clone(&scan), Rc::clone(&scan), Rc::clone(&scan));
     let token = token.to_owned();
-    let settings =
-        Settings::new().append_element_content_handler(element!("meta[name]", move |el| {
+    let settings = Settings::new()
+        .append_element_content_handler(element!("head", move |_| {
+            on_head.borrow_mut().heads += 1;
+            Ok(())
+        }))
+        .append_element_content_handler(element!("body", move |_| {
+            on_body.borrow_mut().in_body = true;
+            Ok(())
+        }))
+        .append_element_content_handler(element!("head meta[name]", move |el| {
+            let mut st = on_meta.borrow_mut();
+            if st.in_body || st.heads != 1 {
+                return Ok(());
+            }
             let named = el
                 .get_attribute("name")
                 .is_some_and(|n| n.trim().eq_ignore_ascii_case(META_NAME));
@@ -265,16 +335,15 @@ fn meta_holds(body: &[u8], token: &str) -> bool {
                     .get_attribute("content")
                     .is_some_and(|c| c.trim() == token)
             {
-                *seen.borrow_mut() = true;
+                st.found = true;
             }
             Ok(())
         }));
     let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
-    if rewriter.write(body).is_err() {
-        return found.take();
+    if rewriter.write(body).is_ok() {
+        let _ = rewriter.end();
     }
-    let _ = rewriter.end();
-    found.take()
+    scan.borrow().found
 }
 
 #[cfg(test)]
@@ -315,5 +384,22 @@ mod tests {
             page(&format!(r#"<meta name="description" content="{token}">"#)).as_bytes(),
             token
         ));
+    }
+
+    #[test]
+    fn the_tag_counts_only_in_the_head() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let tag = format!(r#"<meta name="codoseo-verify" content="{token}">"#);
+        let in_body = format!(
+            "<!doctype html><html><head><title>x</title></head><body><p>{tag}</p></body></html>"
+        );
+        assert!(!meta_holds(in_body.as_bytes(), token));
+        // A second head inside a visitor's post does not reopen it.
+        let late_head = format!(
+            "<html><head><title>x</title></head><body><div><head>{tag}</head></div></body></html>"
+        );
+        assert!(!meta_holds(late_head.as_bytes(), token));
+        // No head at all: a bare tag in a fragment doesn't count either.
+        assert!(!meta_holds(tag.as_bytes(), token));
     }
 }

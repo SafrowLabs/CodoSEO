@@ -20,9 +20,8 @@ use codoseo_core::access::{
 };
 use codoseo_core::crawl_settings::SettingsError;
 use codoseo_crawler::verify::{META_NAME, Proof, VERIFY_PATH, VerifyOutcome, verify};
-use codoseo_store::site_access::{CheckResult, SavedCredentials, SiteAccess};
+use codoseo_store::site_access::{CheckClaim, CheckResult, SavedCredentials, SiteAccess};
 use codoseo_store::sites::Site;
-use time::OffsetDateTime;
 
 use crate::auth::{CurrentUser, load_site};
 use crate::config::Mode;
@@ -32,8 +31,6 @@ use crate::render::{Hx, ToastKind, toast};
 use crate::routes::audit::site_id;
 use crate::state::AppState;
 
-/// The shortest time between two checks the owner starts.
-const CHECK_GAP: time::Duration = time::Duration::seconds(10);
 /// The whole check, redirects included.
 const CHECK_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -259,14 +256,17 @@ fn fresh_token() -> String {
 
 /// The site's access settings, with a verification code made when it has none (cloud only).
 async fn load(state: &AppState, user: &CurrentUser, site: &Site) -> Result<SiteAccess, AppError> {
-    if state.config.mode == Mode::Cloud {
+    let get =
+        || codoseo_store::site_access::get(&state.pool, &state.access_key, user.id(), site.id);
+    let stored = get().await?.ok_or(AppError::NotFound)?;
+    // Written once, the first time the cloud screen needs it; never on later views.
+    if state.config.mode == Mode::Cloud && stored.verification.token.is_none() {
         codoseo_store::site_access::ensure_token(&state.pool, user.id(), site.id, &fresh_token())
             .await?
             .ok_or(AppError::NotFound)?;
+        return get().await?.ok_or(AppError::NotFound);
     }
-    codoseo_store::site_access::get(&state.pool, &state.access_key, user.id(), site.id)
-        .await?
-        .ok_or(AppError::NotFound)
+    Ok(stored)
 }
 
 /// The Access group for `site`: the saved settings, or what was just sent with its problems.
@@ -440,18 +440,32 @@ pub(crate) async fn verify_now(
     }
     let stored = load(&state, &user, &site).await?;
     let v = &stored.verification;
-    if v.checked_at
-        .is_some_and(|at| OffsetDateTime::now_utc() - at < CHECK_GAP)
-    {
-        return respond(
-            &state,
-            &user,
-            &site,
-            &hx,
-            ToastKind::Info,
-            "Checked a moment ago · try again in a few seconds",
-        )
-        .await;
+    // The slot is taken before anything is fetched, so requests at once can't all pass.
+    match codoseo_store::site_access::claim_check(&state.pool, user.id(), site.id).await? {
+        CheckClaim::Claimed => {}
+        CheckClaim::NotFound => return Err(AppError::NotFound),
+        CheckClaim::TooSoon => {
+            return respond(
+                &state,
+                &user,
+                &site,
+                &hx,
+                ToastKind::Info,
+                "Checked a moment ago · try again in a few seconds",
+            )
+            .await;
+        }
+        CheckClaim::AccountCap => {
+            return respond(
+                &state,
+                &user,
+                &site,
+                &hx,
+                ToastKind::Info,
+                "That's a lot of checks this hour · try again later",
+            )
+            .await;
+        }
     }
     let token = v.token.clone().unwrap_or_default();
     let start = url::Url::parse(&site.start_url).map_err(AppError::internal)?;
@@ -462,7 +476,15 @@ pub(crate) async fn verify_now(
     let first = v.method.as_deref().and_then(Proof::from_slug);
     let outcome = tokio::time::timeout(
         CHECK_BUDGET,
-        verify(&start, &token, &wanted, state.verify_policy, first),
+        // The custom headers only for a site that has proved itself before.
+        verify(
+            &start,
+            &token,
+            &wanted,
+            state.verify_policy,
+            first,
+            v.seen_at.is_some(),
+        ),
     )
     .await
     .unwrap_or_else(|_| VerifyOutcome::Unreachable("The check took too long.".to_owned()));

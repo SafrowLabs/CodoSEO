@@ -136,10 +136,11 @@
             {% else %}
             <h3 class="card-title" id="h-cs-verify">First, prove {{ access.host }} is yours</h3>
             <p class="pol-desc">These settings make our crawler send passwords and headers to a site, or open pages its robots.txt blocks, so they only work on a site you control. Do one of these, then press Check now. You can save the settings below first: if your site asks for a password, we use it to read the file.</p>
+            <p class="pol-desc">Until the site is verified we send only the username and password with the check, never the extra headers. If your preview only opens with a header (like a Vercel or Cloudflare bypass token), serve the file without that protection, or protect the preview with a username and password instead.</p>
             <ol class="cs-acc-steps">
               <li><b>Upload a file.</b> Create a plain text file at <code class="cs-acc-code">{{ access.file_url }}</code> holding this line:
                 <code class="cs-acc-token">{{ access.file_line }}</code></li>
-              <li><b>Or add a tag</b> inside the <code>&lt;head&gt;</code> of your start page:
+              <li><b>Or add a tag</b> inside the <code>&lt;head&gt;</code> of your home page (the address ending in <code>/</code>, served as HTML):
                 <code class="cs-acc-token">{{ access.meta_tag }}</code></li>
             </ol>
             {% endif %}

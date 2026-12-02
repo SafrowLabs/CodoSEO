@@ -255,3 +255,89 @@ pub async fn record_check(
     q.execute(pool).await?;
     Ok(())
 }
+
+/// The shortest time between two checks the owner starts on one site.
+pub const CHECK_GAP_SECS: i64 = 10;
+/// Most checks an account may start in an hour, over all its sites.
+pub const MAX_CHECKS_PER_HOUR: i64 = 20;
+
+/// Whether the owner may run a verification check now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckClaim {
+    /// The slot is taken: run the check.
+    Claimed,
+    /// This site was checked less than [`CHECK_GAP_SECS`] ago.
+    TooSoon,
+    /// The account started [`MAX_CHECKS_PER_HOUR`] checks in the last hour.
+    AccountCap,
+    /// No such site for this account.
+    NotFound,
+}
+
+/// Claims a check of one of the account's sites before anything is fetched, atomically: the
+/// account row is locked while the hourly count is read and the site's slot is taken, so two
+/// requests at once can't both pass.
+pub async fn claim_check(
+    pool: &PgPool,
+    account_id: Uuid,
+    site_id: Uuid,
+) -> Result<CheckClaim, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let account: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
+            .bind(account_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if account.is_none() {
+        return Ok(CheckClaim::NotFound);
+    }
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM site_verify_checks \
+         WHERE account_id = $1 AND at > now() - interval '1 hour'",
+    )
+    .bind(account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recent >= MAX_CHECKS_PER_HOUR {
+        return Ok(CheckClaim::AccountCap);
+    }
+    let claimed: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE sites SET verify_checked_at = now() \
+         WHERE id = $1 AND account_id = $2 \
+           AND (verify_checked_at IS NULL \
+                OR verify_checked_at < now() - make_interval(secs => $3)) \
+         RETURNING id",
+    )
+    .bind(site_id)
+    .bind(account_id)
+    .bind(CHECK_GAP_SECS as f64)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if claimed.is_none() {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sites WHERE id = $1 AND account_id = $2)",
+        )
+        .bind(site_id)
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        return Ok(if exists {
+            CheckClaim::TooSoon
+        } else {
+            CheckClaim::NotFound
+        });
+    }
+    sqlx::query("INSERT INTO site_verify_checks (account_id, site_id) VALUES ($1, $2)")
+        .bind(account_id)
+        .bind(site_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM site_verify_checks WHERE account_id = $1 AND at < now() - interval '1 day'",
+    )
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(CheckClaim::Claimed)
+}

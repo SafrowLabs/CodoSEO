@@ -306,14 +306,19 @@ pub struct AccessScope {
     port: Option<u16>,
     below: Option<String>,
     https_only: bool,
+    /// On a shared hosting suffix ([`crate::url::is_shared_host`]): the literal start host only,
+    /// without its `www.` twin or anything below it, since those may belong to someone else.
+    exact: Option<String>,
 }
 
 impl AccessScope {
     pub fn new(start: &Url, subdomains: bool) -> AccessScope {
         let host = host_key(start);
         let named = matches!(start.host(), Some(Host::Domain(_)));
+        let shared = named && crate::url::is_shared_host(&host);
         AccessScope {
-            below: (subdomains && named && !host.is_empty()).then(|| format!(".{host}")),
+            below: (subdomains && named && !shared && !host.is_empty()).then(|| format!(".{host}")),
+            exact: shared.then(|| start.host_str().unwrap_or("").to_ascii_lowercase()),
             host,
             port: start.port(),
             https_only: start.scheme() == "https",
@@ -334,6 +339,11 @@ impl AccessScope {
         {
             return false;
         }
+        if let Some(exact) = &self.exact {
+            return url
+                .host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case(exact));
+        }
         let key = host_key(url);
         key == self.host || self.below.as_deref().is_some_and(|b| key.ends_with(b))
     }
@@ -350,7 +360,7 @@ fn host_key(url: &Url) -> String {
 /// Header names an owner may not set: framing and connection headers, the ones the crawler
 /// manages itself, and the proxy and browser-only families. `Authorization` comes only from the
 /// basic auth fields and `User-Agent` only from the user agent choice.
-const REFUSED_HEADERS: [&str; 17] = [
+const REFUSED_HEADERS: [&str; 30] = [
     "host",
     "content-length",
     "transfer-encoding",
@@ -368,6 +378,20 @@ const REFUSED_HEADERS: [&str; 17] = [
     "if-range",
     "forwarded",
     "via",
+    // Headers proxies and frameworks trust for the client's address, the URL or the method.
+    "x-real-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "x-client-ip",
+    "client-ip",
+    "x-originating-ip",
+    "x-cluster-client-ip",
+    "x-original-url",
+    "x-rewrite-url",
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+    "max-forwards",
 ];
 
 /// Why `name` can't be a custom header's name.
@@ -397,7 +421,6 @@ pub fn header_name_problem(name: &str) -> Option<String> {
         || lower.starts_with("proxy-")
         || lower.starts_with("sec-")
         || lower.starts_with("x-forwarded-")
-        || lower == "x-real-ip"
     {
         return Some(format!("{name} can't be set here."));
     }
@@ -530,6 +553,32 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_hosting_suffix_keeps_to_the_exact_host() {
+        // www.github.io must not reach every github.io site, nor github.io itself.
+        let s = AccessScope::new(&u("https://www.github.io/"), true);
+        assert!(s.applies(&u("https://www.github.io/x")));
+        assert!(!s.applies(&u("https://github.io/")));
+        assert!(!s.applies(&u("https://someone.github.io/")));
+        // A tenant gets its own host only: not its twin, not below it.
+        let s = AccessScope::new(&u("https://me.github.io/"), true);
+        assert!(s.applies(&u("https://me.github.io/a")));
+        assert!(!s.applies(&u("https://www.me.github.io/")));
+        assert!(!s.applies(&u("https://x.me.github.io/")));
+        assert!(!s.applies(&u("https://you.github.io/")));
+        for start in [
+            "https://www.vercel.app/",
+            "https://app.netlify.app/",
+            "https://bucket.s3.amazonaws.com/",
+        ] {
+            let s = AccessScope::new(&u(start), true);
+            assert!(
+                !s.applies(&u(&start.replace("https://", "https://other."))),
+                "{start}"
+            );
+        }
+    }
+
+    #[test]
     fn an_http_start_may_go_to_https_but_not_the_other_way() {
         let s = AccessScope::new(&u("http://staging.example.com/"), false);
         assert!(s.applies(&u("http://staging.example.com/")));
@@ -553,6 +602,23 @@ mod tests {
             "Bad:Name",
             "",
             "Ünicode",
+        ] {
+            assert!(header_name_problem(bad).is_some(), "{bad:?}");
+        }
+        for bad in [
+            "True-Client-IP",
+            "CF-Connecting-IP",
+            "X-Client-IP",
+            "Client-IP",
+            "X-Originating-IP",
+            "X-Cluster-Client-IP",
+            "X-Original-URL",
+            "X-Rewrite-URL",
+            "X-HTTP-Method-Override",
+            "X-HTTP-Method",
+            "X-Method-Override",
+            "Max-Forwards",
+            "x-real-ip",
         ] {
             assert!(header_name_problem(bad).is_some(), "{bad:?}");
         }

@@ -42,7 +42,10 @@ impl SiteScope {
     /// Takes in the hosts below the site's own as well (see the type's docs).
     pub fn with_subdomains(mut self, on: bool) -> SiteScope {
         let named = matches!(url::Host::parse(&self.host), Ok(url::Host::Domain(_)));
-        self.below = (on && named && !self.host.is_empty()).then(|| format!(".{}", self.host));
+        // Never below a shared hosting suffix (www.github.io would take in every github.io site).
+        let shared = codoseo_core::url::is_shared_host(&self.host);
+        self.below =
+            (on && named && !shared && !self.host.is_empty()).then(|| format!(".{}", self.host));
         self
     }
 
@@ -98,6 +101,18 @@ mod tests {
         assert!(s.is_internal(&u("https://e.com/a")));
         assert!(s.is_internal(&u("http://www.e.com/b")));
         assert!(s.is_internal(&u("HTTPS://WWW.E.COM/c")));
+    }
+
+    #[test]
+    fn subdomains_never_widen_past_a_shared_hosting_suffix() {
+        let s = SiteScope::new(&u("https://www.github.io/")).with_subdomains(true);
+        assert!(!s.is_internal(&u("https://someone.github.io/")));
+        let s = SiteScope::new(&u("https://me.github.io/")).with_subdomains(true);
+        assert!(!s.is_internal(&u("https://you.github.io/")));
+        assert!(!s.is_internal(&u("https://x.me.github.io/")));
+        // An ordinary domain still takes in its subdomains.
+        let s = SiteScope::new(&u("https://www.example.com/")).with_subdomains(true);
+        assert!(s.is_internal(&u("https://blog.example.com/")));
     }
 
     #[test]

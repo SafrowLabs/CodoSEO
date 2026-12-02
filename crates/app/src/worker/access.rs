@@ -39,6 +39,22 @@ pub async fn for_crawl(
     start: &Url,
     policy: AddressPolicy,
 ) -> Access {
+    // The cloud asks for proof; self-hosted, the operator owns the tool.
+    let require_proof = policy == AddressPolicy::Public;
+    for_crawl_with(pool, key, site_id, start, policy, require_proof).await
+}
+
+/// [`for_crawl`], with whether proof is required given apart from the address policy, so the
+/// check can be exercised against local sites.
+#[doc(hidden)]
+pub async fn for_crawl_with(
+    pool: &PgPool,
+    key: Option<&AccessKey>,
+    site_id: uuid::Uuid,
+    start: &Url,
+    policy: AddressPolicy,
+    require_proof: bool,
+) -> Access {
     let Some(key) = key else {
         return Access::default();
     };
@@ -53,7 +69,7 @@ pub async fn for_crawl(
         return Access::default();
     }
     let wanted = wanted(&stored);
-    if policy == AddressPolicy::AllowPrivate {
+    if !require_proof {
         log_applied(&wanted, "self-hosted");
         return wanted;
     }
@@ -69,9 +85,13 @@ pub async fn for_crawl(
         .method
         .as_deref()
         .and_then(Proof::from_slug);
-    let outcome = tokio::time::timeout(CHECK_BUDGET, verify(start, token, &wanted, policy, first))
-        .await
-        .unwrap_or_else(|_| VerifyOutcome::Unreachable("the check took too long".to_owned()));
+    // Verified, so it has proved itself before: the headers may go with the check.
+    let outcome = tokio::time::timeout(
+        CHECK_BUDGET,
+        verify(start, token, &wanted, policy, first, true),
+    )
+    .await
+    .unwrap_or_else(|_| VerifyOutcome::Unreachable("the check took too long".to_owned()));
     let (record, apply) = match outcome {
         VerifyOutcome::Verified(proof) => (CheckResult::Proved(proof.slug()), true),
         VerifyOutcome::Missing(why) => (

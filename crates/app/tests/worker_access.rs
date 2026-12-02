@@ -353,3 +353,88 @@ async fn switching_robots_off_measures_the_changes_and_alerts_it_causes() {
     assert_eq!(routed, ["became_noindex"], "{changes:?}");
     assert_eq!(jobs, 1, "one planning job for the crawl");
 }
+
+/// The check before a crawl, run against local sites (proof required as in the cloud): a site
+/// whose proof is gone drops back to unverified and crawls without its settings; one whose proof
+/// is there keeps them, with its headers sent since it proved itself before.
+#[tokio::test]
+async fn the_check_before_a_crawl_drops_a_site_whose_proof_is_gone() {
+    use codoseo::worker::access::for_crawl_with;
+    use codoseo_core::access::CustomHeader;
+    let db = TestDb::new().await;
+    let with_header = Credentials {
+        headers: vec![CustomHeader {
+            name: "X-Bypass".into(),
+            value: Secret::new("hdr-value"),
+        }],
+        ..creds()
+    };
+    let proof = SiteBuilder::new()
+        .basic_auth(USER, PASS)
+        .page(
+            "/.well-known/codoseo-verify.txt",
+            codoseo_testkit::Page::status(200, "codoseo-verify=tok-present")
+                .header("content-type", "text/plain"),
+        )
+        .start()
+        .await;
+    let gone = SiteBuilder::new().basic_auth(USER, PASS).start().await;
+    let account: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO accounts (email, email_canonical, plan) VALUES ('ana@example.com', \
+         'ana@example.com', 'pro'::plan) RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    for (server, token) in [(&proof, "tok-present"), (&gone, "tok-gone")] {
+        let site: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO sites (account_id, domain, start_url, verify_token, verified_at, \
+               verify_method, verify_seen_at) \
+             VALUES ($1, 'x.test', $2, $3, now() - interval '1 day', 'file', now()) RETURNING id",
+        )
+        .bind(account)
+        .bind(server.url("/").as_str())
+        .bind(token)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        codoseo_store::site_access::save(
+            &db.pool,
+            &key(),
+            account,
+            site,
+            true,
+            UserAgentChoice::Codoseobot,
+            &with_header,
+        )
+        .await
+        .unwrap();
+        let access = for_crawl_with(
+            &db.pool,
+            Some(&key()),
+            site,
+            &server.url("/"),
+            AddressPolicy::AllowPrivate,
+            true,
+        )
+        .await;
+        let verified: bool =
+            sqlx::query_scalar("SELECT verified_at IS NOT NULL FROM sites WHERE id = $1")
+                .bind(site)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        if token == "tok-present" {
+            assert!(access.ignore_robots && verified);
+            assert!(
+                server
+                    .logged()
+                    .iter()
+                    .any(|r| r.header("x-bypass") == Some("hdr-value"))
+            );
+        } else {
+            assert_eq!(access, Access::default(), "crawls without them");
+            assert!(!verified, "dropped back to unverified");
+        }
+    }
+}

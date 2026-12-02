@@ -318,6 +318,14 @@ async fn the_check_reads_the_file_behind_the_saved_password_and_activates_the_se
     assert!(fake.logged().iter().any(
         |r| r.path == "/.well-known/codoseo-verify.txt" && r.header("authorization").is_some()
     ));
+    // An unverified site never gets the saved headers with a check.
+    assert!(
+        fake.logged()
+            .iter()
+            .all(|r| r.header("x-vercel-protection-bypass").is_none()),
+        "{:?}",
+        fake.logged()
+    );
 }
 
 #[tokio::test]
@@ -432,4 +440,76 @@ async fn another_account_gets_a_404_everywhere() {
             .unwrap();
     assert!(stored.ignore_robots, "unchanged");
     assert!(!stored.credentials.usable().is_empty());
+}
+
+#[tokio::test]
+async fn checks_at_once_make_one_fetch_and_an_account_has_an_hourly_cap() {
+    let app = TestApp::with_private_checks(cloud_config()).await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let fake = SiteBuilder::new()
+        .page(
+            "/.well-known/codoseo-verify.txt",
+            Page::status(200, TOKEN).header("content-type", "text/plain"),
+        )
+        .start()
+        .await;
+    let site = site_at(&app, &account, fake.url("/").as_str()).await;
+    codoseo_store::site_access::ensure_token(app.pool(), account.id, site.id, TOKEN)
+        .await
+        .unwrap();
+    let path = format!("/s/{}/crawl-settings/verify", site.id);
+    let tries = (0..6).map(|_| app.post_hx(&path, "", Some(&cookie)));
+    let results = futures_util::future::join_all(tries).await;
+    let verified = results
+        .iter()
+        .filter(|r| {
+            r.header("hx-trigger")
+                .is_some_and(|t| t.contains("Site verified"))
+        })
+        .count();
+    assert_eq!(verified, 1);
+    assert_eq!(
+        fake.path_hits("/.well-known/codoseo-verify.txt"),
+        1,
+        "one fetch"
+    );
+    // The second call right after is turned down too.
+    let res = app.post_hx(&path, "", Some(&cookie)).await;
+    assert!(res.header("hx-trigger").unwrap().contains("a moment ago"));
+
+    // Another site of the same account, after 20 checks in the last hour: refused, no fetch.
+    let other = SiteBuilder::new().start().await;
+    let second = codoseo_store::sites::create(
+        app.pool(),
+        account.id,
+        "second.test",
+        other.url("/").as_str(),
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO site_verify_checks (account_id, site_id) \
+         SELECT $1, $2 FROM generate_series(1, 19)",
+    )
+    .bind(account.id)
+    .bind(site.id)
+    .execute(app.pool())
+    .await
+    .unwrap();
+    let res = app
+        .post_hx(
+            &format!("/s/{}/crawl-settings/verify", second.id),
+            "",
+            Some(&cookie),
+        )
+        .await;
+    assert!(
+        res.header("hx-trigger")
+            .unwrap()
+            .contains("a lot of checks"),
+        "{:?}",
+        res.header("hx-trigger")
+    );
+    assert_eq!(other.hits(), 0);
 }
