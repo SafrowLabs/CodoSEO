@@ -25,6 +25,7 @@ fn cfg(start: Url) -> CrawlConfig {
         user_agent: USER_AGENT.to_owned(),
         site_signals: false,
         extra_seeds: Vec::new(),
+        settings: Default::default(),
     }
 }
 

@@ -2021,6 +2021,14 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 .pol-hmeta { font-size: 12.5px; color: var(--muted-2); }
 .pol-hsum { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .pol-hscores { margin-top: 6px; font-size: 12px; color: var(--muted-2); }
+/* Crawl settings: the site policy's layout, with an example under each field's description. */
+.cs-example { font-size: 12.5px; color: var(--muted-2); }
+.cs .aia-purpose-text code, .cs-how code { font: 12px var(--mono); }
+.cs-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cs-depth { min-width: 120px; }
+.cs-how { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+.cs-how li { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.cs-how span { color: var(--muted-2); }
 @media (min-width: 1180px) {
   .pol-grid { grid-template-columns: minmax(0, 1fr) clamp(340px, 32%, 440px); }
   .pol-rail { position: sticky; top: 16px; }

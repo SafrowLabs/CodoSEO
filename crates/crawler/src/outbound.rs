@@ -28,7 +28,6 @@ use url::Url;
 
 use crate::fetch::{FetchError, Fetcher};
 use crate::politeness::Limiter;
-use crate::robots::RobotsRules;
 use crate::scope::SiteScope;
 
 /// Distinct addresses remembered during one crawl; later ones are not tracked at all.
@@ -84,7 +83,9 @@ impl Targets {
 pub(crate) struct Check<'a> {
     pub fetcher: &'a Fetcher,
     pub limiter: &'a Limiter,
-    pub rules: &'a RobotsRules,
+    /// Whether an address on the site itself may be requested: robots.txt and the crawl
+    /// settings' exclude list.
+    pub allowed: &'a (dyn Fn(&Url) -> bool + Sync),
     pub scope: &'a SiteScope,
     /// At most this many requests' worth of addresses (`CrawlLimits::outbound_checks`).
     pub max_checks: u32,
@@ -139,7 +140,7 @@ pub(crate) async fn check(targets: Targets, c: Check<'_>) -> OutboundReport {
     let mut jobs = Vec::new();
     for t in list {
         let own = c.scope.is_internal(&t.url);
-        if (own && !c.rules.allowed(t.url.as_str())) || jobs.len() >= c.max_checks as usize {
+        if (own && !(c.allowed)(&t.url)) || jobs.len() >= c.max_checks as usize {
             report.unchecked = report.unchecked.saturating_add(1);
             continue;
         }

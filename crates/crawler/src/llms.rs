@@ -190,7 +190,9 @@ async fn may_follow(
 pub(crate) struct LinkCheck<'a> {
     pub fetcher: &'a Fetcher,
     pub limiter: &'a Limiter,
-    pub rules: &'a RobotsRules,
+    /// Whether a link on the origin may be requested: robots.txt and the crawl settings'
+    /// exclude list.
+    pub allowed: &'a (dyn Fn(&Url) -> bool + Sync),
     pub origin: &'a Url,
     /// At most this many requests (`CrawlLimits::llms_link_checks`).
     pub max_requests: u16,
@@ -256,7 +258,7 @@ pub(crate) async fn check_links(llms: &mut LlmsTxtFetch, pages: &[PageRecord], c
         }
         if !c.may_request
             || requests >= c.max_requests
-            || !c.rules.allowed(url.as_str())
+            || !(c.allowed)(&url)
             || Instant::now() >= c.deadline
         {
             continue;
@@ -348,7 +350,7 @@ pub async fn check_llms_txt(
         LinkCheck {
             fetcher: &fetcher,
             limiter: &limiter,
-            rules: &rules,
+            allowed: &|u: &Url| rules.allowed(u.as_str()),
             origin: &origin,
             max_requests: link_checks,
             timeout: Duration::from_secs(10),

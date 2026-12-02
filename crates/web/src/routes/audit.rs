@@ -617,6 +617,13 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
         meta.push(format!("finished {}", fmt::ago_from(at, now)));
     }
     meta.push(format!("{} URLs", fmt::thousands(summary.pages)));
+    // What the site's crawl settings kept out, so a smaller crawl isn't a mystery.
+    if summary.skipped_by_settings > 0 {
+        meta.push(format!(
+            "{} skipped by your crawl settings",
+            fmt::thousands(summary.skipped_by_settings)
+        ));
+    }
     if let Some(d) = crawl.duration() {
         meta.push(fmt::duration(d));
         meta.push(rate(summary.pages, d));

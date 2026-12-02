@@ -15,6 +15,7 @@ pub mod audit_trend;
 pub mod billing;
 pub mod bot;
 pub mod changes;
+pub mod crawl_settings;
 pub mod crawls;
 pub mod demo;
 pub mod email;
@@ -60,6 +61,7 @@ pub fn router() -> Router<AppState> {
         .merge(changes::routes())
         .merge(ai_access::routes())
         .merge(policy::routes())
+        .merge(crawl_settings::routes())
         .merge(ai_bots::routes())
         .merge(export::routes())
         .merge(search::routes())

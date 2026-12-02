@@ -542,6 +542,14 @@ pub struct CrawlOutput {
     /// Empty when the checks are off or nothing was checked.
     #[serde(default, skip_serializing_if = "OutboundReport::is_empty")]
     pub outbound: OutboundReport,
+    /// Distinct URLs on the site the crawl settings kept out (exclude, include and depth rules):
+    /// found, never fetched, not counted against the page cap. 0 without settings.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_by_settings: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@
 use ::url::{Host, Url};
 use xxhash_rust::xxh3::xxh3_64;
 
+use crate::crawl_settings::{QueryParams, drops_param};
+
 /// Resolves `href` against `base` and normalises it. Returns `None` for links that
 /// aren't crawlable pages: non-HTTP schemes, fragment-only links and blanks.
 ///
@@ -47,6 +49,58 @@ pub fn normalize(base: &Url, href: &str) -> Option<Url> {
         url.set_query(None);
     }
     Some(url)
+}
+
+/// Drops the query parameters `rule` names from a normalised URL, so URLs that differ only by
+/// them become one. The parameters kept stay as written, in their order; a query left empty is
+/// dropped. With [`QueryParams::Keep`] the URL is returned untouched.
+///
+/// Names are compared with their percent-escapes undone (`utm%5Fsource` is `utm_source`).
+pub fn strip_params(mut url: Url, rule: &QueryParams) -> Url {
+    if *rule == QueryParams::Keep {
+        return url;
+    }
+    let Some(query) = url.query() else {
+        return url;
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or_default();
+            !drops_param(rule, &decode_name(name))
+        })
+        .collect();
+    if kept.len() == query.split('&').count() {
+        return url;
+    }
+    let kept = kept.join("&");
+    url.set_query((!kept.is_empty()).then_some(kept.as_str()));
+    url
+}
+
+/// A parameter name with `+` and percent-escapes undone, for comparing.
+fn decode_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                match (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                    (Some(h), Some(l)) => {
+                        out.push(h * 16 + l);
+                        i += 3;
+                        continue;
+                    }
+                    _ => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Stable 64-bit hash of a normalised URL.

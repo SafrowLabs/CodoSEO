@@ -89,6 +89,7 @@ fn output(pages: Vec<PageRecord>) -> CrawlOutput {
         stop: StopReason::Completed,
         duration_ms: 500,
         signals: SiteSignals::default(),
+        skipped_by_settings: 0,
     }
 }
 

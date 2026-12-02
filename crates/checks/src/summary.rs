@@ -45,6 +45,7 @@ pub(crate) fn summarise(out: &CrawlOutput) -> CrawlSummary {
             .filter(|v| !v.ok)
             .cloned()
             .collect(),
+        skipped_by_settings: out.skipped_by_settings,
     }
 }
 

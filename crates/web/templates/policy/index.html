@@ -27,6 +27,7 @@
     <nav class="aia-tabbar pol-tabs" aria-label="Policy sections">
       <a class="aia-tab" href="{{ base }}/policy?tab=seo"{% if tab == "seo" %} aria-current="page"{% endif %}>SEO rules<span class="n" id="tab-seo-gaps">{{ seo_gaps }} {% if seo_gaps == 1 %}gap{% else %}gaps{% endif %}</span></a>
       <a class="aia-tab" href="{{ base }}/policy?tab=ai"{% if tab == "ai" %} aria-current="page"{% endif %}>AI rules<span class="n" id="tab-ai-gaps">{{ ai_gaps }} {% if ai_gaps == 1 %}gap{% else %}gaps{% endif %}</span></a>
+      <a class="aia-tab" href="{{ base }}/crawl-settings">Crawl settings</a>
     </nav>
     <span class="grow"></span>
     <span class="pol-compared">{{ compared }}</span>

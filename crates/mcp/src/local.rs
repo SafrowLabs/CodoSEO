@@ -87,6 +87,7 @@ impl Backend for LocalBackend {
             user_agent: USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
+            settings: Default::default(),
         };
         let progress_state = Arc::clone(&state);
         tokio::spawn(async move {
@@ -213,6 +214,7 @@ impl Backend for LocalBackend {
             user_agent: USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
+            settings: Default::default(),
         };
         let mut page = inspect_page(&cfg)
             .await
@@ -267,6 +269,7 @@ impl Backend for LocalBackend {
             user_agent: USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
+            settings: Default::default(),
         };
         let page = inspect_page(&cfg).await.ok();
         let engines: Vec<AiEngine> = page

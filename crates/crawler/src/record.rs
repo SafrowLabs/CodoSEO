@@ -38,7 +38,9 @@ pub(crate) fn from_fetch(
         return vec![page(url, depth, in_sitemap(url), res, scope)];
     };
 
-    let target = normalize(&res.final_url, res.final_url.as_str());
+    // In the form the crawl keeps, so a target that differs only by dropped parameters is the
+    // page the crawl knows.
+    let target = normalize(&res.final_url, res.final_url.as_str()).map(|t| scope.clean(t));
     let shown_target = target.clone().unwrap_or_else(|| res.final_url.clone());
     let mut record = base_record(url, depth, in_sitemap(url));
     record.status = first_hop.status;
@@ -88,7 +90,7 @@ fn page(
     record.size_bytes = res.size_bytes;
     record.content_type = res.content_type.clone();
 
-    let (links, resources) = match &res.body {
+    let (mut links, resources) = match &res.body {
         Some(body) => {
             let extracted = extract(url, res.content_type.as_deref(), body);
             record.fields = extracted.fields;
@@ -96,6 +98,13 @@ fn page(
         }
         None => (Vec::new(), Vec::new()),
     };
+    // Internal links in the form the crawl keeps (the settings may drop query parameters), so
+    // the variants of a page are one URL in the counts, the queue and the link graph.
+    if scope.drops_params() {
+        for link in links.iter_mut().filter(|l| scope.is_internal(&l.url)) {
+            link.url = scope.clean(link.url.clone());
+        }
+    }
     record.fields.x_robots_tag = res.x_robots_tag.clone();
     record.indexability = indexability(url, record.status, &record.fields, false);
 
