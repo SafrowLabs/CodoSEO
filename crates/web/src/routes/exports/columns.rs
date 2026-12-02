@@ -444,7 +444,7 @@ fn joined(values: impl Iterator<Item = String>) -> Cell {
     if v.is_empty() {
         Cell::opt(None)
     } else {
-        Cell::text(&v.join("; "))
+        Cell::text(v.join("; "))
     }
 }
 

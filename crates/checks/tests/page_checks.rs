@@ -5,6 +5,7 @@ use codoseo_core::check::{CheckId, IssueBits, Severity};
 use codoseo_core::page::{
     FetchFailure, Indexability, JsonLdStatus, OgTags, PageFields, PageFlags, PageRecord,
 };
+use codoseo_core::structured::StructuredFlags;
 use url::Url;
 
 type Case = (CheckId, fn(&mut PageRecord));
@@ -231,6 +232,21 @@ fn each_page_check_triggers_on_its_fixture() {
         }),
         (CheckId::HeadingsOutOfOrder, |p| {
             p.fields.flags = PageFlags::HEADINGS_OUT_OF_ORDER
+        }),
+        (CheckId::SchemaTypeUnknown, |p| {
+            p.fields.structured.flags = StructuredFlags::UNKNOWN_TYPE
+        }),
+        (CheckId::SchemaPropertyUnknown, |p| {
+            p.fields.structured.flags = StructuredFlags::UNKNOWN_PROPERTY
+        }),
+        (CheckId::RichResultMissingRequired, |p| {
+            p.fields.structured.flags = StructuredFlags::REQUIRED_MISSING
+        }),
+        (CheckId::RichResultMissingRecommended, |p| {
+            p.fields.structured.flags = StructuredFlags::RECOMMENDED_MISSING
+        }),
+        (CheckId::StructuredDataUnreadable, |p| {
+            p.fields.structured.flags = StructuredFlags::UNREADABLE
         }),
     ];
     for (id, mutate) in &cases {
@@ -569,5 +585,48 @@ fn every_new_check_is_a_notice() {
         .filter(|d| d.id.bit() >= CheckId::UrlUppercase.bit())
     {
         assert_eq!(d.severity, Severity::Notice, "{:?}", d.id);
+    }
+}
+
+#[test]
+fn rich_result_checks_judge_only_indexable_html_pages() {
+    let flagged = |f: fn(&mut PageRecord)| {
+        let mut p = clean();
+        p.fields.structured.flags = StructuredFlags::from_bits(
+            StructuredFlags::REQUIRED_MISSING.bits()
+                | StructuredFlags::RECOMMENDED_MISSING.bits()
+                | StructuredFlags::UNKNOWN_TYPE.bits(),
+        );
+        f(&mut p);
+        (
+            has(&p, CheckId::RichResultMissingRequired),
+            has(&p, CheckId::RichResultMissingRecommended),
+            has(&p, CheckId::SchemaTypeUnknown),
+        )
+    };
+    assert_eq!(flagged(|_| {}), (true, true, true));
+    // A noindex page can't show a rich result, but its markup is still wrong.
+    assert_eq!(
+        flagged(|p| p.indexability = Indexability::Noindex),
+        (false, false, true)
+    );
+    // A page that didn't answer 200 with HTML is not judged at all.
+    assert_eq!(
+        flagged(|p| {
+            p.status = 404;
+            p.indexability = Indexability::ClientError;
+        }),
+        (false, false, false)
+    );
+    // No flags, nothing fires: a page recorded before structured data was read.
+    let p = clean();
+    for id in [
+        CheckId::SchemaTypeUnknown,
+        CheckId::SchemaPropertyUnknown,
+        CheckId::RichResultMissingRequired,
+        CheckId::RichResultMissingRecommended,
+        CheckId::StructuredDataUnreadable,
+    ] {
+        assert!(!has(&p, id), "{id:?}");
     }
 }
