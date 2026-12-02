@@ -25,33 +25,65 @@ pub fn crawl_allowance(max_pages: u32, budget: u64) -> u64 {
     wanted.min(budget / 4)
 }
 
-/// 70% of the cgroup v2 `memory.max` (v1 `memory.limit_in_bytes` as a fallback), else of the
-/// machine's memory (`MemTotal` in `/proc/meminfo`), or of `default` when none of them reads (a
-/// macOS dev machine). An unlimited cgroup (`max`) falls through to the machine's memory.
+/// What the machine says about its memory, read once: its cgroup's limit (v2, else v1) and its
+/// total memory (`MemTotal`). Each is `None` when it can't be read or is unlimited (`max`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HostMemory {
+    pub cgroup_v2: Option<u64>,
+    pub cgroup_v1: Option<u64>,
+    pub mem_total: Option<u64>,
+}
+
+impl HostMemory {
+    /// Nothing known: [`HostMemory::budget`] is then 70% of its default, whatever the machine.
+    pub const UNKNOWN: HostMemory = HostMemory {
+        cgroup_v2: None,
+        cgroup_v1: None,
+        mem_total: None,
+    };
+
+    /// Reads this machine: `/sys/fs/cgroup/memory.max`, `/sys/fs/cgroup/memory/
+    /// memory.limit_in_bytes` and `MemTotal` in `/proc/meminfo`.
+    pub fn read() -> HostMemory {
+        HostMemory {
+            cgroup_v2: read_number("/sys/fs/cgroup/memory.max"),
+            cgroup_v1: read_number("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+            mem_total: read_meminfo(),
+        }
+    }
+
+    /// The worker's budget: 70% of the cgroup v2 limit, else the v1 limit, else the machine's
+    /// memory, else `default`.
+    pub fn budget(&self, default: u64) -> u64 {
+        let limit = self
+            .cgroup_v2
+            .or(self.cgroup_v1)
+            .or(self.mem_total)
+            .unwrap_or(default);
+        limit * 7 / 10
+    }
+}
+
+/// The budget of this machine ([`HostMemory::read`], then [`HostMemory::budget`]).
 pub fn memory_budget_bytes(default: u64) -> u64 {
-    let limit = read_cgroup_v2()
-        .or_else(read_cgroup_v1)
-        .or_else(read_meminfo)
-        .unwrap_or(default);
-    limit * 7 / 10
+    HostMemory::read().budget(default)
 }
 
 /// `MemTotal` from `/proc/meminfo`, in bytes.
 fn read_meminfo() -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
+    parse_meminfo(&text)
+}
+
+fn parse_meminfo(text: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
     let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kb * 1024)
 }
 
-fn read_cgroup_v2() -> Option<u64> {
-    let text = fs::read_to_string("/sys/fs/cgroup/memory.max").ok()?;
-    text.trim().parse().ok()
-}
-
-fn read_cgroup_v1() -> Option<u64> {
-    let text = fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes").ok()?;
-    text.trim().parse().ok()
+/// A number in a file; `None` for a missing file and for `max` (no limit).
+fn read_number(path: &str) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 /// The memory a crawl capped at `max_pages` reserves, at ~1.5 KB/page.
@@ -81,25 +113,41 @@ mod tests {
     }
 
     #[test]
-    fn memory_budget_bytes_never_panics_and_is_a_fraction_of_something_positive() {
-        // Whether or not this machine/CI runner has a real cgroup limit, the result must be a
-        // sane positive number and never exceed the ceiling implied by the default.
-        let default = 1_000_000_000;
-        let budget = memory_budget_bytes(default);
-        assert!(budget > 0);
-        assert!(budget <= default.max(budget));
+    fn the_budget_reads_the_cgroup_first_then_the_machine_then_the_default() {
+        let gb = 1_000_000_000;
+        let host = |v2, v1, total| HostMemory {
+            cgroup_v2: v2,
+            cgroup_v1: v1,
+            mem_total: total,
+        };
+        assert_eq!(
+            host(Some(2 * gb), Some(3 * gb), Some(16 * gb)).budget(gb),
+            2 * gb * 7 / 10
+        );
+        assert_eq!(
+            host(None, Some(3 * gb), Some(16 * gb)).budget(gb),
+            3 * gb * 7 / 10
+        );
+        assert_eq!(host(None, None, Some(16 * gb)).budget(gb), 16 * gb * 7 / 10);
+        assert_eq!(host(None, None, None).budget(gb), gb * 7 / 10);
+        assert_eq!(HostMemory::UNKNOWN.budget(1), 0);
     }
 
     #[test]
-    fn memory_budget_bytes_falls_back_to_the_machine_then_the_default() {
-        if std::path::Path::new("/sys/fs/cgroup/memory.max").exists()
-            || std::path::Path::new("/sys/fs/cgroup/memory/memory.limit_in_bytes").exists()
-        {
-            return;
-        }
-        let default = 1_000_000_000;
-        let expected = read_meminfo().unwrap_or(default) * 7 / 10;
-        assert_eq!(memory_budget_bytes(default), expected);
+    fn meminfo_and_limit_files_read_as_expected() {
+        let text = "MemTotal:       16384000 kB\nMemFree:        1000 kB\n";
+        assert_eq!(parse_meminfo(text), Some(16_384_000 * 1024));
+        assert_eq!(parse_meminfo("MemFree: 1 kB\n"), None);
+        // An unlimited cgroup writes `max`, which reads as no limit; a missing file too.
+        let dir = tempfile::tempdir().unwrap();
+        let file = |body: &str| {
+            let path = dir.path().join(format!("f{}", body.len()));
+            std::fs::write(&path, body).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        assert_eq!(read_number(&file("max\n")), None);
+        assert_eq!(read_number(&file("2147483648\n")), Some(2_147_483_648));
+        assert_eq!(read_number("/nonexistent/memory.max"), None);
     }
 
     #[test]
