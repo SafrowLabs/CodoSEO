@@ -87,12 +87,12 @@ fn read_number(path: &str) -> Option<u64> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-/// The memory a crawl capped at `max_pages` reserves, at ~1.75 KB/page.
+/// The memory a crawl capped at `max_pages` reserves, at ~1.5 KB/page.
 pub fn reserved_bytes(max_pages: u32) -> u64 {
     u64::from(max_pages) * RESERVATION_PER_PAGE
 }
 
-/// Whether a crawl capped at `max_pages` fits within `budget`, at ~1.75 KB/page.
+/// Whether a crawl capped at `max_pages` fits within `budget`, at ~1.5 KB/page.
 pub fn fits(max_pages: u32, budget: u64) -> bool {
     reserved_bytes(max_pages) <= budget
 }
