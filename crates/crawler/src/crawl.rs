@@ -317,7 +317,7 @@ fn valid_start(cfg: &CrawlConfig) -> Result<Url, CrawlError> {
         .ok_or_else(|| CrawlError::InvalidStart(cfg.start_url.to_string()))
 }
 
-fn fetcher_for(cfg: &CrawlConfig) -> Result<Fetcher, CrawlError> {
+pub(crate) fn fetcher_for(cfg: &CrawlConfig) -> Result<Fetcher, CrawlError> {
     let mut fetcher_cfg = FetcherConfig::new(cfg.address_policy);
     fetcher_cfg.user_agent = cfg.user_agent.clone();
     fetcher_cfg.request_timeout = cfg.limits.request_timeout;
@@ -886,7 +886,7 @@ fn file_allows(
 }
 
 /// The key of a host's robots.txt: the host without a leading `www.`, and the port.
-fn host_of(url: &Url) -> String {
+pub(crate) fn host_of(url: &Url) -> String {
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     format!("{host}:{}", url.port_or_known_default().unwrap_or(0))

@@ -1,0 +1,9 @@
+<div class="card lc-status" id="lc-status" hx-get="{{ poll_url }}" hx-trigger="every 2s" hx-swap="outerHTML" data-quiet>
+  <div class="lc-status-head">
+    <i class="dot {{ state }}"></i>
+    <b{% if state == "running" %} class="shimmer"{% endif %}>{{ title }}</b>
+    <span class="muted lc-status-detail">{{ detail }}</span>
+  </div>
+  <div class="lc-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ pct }}"><span style="width:{{ pct }}%"></span></div>
+  <p class="faint lc-status-note">You can leave this page. The results stay here, under Check a list of URLs.</p>
+</div>

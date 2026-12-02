@@ -1,0 +1,968 @@
+//! `/s/{site}/list-checks`: check a list of URLs ("list mode"). The owner pastes or uploads
+//! addresses, usually the old ones after a migration or redesign, and the worker fetches exactly
+//! those, following each one's redirects and no link on any page. The results say in plain words
+//! where each address ends up.
+//!
+//! A list check is not a crawl and is kept apart from crawls everywhere
+//! ([`codoseo_store::list_checks`]): it never becomes the latest crawl, and nothing reads it but
+//! these screens.
+//!
+//! - `GET /s/{site}/list-checks`: the form and the site's recent list checks.
+//! - `POST /s/{site}/list-checks/preview`: reads the pasted text or the uploaded file (bounded,
+//!   text only, never stored). Lines it can't take are shown back with the reason before anything
+//!   starts; when every line is taken, the check starts at once.
+//! - `POST /s/{site}/list-checks`: starts a check of the addresses the preview took.
+//! - `GET /s/{site}/list-checks/{id}`: the results, or how far it has got while it runs.
+//! - `GET /s/{site}/list-checks/{id}/export.csv`: the results as CSV.
+//!
+//! In the hosted app only addresses on the site's own hosts are taken (the same host rules as its
+//! crawl scope), since its access settings and politeness are tied to them; its crawl settings'
+//! paths to skip apply too. A list check counts as a manual crawl against the plan's allowance,
+//! and the cloud caps how many an account starts in an hour and a day.
+
+use askama::Template;
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use codoseo_core::list_check::{CSV_COLUMNS, ListSummary, Verdict, indexability_words};
+use codoseo_core::page::Indexability;
+use codoseo_core::plan::PlanLimits;
+use codoseo_crawler::list::{InputKind, ListRules, ParsedList, Rejection, parse_list};
+use codoseo_crawler::scope::SiteScope;
+use codoseo_store::crawls::ManualWindow;
+use codoseo_store::list_checks::{self, CapWindow, ListCheck, ListStatus, StartCaps, StartOutcome};
+use codoseo_store::sites::Site;
+use serde::Deserialize;
+use time::OffsetDateTime;
+use url::Url;
+use uuid::Uuid;
+
+use crate::auth::{CurrentUser, load_site};
+use crate::config::Mode;
+use crate::crawl_policy::{allowance_phrase, plan_name, until};
+use crate::error::AppError;
+use crate::fmt;
+use crate::layout::{Screen, Shell};
+use crate::render::{Hx, html};
+use crate::routes::audit::site_id;
+use crate::state::AppState;
+
+/// The most addresses one list check takes, whatever the plan.
+pub const HARD_MAX_URLS: u32 = 2_000;
+/// The largest upload, and the most pasted text, read.
+pub const MAX_INPUT_BYTES: usize = 512 * 1024;
+/// The whole request, both fields and the form's framing: a larger body is refused before it is
+/// read.
+const MAX_BODY_BYTES: usize = 2 * MAX_INPUT_BYTES + 64 * 1024;
+/// Rejected lines listed one by one in the preview; the rest are counted.
+const SHOWN_REJECTED: usize = 200;
+/// List checks the history shows: every one a site keeps.
+const HISTORY: i64 = list_checks::KEEP_PER_SITE;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/s/{site}/list-checks", get(index).post(start))
+        .route(
+            "/s/{site}/list-checks/preview",
+            post(preview).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .route("/s/{site}/list-checks/{id}", get(results))
+        .route("/s/{site}/list-checks/{id}/export.csv", get(export))
+}
+
+/// One line the preview didn't take.
+pub struct RejectedView {
+    pub line: usize,
+    pub text: String,
+    pub reason: &'static str,
+    /// What to do about it, or what it repeats.
+    pub hint: String,
+}
+
+/// What the preview made of the input.
+pub struct PreviewView {
+    /// `238 addresses ready to check`.
+    pub ready: String,
+    /// `Check 238 addresses`.
+    pub start_label: String,
+    pub accepted: usize,
+    /// The addresses taken, one per line, posted back by Start.
+    pub accepted_text: String,
+    /// `3 lines can't be checked` and the counts by reason.
+    pub rejected_title: String,
+    pub rejected_counts: Vec<String>,
+    pub rejected: Vec<RejectedView>,
+    /// Rejected lines past those listed.
+    pub rejected_more: usize,
+}
+
+/// One list check in the history, or the one in flight.
+pub struct HistoryRow {
+    pub href: String,
+    /// `2h ago`
+    pub when: String,
+    /// `Dec 2, 14:05 UTC`
+    pub when_full: String,
+    /// `queued`, `running`, `done`, `failed`, for the dot.
+    pub state: &'static str,
+    pub badge_class: &'static str,
+    pub label: &'static str,
+    /// `240 addresses`
+    pub urls: String,
+    /// `212 land on a live page · 20 broken`, or the failure reason.
+    pub detail: String,
+}
+
+#[derive(Template)]
+#[template(path = "list_checks/index.html")]
+pub struct ListIndexPage {
+    pub shell: Shell,
+    pub base: String,
+    pub domain: String,
+    /// `500`: the most addresses one check takes on this plan.
+    pub cap: String,
+    pub max_kb: usize,
+    /// The plan's manual allowance, which a list check uses.
+    pub allowance: Option<String>,
+    /// The textarea's text, after an error.
+    pub text: String,
+    pub error: Option<String>,
+    pub preview: Option<PreviewView>,
+    pub active: Option<HistoryRow>,
+    pub history: Vec<HistoryRow>,
+    /// List checks a site keeps.
+    pub keep: i64,
+}
+
+/// The progress card of a list check in flight, polled every 2 s; the page reloads when it ends.
+#[derive(Template)]
+#[template(path = "list_checks/status.html")]
+pub struct StatusCard {
+    pub poll_url: String,
+    /// `queued` or `running`.
+    pub state: &'static str,
+    pub title: String,
+    pub detail: String,
+    /// 0 to 100.
+    pub pct: u32,
+}
+
+/// One filter above the results.
+pub struct FilterChip {
+    pub label: String,
+    pub count: String,
+    pub href: String,
+    pub active: bool,
+    pub tone: &'static str,
+}
+
+/// One listed address in the results.
+pub struct ResultRow {
+    pub n: i32,
+    pub url: String,
+    pub verdict: String,
+    /// `ok`, `warn`, `err`.
+    pub tone: &'static str,
+    /// The final status, or empty when no response came.
+    pub status: String,
+    pub status_tone: &'static str,
+    /// Each redirect `(status, url)`, then the final response, when it redirected.
+    pub hops: Vec<(String, String)>,
+    /// Where it ended, when that is not the address itself.
+    pub final_url: Option<String>,
+    /// A final response came.
+    pub answered: bool,
+    /// `Yes`, or why not; empty without a final page.
+    pub indexable: String,
+    pub indexable_ok: bool,
+    /// `3`, or empty when the final page was not fetched as HTML.
+    pub issues: String,
+    /// The failing checks' slugs, for the tooltip.
+    pub issues_title: String,
+    pub note: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "list_checks/results.html")]
+pub struct ListResultsPage {
+    pub shell: Shell,
+    pub base: String,
+    pub domain: String,
+    pub id: Uuid,
+    /// `Dec 2, 14:05 UTC`
+    pub started: String,
+    pub urls: String,
+    pub status: Option<StatusCard>,
+    pub failure: Option<String>,
+    /// The summary line, once done.
+    pub summary: Option<String>,
+    pub filters: Vec<FilterChip>,
+    /// The filter's name when one is on.
+    pub filtered: Option<String>,
+    pub rows: Vec<ResultRow>,
+}
+
+fn base_of(site: &Site) -> String {
+    format!("/s/{}", site.id)
+}
+
+/// The most addresses one check takes for `user`: the plan's page cap, at most
+/// [`HARD_MAX_URLS`].
+fn cap_for(user: &CurrentUser) -> u32 {
+    PlanLimits::for_plan(user.account.plan)
+        .max_pages
+        .unwrap_or(HARD_MAX_URLS)
+        .min(HARD_MAX_URLS)
+}
+
+/// What the site's list may hold: its own hosts (with its subdomain setting), outside the paths
+/// its crawl settings skip, up to the cap.
+async fn rules_for(
+    state: &AppState,
+    user: &CurrentUser,
+    site: &Site,
+) -> Result<ListRules, AppError> {
+    let start = Url::parse(&site.start_url).map_err(AppError::internal)?;
+    let settings = codoseo_store::sites::crawl_settings(&state.pool, user.id(), site.id)
+        .await?
+        .unwrap_or_default();
+    Ok(ListRules {
+        scope: Some(SiteScope::new(&start).with_subdomains(settings.subdomains)),
+        base: Some(start),
+        settings,
+        max_urls: cap_for(user) as usize,
+    })
+}
+
+async fn index(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(site): Path<String>,
+) -> Result<Response, AppError> {
+    let site = load_site(&state, &user, site_id(&site)?).await?;
+    render_index(&state, &user, &site, String::new(), None, None).await
+}
+
+async fn render_index(
+    state: &AppState,
+    user: &CurrentUser,
+    site: &Site,
+    text: String,
+    error: Option<String>,
+    preview: Option<PreviewView>,
+) -> Result<Response, AppError> {
+    let base = base_of(site);
+    let checks = list_checks::history(&state.pool, site.id, HISTORY).await?;
+    let now = OffsetDateTime::now_utc();
+    let active = checks
+        .iter()
+        .find(|c| c.is_active())
+        .map(|c| history_row(&base, c, now));
+    let history = checks
+        .iter()
+        .filter(|c| !c.is_active())
+        .map(|c| history_row(&base, c, now))
+        .collect();
+    let shell = Shell::load(state, user, Some(site), Screen::ListChecks).await?;
+    Ok(html(&ListIndexPage {
+        shell,
+        base,
+        domain: site.domain.clone(),
+        cap: fmt::thousands(cap_for(user)),
+        max_kb: MAX_INPUT_BYTES / 1024,
+        allowance: allowance_note(state, site, user).await?,
+        text,
+        error,
+        preview,
+        active,
+        history,
+        keep: list_checks::KEEP_PER_SITE,
+    })?
+    .into_response())
+}
+
+/// `A list check counts as a manual crawl. Free plan: 1 manual crawl a week · available now`;
+/// `None` on plans without an allowance.
+async fn allowance_note(
+    state: &AppState,
+    site: &Site,
+    user: &CurrentUser,
+) -> Result<Option<String>, AppError> {
+    let plan = user.account.plan;
+    let allowance = PlanLimits::for_plan(plan).manual_crawls;
+    let (Some(window), Some(phrase)) = (
+        ManualWindow::for_allowance(allowance),
+        allowance_phrase(allowance),
+    ) else {
+        return Ok(None);
+    };
+    let now = OffsetDateTime::now_utc();
+    let since = now - window.window;
+    let used = codoseo_store::crawls::manual_count_since(&state.pool, site.id, since).await?;
+    let when = if used < window.max {
+        "available now".to_owned()
+    } else {
+        let oldest = codoseo_store::crawls::oldest_manual_since(&state.pool, site.id, since)
+            .await?
+            .unwrap_or(now);
+        format!("next one available {}", until(oldest + window.window - now))
+    };
+    Ok(Some(format!(
+        "A list check counts as a manual crawl. {} plan: {phrase} · {when}",
+        plan_name(plan)
+    )))
+}
+
+fn history_row(base: &str, c: &ListCheck, now: OffsetDateTime) -> HistoryRow {
+    let (state, badge_class, label) = match c.status {
+        ListStatus::Queued => ("queued", "t-warn", "Waiting"),
+        ListStatus::Running => ("running", "t-muted", "Checking"),
+        ListStatus::Done => ("done", "t-ok", "Done"),
+        ListStatus::Failed => ("failed", "t-err", "Failed"),
+    };
+    let detail = match (&c.status, &c.summary, &c.progress) {
+        (ListStatus::Done, Some(s), _) => short_summary(s),
+        (ListStatus::Failed, _, _) => c.failure_reason.clone().unwrap_or_default(),
+        (ListStatus::Running, _, Some(p)) => format!(
+            "{} of {} checked",
+            fmt::thousands(p.done),
+            fmt::thousands(p.total)
+        ),
+        _ => String::new(),
+    };
+    let n = c.url_count;
+    HistoryRow {
+        href: format!("{base}/list-checks/{}", c.id),
+        when: fmt::ago_from(c.created_at, now),
+        when_full: fmt::datetime(c.created_at),
+        state,
+        badge_class,
+        label,
+        urls: format!(
+            "{} address{}",
+            fmt::thousands(n),
+            if n == 1 { "" } else { "es" }
+        ),
+        detail,
+    }
+}
+
+/// `212 live · 20 broken · 8 chains` for the history.
+fn short_summary(s: &ListSummary) -> String {
+    let mut parts = vec![format!("{} live", fmt::thousands(s.live()))];
+    let broken = s.count(Verdict::Broken) + s.count(Verdict::RedirectsToError);
+    if broken > 0 {
+        parts.push(format!("{} broken", fmt::thousands(broken)));
+    }
+    let chains = s.count(Verdict::RedirectChain);
+    if chains > 0 {
+        parts.push(format!(
+            "{} chain{}",
+            fmt::thousands(chains),
+            if chains == 1 { "" } else { "s" }
+        ));
+    }
+    // Chains are among the live ones.
+    let other = s.total.saturating_sub(s.live() + broken);
+    if other > 0 {
+        parts.push(format!("{} other", fmt::thousands(other)));
+    }
+    parts.join(" · ")
+}
+
+/// What the form sent: pasted text and an uploaded file, at most one of them.
+struct Input {
+    text: String,
+    file: Option<(String, InputKind)>,
+}
+
+/// Why a form could not be read: most often a body past [`MAX_BODY_BYTES`], cut off unread.
+fn unreadable() -> String {
+    format!(
+        "The list could not be read. A pasted list or a file can be up to {} KB.",
+        MAX_INPUT_BYTES / 1024
+    )
+}
+
+/// Reads a field up to `MAX_INPUT_BYTES`, refusing past it without reading the rest.
+async fn read_bounded(
+    field: &mut axum::extract::multipart::Field<'_>,
+    what: &str,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(|_| unreadable())? {
+        if bytes.len() + chunk.len() > MAX_INPUT_BYTES {
+            return Err(format!(
+                "The {what} is over {} KB. Split the list and check it in parts.",
+                MAX_INPUT_BYTES / 1024
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Text only: UTF-8 with no NUL byte (a spreadsheet or an image is not a list).
+fn as_text(bytes: Vec<u8>, what: &str) -> Result<String, String> {
+    let text = String::from_utf8(bytes).map_err(|_| {
+        format!("The {what} isn't plain text. Save it as a .txt or .csv file and try again.")
+    })?;
+    if text.contains('\0') {
+        return Err(format!(
+            "The {what} isn't plain text. Save it as a .txt or .csv file and try again."
+        ));
+    }
+    Ok(text)
+}
+
+async fn read_input(mut multipart: Multipart) -> Result<Input, String> {
+    let mut input = Input {
+        text: String::new(),
+        file: None,
+    };
+    while let Some(mut field) = multipart.next_field().await.map_err(|_| unreadable())? {
+        match field.name() {
+            Some("urls") => {
+                let bytes = read_bounded(&mut field, "pasted list").await?;
+                input.text = as_text(bytes, "pasted list")?;
+            }
+            Some("file") => {
+                let name = field.file_name().unwrap_or_default().to_ascii_lowercase();
+                let bytes = read_bounded(&mut field, "file").await?;
+                if bytes.is_empty() && name.is_empty() {
+                    // No file chosen.
+                    continue;
+                }
+                let ext = name.rsplit_once('.').map(|(_, e)| e.to_owned());
+                let kind = match ext.as_deref() {
+                    Some("csv") => InputKind::Csv,
+                    Some("txt" | "text" | "tsv" | "list") | None => InputKind::Lines,
+                    Some(_) => {
+                        return Err("Upload a .txt or .csv file, or paste the list.".to_owned());
+                    }
+                };
+                input.file = Some((as_text(bytes, "file")?, kind));
+            }
+            _ => {}
+        }
+    }
+    Ok(input)
+}
+
+/// The preview of what `parsed` took and didn't.
+fn preview_of(parsed: &ParsedList, domain: &str, cap: u32, subdomains: bool) -> PreviewView {
+    let accepted = parsed.urls.len();
+    let total_rejected = parsed.rejected_total();
+    let lines = |n: usize| {
+        if n == 1 {
+            "1 line".to_owned()
+        } else {
+            format!("{} lines", fmt::thousands(n as i64))
+        }
+    };
+    let rejected = parsed
+        .rejected
+        .iter()
+        .take(SHOWN_REJECTED)
+        .map(|r| RejectedView {
+            line: r.line,
+            text: r.text.clone(),
+            reason: r.why.reason(),
+            hint: hint(r.why, r.first_line, domain, cap, subdomains),
+        })
+        .collect::<Vec<_>>();
+    let rejected_more = total_rejected - rejected.len();
+    PreviewView {
+        ready: match accepted {
+            0 => "No address to check".to_owned(),
+            1 => "1 address ready to check".to_owned(),
+            n => format!("{} addresses ready to check", fmt::thousands(n as i64)),
+        },
+        start_label: match accepted {
+            1 => "Check 1 address".to_owned(),
+            n => format!("Check {} addresses", fmt::thousands(n as i64)),
+        },
+        accepted,
+        accepted_text: parsed
+            .urls
+            .iter()
+            .map(Url::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        rejected_title: format!("{} can't be checked", lines(total_rejected)),
+        rejected_counts: parsed
+            .counts
+            .iter()
+            .map(|(why, n)| format!("{}: {}", why.reason(), fmt::thousands(*n as i64)))
+            .collect(),
+        rejected,
+        rejected_more,
+    }
+}
+
+fn hint(why: Rejection, first: Option<usize>, domain: &str, cap: u32, subdomains: bool) -> String {
+    match why {
+        Rejection::NotThisSite if subdomains => {
+            format!("Only addresses on {domain} and its subdomains can be checked here")
+        }
+        Rejection::NotThisSite => format!("Only addresses on {domain} can be checked here"),
+        Rejection::NotAWebAddress => "Start it with / or https://".to_owned(),
+        Rejection::Duplicate => match first {
+            Some(line) => format!("Same address as line {line}"),
+            None => "Already in the list".to_owned(),
+        },
+        Rejection::OverTheLimit => format!(
+            "One check takes up to {} addresses on your plan",
+            fmt::thousands(cap)
+        ),
+        Rejection::KeptOutBySettings => "Your crawl settings skip this path".to_owned(),
+        Rejection::NoBase => "Start it with / or https://".to_owned(),
+    }
+}
+
+async fn preview(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(site): Path<String>,
+    multipart: Multipart,
+) -> Result<Response, AppError> {
+    let site = load_site(&state, &user, site_id(&site)?).await?;
+    let input = match read_input(multipart).await {
+        Ok(input) => input,
+        Err(e) => return render_index(&state, &user, &site, String::new(), Some(e), None).await,
+    };
+    let has_text = !input.text.trim().is_empty();
+    let (text, kind) = match (has_text, input.file) {
+        (true, Some(_)) => {
+            return render_index(
+                &state,
+                &user,
+                &site,
+                input.text,
+                Some("Paste a list or upload a file, not both. Nothing was checked.".to_owned()),
+                None,
+            )
+            .await;
+        }
+        (_, Some(file)) => file,
+        (true, None) => (input.text, InputKind::Lines),
+        (false, None) => {
+            return render_index(
+                &state,
+                &user,
+                &site,
+                String::new(),
+                Some("Paste some addresses or choose a file first.".to_owned()),
+                None,
+            )
+            .await;
+        }
+    };
+    let rules = rules_for(&state, &user, &site).await?;
+    let parsed = parse_list(&text, kind, &rules);
+    if parsed.rejected_total() == 0 && !parsed.urls.is_empty() {
+        return queue(&state, &user, &site, &parsed).await;
+    }
+    let view = preview_of(
+        &parsed,
+        &site.domain,
+        cap_for(&user),
+        rules.settings.subdomains,
+    );
+    render_index(&state, &user, &site, String::new(), None, Some(view)).await
+}
+
+#[derive(Deserialize)]
+struct StartForm {
+    #[serde(default)]
+    urls: String,
+}
+
+/// Start, from the preview: the addresses it took, checked again.
+async fn start(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(site): Path<String>,
+    axum::Form(form): axum::Form<StartForm>,
+) -> Result<Response, AppError> {
+    let site = load_site(&state, &user, site_id(&site)?).await?;
+    if form.urls.len() > MAX_INPUT_BYTES {
+        return render_index(
+            &state,
+            &user,
+            &site,
+            String::new(),
+            Some(format!(
+                "The list is over {} KB. Split it and check it in parts.",
+                MAX_INPUT_BYTES / 1024
+            )),
+            None,
+        )
+        .await;
+    }
+    let rules = rules_for(&state, &user, &site).await?;
+    let parsed = parse_list(&form.urls, InputKind::Lines, &rules);
+    if parsed.urls.is_empty() || parsed.rejected_total() > 0 {
+        // The settings changed since the preview, or the form was edited: show it again.
+        let view = preview_of(
+            &parsed,
+            &site.domain,
+            cap_for(&user),
+            rules.settings.subdomains,
+        );
+        return render_index(&state, &user, &site, String::new(), None, Some(view)).await;
+    }
+    queue(&state, &user, &site, &parsed).await
+}
+
+/// Queues the check and goes to its page, or shows why it can't start.
+async fn queue(
+    state: &AppState,
+    user: &CurrentUser,
+    site: &Site,
+    parsed: &ParsedList,
+) -> Result<Response, AppError> {
+    let plan = user.account.plan;
+    let allowance = PlanLimits::for_plan(plan).manual_crawls;
+    let caps = match state.config.mode {
+        Mode::Cloud => StartCaps::CLOUD,
+        Mode::SelfHost => StartCaps::NONE,
+    };
+    let urls: Vec<String> = parsed.urls.iter().map(|u| u.as_str().to_owned()).collect();
+    let outcome = list_checks::start(
+        &state.pool,
+        user.id(),
+        site.id,
+        &urls,
+        caps,
+        ManualWindow::for_allowance(allowance),
+    )
+    .await?;
+    let now = OffsetDateTime::now_utc();
+    let refusal = match outcome {
+        StartOutcome::Queued(id) => {
+            return Ok(Redirect::to(&format!("{}/list-checks/{id}", base_of(site))).into_response());
+        }
+        StartOutcome::NotFound => return Err(AppError::NotFound),
+        StartOutcome::Busy => "A list check of this site is already under way. When it finishes, \
+                               you can start the next one."
+            .to_owned(),
+        StartOutcome::AccountCap { window, frees_at } => {
+            let (n, per) = match window {
+                CapWindow::Hour => (list_checks::STARTS_PER_HOUR, "an hour"),
+                CapWindow::Day => (list_checks::STARTS_PER_DAY, "a day"),
+            };
+            format!(
+                "An account can start {n} list checks {per}. The next one is available {}.",
+                until(frees_at - now)
+            )
+        }
+        StartOutcome::LimitReached { frees_at } => {
+            let phrase = allowance_phrase(allowance).unwrap_or_else(|| "manual crawls".to_owned());
+            format!(
+                "A list check counts as a manual crawl, and your {} plan includes {phrase}. The \
+                 next one is available {}.",
+                plan_name(plan),
+                until(frees_at - now)
+            )
+        }
+    };
+    // The list stays in the box, so nothing typed is lost.
+    let text = urls.join("\n");
+    render_index(state, user, site, text, Some(refusal), None).await
+}
+
+#[derive(Deserialize)]
+struct ResultsQuery {
+    verdict: Option<String>,
+    /// `status`: only the progress card (its poll).
+    part: Option<String>,
+}
+
+fn check_id(raw: &str) -> Result<Uuid, AppError> {
+    raw.parse().map_err(|_| AppError::NotFound)
+}
+
+async fn load_check(
+    state: &AppState,
+    user: &CurrentUser,
+    site: &str,
+    id: &str,
+) -> Result<(Site, ListCheck), AppError> {
+    let site = load_site(state, user, site_id(site)?).await?;
+    let check = list_checks::get(&state.pool, site.id, check_id(id)?)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok((site, check))
+}
+
+fn status_card(base: &str, c: &ListCheck) -> Option<StatusCard> {
+    let poll_url = format!("{base}/list-checks/{}?part=status", c.id);
+    match c.status {
+        ListStatus::Queued => Some(StatusCard {
+            poll_url,
+            state: "queued",
+            title: "Waiting for the checker".to_owned(),
+            detail: "It starts as soon as the checker is free, and after any crawl of this site \
+                     that is running."
+                .to_owned(),
+            pct: 0,
+        }),
+        ListStatus::Running => {
+            let p = c.progress.unwrap_or_default();
+            let total = if p.total == 0 {
+                u32::try_from(c.url_count).unwrap_or(0)
+            } else {
+                p.total
+            };
+            Some(StatusCard {
+                poll_url,
+                state: "running",
+                title: "Checking the addresses".to_owned(),
+                detail: format!(
+                    "{} of {} checked",
+                    fmt::thousands(p.done),
+                    fmt::thousands(total)
+                ),
+                pct: (p.done * 100).checked_div(total).unwrap_or(0).min(99),
+            })
+        }
+        ListStatus::Done | ListStatus::Failed => None,
+    }
+}
+
+async fn results(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    hx: Hx,
+    Path((site, id)): Path<(String, String)>,
+    Query(q): Query<ResultsQuery>,
+) -> Result<Response, AppError> {
+    let (site, check) = load_check(&state, &user, &site, &id).await?;
+    let base = base_of(&site);
+    let card = status_card(&base, &check);
+    if q.part.as_deref() == Some("status") && hx.partial() {
+        return Ok(match card {
+            Some(card) => html(&card)?.into_response(),
+            // It ended: the page reloads to show the results.
+            None => (
+                StatusCode::OK,
+                [(
+                    HeaderName::from_static("hx-refresh"),
+                    HeaderValue::from_static("true"),
+                )],
+            )
+                .into_response(),
+        });
+    }
+    let verdict = q.verdict.as_deref().and_then(Verdict::from_slug);
+    let rows = if check.status == ListStatus::Done {
+        list_checks::rows(&state.pool, check.id, verdict).await?
+    } else {
+        Vec::new()
+    };
+    let summary = check
+        .summary
+        .clone()
+        .filter(|_| check.status == ListStatus::Done);
+    let filters = summary
+        .as_ref()
+        .map(|s| filters(&base, check.id, s, verdict))
+        .unwrap_or_default();
+    let shell = Shell::load(&state, &user, Some(&site), Screen::ListChecks).await?;
+    let n = check.url_count;
+    Ok(html(&ListResultsPage {
+        shell,
+        base,
+        domain: site.domain.clone(),
+        id: check.id,
+        started: fmt::datetime(check.created_at),
+        urls: format!(
+            "{} address{}",
+            fmt::thousands(n),
+            if n == 1 { "" } else { "es" }
+        ),
+        status: card,
+        failure: (check.status == ListStatus::Failed)
+            .then(|| check.failure_reason.clone().unwrap_or_default()),
+        summary: summary.as_ref().map(ListSummary::line),
+        filters,
+        filtered: verdict.map(|v| v.filter_label().to_owned()),
+        rows: rows.into_iter().filter_map(result_row).collect(),
+    })?
+    .into_response())
+}
+
+fn filters(base: &str, id: Uuid, s: &ListSummary, on: Option<Verdict>) -> Vec<FilterChip> {
+    let href = format!("{base}/list-checks/{id}");
+    let mut chips = vec![FilterChip {
+        label: "All".to_owned(),
+        count: fmt::thousands(s.total),
+        href: href.clone(),
+        active: on.is_none(),
+        tone: "all",
+    }];
+    for v in Verdict::ALL {
+        let n = s.count(v);
+        if n == 0 {
+            continue;
+        }
+        chips.push(FilterChip {
+            label: v.filter_label().to_owned(),
+            count: fmt::thousands(n),
+            href: format!("{href}?verdict={}", v.slug()),
+            active: on == Some(v),
+            tone: v.tone(),
+        });
+    }
+    chips
+}
+
+fn result_row(r: list_checks::ListRow) -> Option<ResultRow> {
+    let res = r.result?;
+    let mut hops: Vec<(String, String)> = res
+        .hops
+        .iter()
+        .map(|h| (h.status.to_string(), h.url.clone()))
+        .collect();
+    if !hops.is_empty()
+        && let (Some(url), Some(status)) = (&res.final_url, res.final_status)
+    {
+        hops.push((status.to_string(), url.clone()));
+    }
+    let status_tone = match res.final_status {
+        Some(200..=299) => "ok",
+        Some(300..=399) => "warn",
+        Some(_) => "err",
+        None => "none",
+    };
+    let (indexable, indexable_ok) = match res.indexability {
+        Some(Indexability::Indexable) => ("Yes".to_owned(), true),
+        Some(i) => {
+            let why = indexability_words(i).trim_start_matches("Not indexable: ");
+            let mut chars = why.chars();
+            let why = chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+            (why, false)
+        }
+        None => (String::new(), false),
+    };
+    let issues = res.issues.as_ref();
+    Some(ResultRow {
+        n: r.n,
+        verdict: res.verdict_label(),
+        tone: res.verdict.tone(),
+        status: res.final_status.map(|s| s.to_string()).unwrap_or_default(),
+        status_tone,
+        final_url: res.final_url.clone().filter(|u| *u != res.url),
+        answered: res.final_status.is_some(),
+        indexable,
+        indexable_ok,
+        issues: issues.map(|i| i.len().to_string()).unwrap_or_default(),
+        issues_title: issues.map(|i| i.join(", ")).unwrap_or_default(),
+        note: res.note.clone(),
+        hops,
+        url: res.url,
+    })
+}
+
+/// The results as CSV, every row whatever the filter, text cells made safe for spreadsheets.
+async fn export(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((site, id)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    let (site, check) = load_check(&state, &user, &site, &id).await?;
+    if check.status != ListStatus::Done {
+        return Err(AppError::BadRequest(
+            "This list check has no results yet.".to_owned(),
+        ));
+    }
+    let rows = list_checks::rows(&state.pool, check.id, None).await?;
+    let mut w = csv::Writer::from_writer(Vec::with_capacity(rows.len() * 256 + 256));
+    w.write_record(CSV_COLUMNS).map_err(AppError::internal)?;
+    for r in rows {
+        let Some(res) = r.result else { continue };
+        let cells = res.csv_cells();
+        w.write_record(
+            cells
+                .iter()
+                .map(|c| crate::routes::export::text(Some(c.as_str()))),
+        )
+        .map_err(AppError::internal)?;
+    }
+    let body = w.into_inner().map_err(AppError::internal)?;
+    let day = check.created_at.date();
+    let safe: String = site
+        .domain
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let disposition = format!(
+        "attachment; filename=\"{safe}-list-check-{:04}-{:02}-{:02}.csv\"",
+        day.year(),
+        u8::from(day.month()),
+        day.day()
+    );
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/csv; charset=utf-8"),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_str(&disposition).map_err(AppError::internal)?,
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_say_what_to_do() {
+        assert_eq!(
+            hint(Rejection::Duplicate, Some(3), "e.com", 500, false),
+            "Same address as line 3"
+        );
+        assert_eq!(
+            hint(Rejection::NotThisSite, None, "e.com", 500, true),
+            "Only addresses on e.com and its subdomains can be checked here"
+        );
+        assert_eq!(
+            hint(Rejection::OverTheLimit, None, "e.com", 2000, false),
+            "One check takes up to 2,000 addresses on your plan"
+        );
+    }
+
+    #[test]
+    fn the_short_summary_adds_up() {
+        let s = ListSummary {
+            total: 10,
+            verdicts: vec![
+                ("ok".to_owned(), 5),
+                ("redirect_chain".to_owned(), 2),
+                ("broken".to_owned(), 2),
+                ("unreachable".to_owned(), 1),
+            ],
+            not_indexable: 0,
+        };
+        assert_eq!(short_summary(&s), "7 live · 2 broken · 2 chains · 1 other");
+    }
+}

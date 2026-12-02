@@ -3,10 +3,11 @@
 //! per-site secret URL for platforms that cannot send headers (Vercel, Netlify). Only the
 //! secret's SHA-256 hash is stored, one per site; making a new one replaces the old.
 //!
-//! A deploy crawl is a manual crawl (it counts against the plan's manual crawls), and the call is
-//! idempotent: while the site has a crawl queued or running, or a deploy crawl was queued in the
-//! last [`DEDUPE_WINDOW`], the call answers with that crawl instead of queueing another, so a
-//! pipeline that fires twice (a retry, a monorepo with several projects) crawls once.
+//! A deploy crawl is a manual crawl (it counts against the plan's manual crawls, as list checks
+//! do), and the call is idempotent: while the site has a crawl queued or running, or a deploy
+//! crawl was queued in the last [`DEDUPE_WINDOW`], the call answers with that crawl instead of
+//! queueing another, so a pipeline that fires twice (a retry, a monorepo with several projects)
+//! crawls once.
 
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
@@ -14,7 +15,7 @@ use uuid::Uuid;
 
 use crate::accounts::{ACCOUNT_COLUMNS, Account, AccountRow};
 use crate::crawl_queue::CrawlTrigger;
-use crate::crawls::{CrawlStatus, ManualWindow};
+use crate::crawls::{CrawlStatus, MANUAL_STARTS, ManualWindow};
 
 /// A deploy call within this long of the last manual crawl's queueing gets that crawl back.
 pub const DEDUPE_WINDOW: time::Duration = time::Duration::minutes(5);
@@ -71,14 +72,12 @@ pub async fn deploy_crawl(
     }
 
     if let Some(allowance) = allowance {
-        let (used, oldest): (i64, Option<OffsetDateTime>) = sqlx::query_as(
-            "SELECT count(*), min(created_at) FROM crawls \
-             WHERE site_id = $1 AND trigger = 'manual' AND created_at >= $2",
-        )
-        .bind(site_id)
-        .bind(now - allowance.window)
-        .fetch_one(&mut *tx)
-        .await?;
+        let (used, oldest): (i64, Option<OffsetDateTime>) =
+            sqlx::query_as(&format!("SELECT count(*), min(at) FROM {MANUAL_STARTS}"))
+                .bind(site_id)
+                .bind(now - allowance.window)
+                .fetch_one(&mut *tx)
+                .await?;
         if used >= allowance.max {
             let frees_at = oldest.unwrap_or(now) + allowance.window;
             return Ok(DeployOutcome::LimitReached { frees_at });

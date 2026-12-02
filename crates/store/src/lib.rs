@@ -22,6 +22,7 @@ pub mod hash;
 pub mod interest;
 pub mod issues;
 pub mod jobs;
+pub mod list_checks;
 pub mod plans;
 pub mod policy;
 pub mod pool;

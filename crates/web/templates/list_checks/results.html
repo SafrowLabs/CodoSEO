@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="page lc-page">
+  <div class="page-head">
+    <h1>List check</h1>
+    <span class="badge t-muted lc-kind">Not a crawl</span>
+    <span class="chip">{{ urls }}</span>
+    <span class="grow"></span>
+    {% if summary.is_some() %}<a class="btn" href="{{ base }}/list-checks/{{ id }}/export.csv" hx-boost="false" download><svg class="icon"><use href="#i-download"/></svg>Download CSV</a>{% endif %}
+    <a class="btn btn-primary" href="{{ base }}/list-checks">Check another list</a>
+  </div>
+  <p class="page-sub">Started {{ started }} on {{ domain }}. Each address was opened once and its redirects followed to the end. This does not change your audit, scores or alerts.</p>
+
+  {% if let Some(card) = status %}{{ card|safe }}{% endif %}
+  {% if let Some(f) = failure %}<div class="lc-alert" role="alert">This list check could not finish: {{ f }}</div>{% endif %}
+
+  {% if let Some(s) = summary %}
+  <p class="lc-summary">{{ s }}.</p>
+  <nav class="lc-filters" aria-label="Filter by verdict">
+    {% for f in filters %}
+    <a class="lc-filter lc-filter-{{ f.tone }}{% if f.active %} is-on{% endif %}" href="{{ f.href }}"{% if f.active %} aria-current="true"{% endif %}>{{ f.label }}<span class="lc-filter-n">{{ f.count }}</span></a>
+    {% endfor %}
+  </nav>
+  <div class="card lc-results">
+    {% if rows.is_empty() %}
+    <p class="empty-sm">No address here{% if let Some(name) = filtered %} with the verdict {{ name }}{% endif %}.</p>
+    {% else %}
+    <div class="lc-scroll">
+      <table class="lc-table">
+        <thead><tr>
+          <th scope="col" class="lc-n">#</th>
+          <th scope="col">Address and redirects</th>
+          <th scope="col">Verdict</th>
+          <th scope="col" class="lc-r">Status</th>
+          <th scope="col">Ends at</th>
+          <th scope="col">Indexable</th>
+          <th scope="col" class="lc-r">Issues</th>
+        </tr></thead>
+        <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="mono faint lc-n">{{ r.n }}</td>
+          <td class="lc-addr">
+            <span class="mono lc-url">{{ r.url }}</span>
+            {% if !r.hops.is_empty() %}
+            <ol class="lc-hops">
+              {% for (code, url) in r.hops %}<li><span class="mono lc-code">{{ code }}</span><span class="mono lc-hop-url">{{ url }}</span></li>{% endfor %}
+            </ol>
+            {% endif %}
+            {% if let Some(note) = r.note %}<span class="lc-note">{{ note }}</span>{% endif %}
+          </td>
+          <td><span class="badge lc-verdict lc-verdict-{{ r.tone }}">{{ r.verdict }}</span></td>
+          <td class="mono lc-r lc-fs-{{ r.status_tone }}">{{ r.status }}</td>
+          <td class="lc-end">{% if let Some(u) = r.final_url %}<span class="mono lc-url">{{ u }}</span>{% else if r.answered %}<span class="faint">Same address</span>{% endif %}</td>
+          <td>{% if r.indexable_ok %}<span class="c-ok">Yes</span>{% else %}<span class="lc-noindex">{{ r.indexable }}</span>{% endif %}</td>
+          <td class="mono lc-r"{% if !r.issues_title.is_empty() %} title="{{ r.issues_title }}"{% endif %}>{{ r.issues }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
