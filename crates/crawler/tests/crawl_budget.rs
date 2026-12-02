@@ -80,6 +80,74 @@ fn realistic_page(n: usize, i: usize) -> String {
     for k in 0..10 {
         h.push_str(&format!("<img src=\"/img/{i}-{k}.jpg\" alt=\"Image {k}\">"));
     }
+    h.push_str(&realistic_structured_data(i));
+    h.push_str("</body></html>");
+    h
+}
+
+/// The structured data of a large shop's page, as an SEO plugin and the shop write it: a graph
+/// of WebPage, WebSite, Organization and BreadcrumbList, and a Product with offers, a rating
+/// and reviews (one review without a rating, so the page has a problem to report).
+fn realistic_structured_data(i: usize) -> String {
+    format!(
+        r#"<script type="application/ld+json">{{"@context":"https://schema.org","@graph":[
+          {{"@type":"WebPage","@id":"https://example.com/p/{i}","url":"https://example.com/p/{i}","name":"Product {i}",
+            "isPartOf":{{"@id":"https://example.com/#website"}},"breadcrumb":{{"@id":"https://example.com/p/{i}#breadcrumb"}}}},
+          {{"@type":"WebSite","@id":"https://example.com/#website","url":"https://example.com/","name":"Example Shop",
+            "potentialAction":{{"@type":"SearchAction","target":"https://example.com/?s={{q}}","query-input":"required name=q"}}}},
+          {{"@type":"Organization","@id":"https://example.com/#org","name":"Example Shop","url":"https://example.com/",
+            "logo":"https://example.com/logo.png","sameAs":["https://social.example.org/shop"]}},
+          {{"@type":"BreadcrumbList","@id":"https://example.com/p/{i}#breadcrumb","itemListElement":[
+            {{"@type":"ListItem","position":1,"name":"Home","item":"https://example.com/"}},
+            {{"@type":"ListItem","position":2,"name":"Category","item":"https://example.com/c/{c}"}},
+            {{"@type":"ListItem","position":3,"name":"Product {i}"}}]}}]}}</script>
+        <script type="application/ld+json">{{"@context":"https://schema.org","@type":"Product","name":"Product {i}",
+          "image":["https://example.com/img/{i}-0.jpg","https://example.com/img/{i}-1.jpg"],"sku":"SKU{i}",
+          "description":"A product description of a reasonable length for a shop page.",
+          "brand":{{"@type":"Brand","name":"Example Brand"}},
+          "aggregateRating":{{"@type":"AggregateRating","ratingValue":"4.{r}","reviewCount":"{n}"}},
+          "review":[{{"@type":"Review","author":{{"@type":"Person","name":"A buyer"}},"reviewRating":{{"@type":"Rating","ratingValue":"5"}},"reviewBody":"Good."}},
+                    {{"@type":"Review","author":{{"@type":"Person","name":"Another buyer"}},"reviewBody":"Fine."}}],
+          "offers":{{"@type":"Offer","price":"{i}.99","priceCurrency":"USD","availability":"https://schema.org/InStock",
+            "url":"https://example.com/p/{i}","priceValidUntil":"2027-12-31"}}}}</script>"#,
+        c = i % 40,
+        r = i % 10,
+        n = 10 + i % 500,
+    )
+}
+
+/// A page that maxes out the structured data limits: 1 MB of JSON-LD (four blocks just under
+/// the 256 KB a block may be) of items with 120 made-up properties each, named after the page so
+/// no two pages' reports are alike, and 400 Microdata items more, so every item limit and the
+/// reports' size are at their most.
+fn structured_hostile_page(i: usize) -> String {
+    let mut h = String::from("<!doctype html><html><head><title>Structured</title>");
+    for b in 0..4 {
+        h.push_str(
+            r#"<script type="application/ld+json">{"@context":"https://schema.org","@graph":["#,
+        );
+        for item in 0..24 {
+            if item > 0 {
+                h.push(',');
+            }
+            h.push_str(&format!(r#"{{"@type":"Prodcut{i}x{b}x{item}","name":"x""#));
+            for k in 0..120 {
+                h.push_str(&format!(r#","p{i}x{b}x{item}x{k}{}":"v""#, "q".repeat(60)));
+            }
+            h.push('}');
+        }
+        h.push_str("]}</script>");
+    }
+    h.push_str("</head><body>");
+    for k in 0..5 {
+        h.push_str(&format!("<a href=\"/s/{}/n\">next</a>", i * 5 + k + 1));
+    }
+    for item in 0..400 {
+        h.push_str(&format!(
+            r#"<div itemscope itemtype="https://schema.org/Thing"><span itemprop="u{i}x{item}{}">v</span></div>"#,
+            "z".repeat(90)
+        ));
+    }
     h.push_str("</body></html>");
     h
 }
@@ -153,7 +221,9 @@ async fn site(n: usize, hostile: bool) -> TestServer {
         if path.starts_with("/img/") || path.starts_with("/i/") {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let body = if hostile {
+        let body = if path.starts_with("/s/") {
+            structured_hostile_page(i)
+        } else if hostile {
             hostile_page(i)
         } else {
             realistic_page(n, i)
@@ -166,6 +236,8 @@ async fn site(n: usize, hostile: bool) -> TestServer {
 /// Bytes kept, by structure.
 struct Kept {
     pages: usize,
+    /// The crawl's structured data items: references and distinct reports.
+    structured: usize,
     page_max: usize,
     page_p99: usize,
     links: usize,
@@ -181,7 +253,15 @@ fn kept(out: &CrawlOutput) -> Kept {
             .iter()
             .map(|a| a.capacity() + std::mem::size_of::<String>())
             .sum::<usize>();
+    let structured = out.structured.items.len() * std::mem::size_of::<(u32, u32)>()
+        + out
+            .structured
+            .distinct
+            .iter()
+            .map(|r| r.retained_bytes())
+            .sum::<usize>();
     Kept {
+        structured,
         pages: sizes.iter().sum(),
         page_max: sizes.last().copied().unwrap_or(0),
         page_p99: sizes
@@ -208,7 +288,8 @@ fn measure(n: usize, max_pages: u32, hostile: bool) -> (CrawlOutput, Kept, usize
     let pages = out.pages.len().max(1);
     println!(
         "{}: {} pages, stop {:?}; page records {} B/page (p99 {} B, max {} B); \
-         link graph {} B/page ({} edges); counted {} B/page; peak heap {} B/page ({:.1} MB), \
+         link graph {} B/page ({} edges); structured data {} B/page ({} items, {} distinct); \
+         counted {} B/page; peak heap {} B/page ({:.1} MB), \
          {:.2}x counted",
         if hostile { "hostile" } else { "realistic" },
         out.pages.len(),
@@ -218,6 +299,9 @@ fn measure(n: usize, max_pages: u32, hostile: bool) -> (CrawlOutput, Kept, usize
         k.page_max,
         k.links / pages,
         out.links.edges.len(),
+        k.structured / pages,
+        out.structured.items.len(),
+        out.structured.distinct.len(),
         out.retained_bytes as usize / pages,
         peak / pages,
         peak as f64 / 1_048_576.0,
@@ -396,4 +480,49 @@ fn link_graph_edges_past_the_cap_are_counted_not_kept() {
     assert!(out.links.edges.len() as u64 <= cap);
     assert!(out.dropped.edges > 0);
     assert_eq!(out.pages.len(), n);
+}
+
+#[test]
+fn structured_data_at_its_limits_is_counted_and_bounded() {
+    use codoseo_core::output::StructuredItems;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let srv = rt.block_on(site(1_000_000, true));
+    let allowance: u64 = 24 * 1024 * 1024;
+    let mut c = cfg(srv.url("/s/0/n"), 400);
+    c.limits.max_bytes = Some(allowance);
+    c.politeness.per_site_connections = 2;
+    let (out, peak) = run(c);
+    let k = kept(&out);
+    println!(
+        "structured data at its limits, {} MB allowance: {} pages, stop {:?}, structured {} B \
+         ({} items, {} distinct, {} dropped), counted {} B, peak heap {} B",
+        allowance / 1_048_576,
+        out.pages.len(),
+        out.stop,
+        k.structured,
+        out.structured.items.len(),
+        out.structured.distinct.len(),
+        out.structured.dropped,
+        out.retained_bytes,
+        peak
+    );
+    // Every page had the most structured data a page can have.
+    assert!(out.pages.len() > 10);
+    assert!(out.pages.iter().all(|p| p.fields.structured.items >= 20));
+    // The reports are counted, and bounded by their own cap whatever the pages hold.
+    assert!(k.structured <= StructuredItems::MAX_DISTINCT_BYTES + 400 * 20 * 8 + 1024 * 1024);
+    assert!(out.retained_bytes as usize >= k.structured);
+    // The crawl either stopped at its allowance or stayed under it.
+    match out.stop {
+        StopReason::SizeLimit => assert!(out.retained_bytes <= allowance + 2 * 1024 * 1024),
+        _ => assert!(out.retained_bytes <= allowance),
+    }
+    assert!(
+        peak < 3 * allowance as usize,
+        "peak {} MB",
+        peak / 1_048_576
+    );
 }
