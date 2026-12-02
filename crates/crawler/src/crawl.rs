@@ -19,9 +19,8 @@ use codoseo_core::access::AccessScope;
 use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
-    Dropped, MAX_EDGES_PER_PAGE,
-    CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, Progress,
-    RobotsIgnored, SiteSignals, StopReason,
+    CrawlOutput, Dropped, Edge, LinkGraph, LiveFiles, LivePhase, MAX_EDGES_PER_PAGE, OutboundKind,
+    OutboundReport, Progress, RobotsIgnored, SiteSignals, StopReason,
 };
 use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::sitemap::SitemapFile;

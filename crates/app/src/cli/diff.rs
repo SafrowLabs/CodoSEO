@@ -60,7 +60,7 @@ fn stop_words(stop: &StopReason) -> String {
         StopReason::Completed => "completed".to_owned(),
         StopReason::PageLimit => "page limit".to_owned(),
         StopReason::TimeLimit => "time limit".to_owned(),
-        StopReason::SizeLimit => "size limit".to_owned(),
+        StopReason::SizeLimit => "stopped early (size)".to_owned(),
         StopReason::Unreachable(why) => format!("site unreachable: {}", clean(why)),
         StopReason::Blocked(why) => format!("blocked: {}", clean(why)),
         StopReason::RobotsBlocked => "blocked by robots.txt".to_owned(),

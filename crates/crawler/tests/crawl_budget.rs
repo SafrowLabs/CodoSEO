@@ -61,14 +61,18 @@ fn realistic_page(n: usize, i: usize) -> String {
     }
     h.push_str("</head><body><h1>Product page heading</h1>");
     for k in 0..20 {
-        h.push_str(&format!("<h2>Section heading number {k} of a longer page here</h2>"));
+        h.push_str(&format!(
+            "<h2>Section heading number {k} of a longer page here</h2>"
+        ));
     }
     for k in 0..300 {
         let to = (i * 31 + k * 7 + 1) % n;
         h.push_str(&format!("<a href=\"/p/{to}\">Category link {k}</a>"));
     }
     for k in 0..50 {
-        h.push_str(&format!("<a href=\"https://partner{k}.example.org/item\">Partner {k}</a>"));
+        h.push_str(&format!(
+            "<a href=\"https://partner{k}.example.org/item\">Partner {k}</a>"
+        ));
     }
     for k in 0..10 {
         h.push_str(&format!("<img src=\"/img/{i}-{k}.jpg\" alt=\"Image {k}\">"));
@@ -93,8 +97,14 @@ fn hostile_page(i: usize) -> String {
          <link rel=\"canonical\" href=\"/{long}c{i}\">"
     );
     for k in 0..20 {
-        h.push_str(&format!("<meta name=\"robots\" content=\"{}{k}\">", "r".repeat(1100)));
-        h.push_str(&format!("<meta name=\"googlebot\" content=\"{}{k}\">", "g".repeat(1100)));
+        h.push_str(&format!(
+            "<meta name=\"robots\" content=\"{}{k}\">",
+            "r".repeat(1100)
+        ));
+        h.push_str(&format!(
+            "<meta name=\"googlebot\" content=\"{}{k}\">",
+            "g".repeat(1100)
+        ));
     }
     for k in 0..250 {
         h.push_str(&format!(
@@ -104,13 +114,24 @@ fn hostile_page(i: usize) -> String {
     }
     h.push_str("</head><body>");
     for _ in 0..60 {
-        h.push_str(&format!("<h1>{}</h1><h2>{}</h2>", "1".repeat(400), "2".repeat(400)));
+        h.push_str(&format!(
+            "<h1>{}</h1><h2>{}</h2>",
+            "1".repeat(400),
+            "2".repeat(400)
+        ));
     }
     for k in 0..5000 {
-        h.push_str(&format!("<a href=\"/x/{i}{k}/{}\">{}</a>", "p".repeat(400), "a".repeat(250)));
+        h.push_str(&format!(
+            "<a href=\"/x/{i}{k}/{}\">{}</a>",
+            "p".repeat(400),
+            "a".repeat(250)
+        ));
     }
     for k in 0..500 {
-        h.push_str(&format!("<img src=\"/i/{i}/{k}/{}\" alt=\"\">", "q".repeat(1000)));
+        h.push_str(&format!(
+            "<img src=\"/i/{i}/{k}/{}\" alt=\"\">",
+            "q".repeat(1000)
+        ));
     }
     h.push_str("</body></html>");
     h
@@ -183,7 +204,8 @@ fn measure(n: usize, max_pages: u32, hostile: bool) -> (CrawlOutput, Kept, usize
     let pages = out.pages.len().max(1);
     println!(
         "{}: {} pages, stop {:?}; page records {} B/page (p99 {} B, max {} B); \
-         link graph {} B/page ({} edges); peak heap {} B/page ({:.1} MB)",
+         link graph {} B/page ({} edges); counted {} B/page; peak heap {} B/page ({:.1} MB), \
+         {:.2}x counted",
         if hostile { "hostile" } else { "realistic" },
         out.pages.len(),
         out.stop,
@@ -192,8 +214,10 @@ fn measure(n: usize, max_pages: u32, hostile: bool) -> (CrawlOutput, Kept, usize
         k.page_max,
         k.links / pages,
         out.links.edges.len(),
+        out.retained_bytes as usize / pages,
         peak / pages,
-        peak as f64 / 1_048_576.0
+        peak as f64 / 1_048_576.0,
+        peak as f64 / out.retained_bytes.max(1) as f64
     );
     (out, k, peak)
 }
@@ -208,5 +232,150 @@ fn measure_a_realistic_site() {
 #[test]
 #[ignore = "a measurement; run with --ignored --nocapture"]
 fn measure_a_hostile_site() {
-    measure(1_000_000, 300, true);
+    // 2,000 pages: a 128 MB allowance, so the fixed per-connection memory (bodies being read and
+    // parsed) is small beside it.
+    let (out, _, _) = measure(1_000_000, 2000, true);
+    assert_eq!(out.stop, StopReason::SizeLimit);
+}
+
+fn run(cfg: CrawlConfig) -> (CrawlOutput, usize) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    PEAK.reset_peak_usage();
+    let base = PEAK.current_usage();
+    let out = rt.block_on(crawl(cfg, |_| {})).unwrap();
+    (out, PEAK.peak_usage().saturating_sub(base))
+}
+
+#[test]
+fn a_hostile_site_stops_at_the_size_limit_and_keeps_its_pages() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let srv = rt.block_on(site(1_000_000, true));
+    let allowance: u64 = 24 * 1024 * 1024;
+    let mut c = cfg(srv.url("/x/0/start"), 10_000);
+    c.limits.max_bytes = Some(allowance);
+    // The hosted crawl's own pace: two connections.
+    c.politeness.per_site_connections = 2;
+    let (out, peak) = run(c);
+    assert_eq!(out.stop, StopReason::SizeLimit);
+    assert!(out.stop.crawl_ran(), "a size-limit stop is a crawl that ran");
+    assert!(!out.stop.is_complete(), "and not a complete one");
+    assert!(out.pages.len() > 10, "{} pages kept", out.pages.len());
+    // It stops at the first page past the allowance: at most one hostile page over.
+    assert!(
+        out.retained_bytes <= allowance + 2 * 1024 * 1024,
+        "{} bytes counted",
+        out.retained_bytes
+    );
+    // The real heap stays within a small multiple of it (bodies being read add a fixed amount).
+    assert!(peak < 3 * allowance as usize, "peak {} MB", peak / 1_048_576);
+    println!(
+        "hostile, {} MB allowance: {} pages, counted {} B, peak heap {} B",
+        allowance / 1_048_576,
+        out.pages.len(),
+        out.retained_bytes,
+        peak
+    );
+}
+
+#[test]
+#[ignore = "10,000 pages; run with --ignored"]
+fn a_realistic_site_at_the_pro_cap_stays_well_under_its_allowance() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let srv = rt.block_on(site(12_000, false));
+    let c = cfg(srv.url("/p/0"), 10_000);
+    let allowance = c.limits.byte_allowance();
+    let (out, peak) = run(c);
+    assert_eq!(out.stop, StopReason::PageLimit);
+    assert_eq!(out.pages.len(), 10_000);
+    println!(
+        "realistic at the Pro cap: counted {} MB of a {} MB allowance, peak heap {} MB",
+        out.retained_bytes / 1_048_576,
+        allowance / 1_048_576,
+        peak / 1_048_576
+    );
+    assert!(out.retained_bytes * 3 < allowance, "less than a third of it");
+}
+
+#[test]
+fn an_ordinary_site_is_crawled_as_before() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let srv = rt.block_on(
+        codoseo_testkit::SiteBuilder::new()
+            .html("/", "Home", &["/a", "/b"])
+            .html("/a", "A", &["/b"])
+            .html("/b", "B", &[])
+            .start(),
+    );
+    let (out, _) = run(cfg(srv.url("/"), 500));
+    assert_eq!(out.stop, StopReason::Completed);
+    assert_eq!(out.pages.len(), 3);
+    assert!(out.dropped.is_empty());
+    assert!(out.retained_bytes > 0 && out.retained_bytes < 64 * 1024);
+    let json = serde_json::to_string(&out).unwrap();
+    for field in ["dropped", "retained_bytes", "size_limit"] {
+        assert!(!json.contains(field), "{field} in an ordinary crawl's output");
+    }
+}
+
+#[test]
+fn robots_txt_sitemap_lines_past_the_cap_are_counted_not_followed() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut robots = String::from("User-agent: *\nAllow: /\n");
+    for i in 0..60 {
+        robots.push_str(&format!("Sitemap: /sitemap-{i}.xml\n"));
+    }
+    let srv = rt.block_on(
+        codoseo_testkit::SiteBuilder::new()
+            .robots(200, &robots)
+            .html("/", "Home", &[])
+            .start(),
+    );
+    let (out, _) = run(cfg(srv.url("/"), 50));
+    assert_eq!(
+        out.dropped.sitemap_seeds,
+        (60 - codoseo_core::output::MAX_SITEMAP_SEEDS) as u32
+    );
+    assert_eq!(srv.path_hits("/sitemap-55.xml"), 0);
+    assert_eq!(srv.path_hits("/sitemap-0.xml"), 1);
+}
+
+#[test]
+fn link_graph_edges_past_the_cap_are_counted_not_kept() {
+    // 1,200 pages that each link to all the others: 1.44 million links between crawled pages,
+    // past the cap of 1,000 per page of a 1,200-page crawl.
+    let n = 1200;
+    let router = axum::Router::new().fallback(axum::routing::any(move |uri: Uri| async move {
+        let i: usize = uri.path().trim_start_matches("/p/").parse().unwrap_or(0);
+        let mut h = format!("<!doctype html><html><head><title>P {i}</title></head><body>");
+        for k in 0..n {
+            h.push_str(&format!("<a href=\"/p/{k}\">{k}</a>"));
+        }
+        h.push_str("</body></html>");
+        ([(header::CONTENT_TYPE, "text/html")], h).into_response()
+    }));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let srv = rt.block_on(TestServer::start(router));
+    let (out, _) = run(cfg(srv.url("/p/0"), n as u32));
+    let cap = n as u64 * codoseo_core::output::MAX_EDGES_PER_PAGE;
+    assert!(out.links.edges.len() as u64 <= cap);
+    assert!(out.dropped.edges > 0);
+    assert_eq!(out.pages.len(), n);
 }

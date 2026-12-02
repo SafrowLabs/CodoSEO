@@ -388,6 +388,9 @@ async fn run_one_crawl(
             max_duration,
             llms_link_checks: limits.llms_link_checks,
             outbound_checks: limits.outbound_checks,
+            // What the crawl may keep in memory: never more than a quarter of the worker's
+            // budget (`budget::crawl_allowance`).
+            max_bytes: Some(crate::worker::budget::crawl_allowance(max_pages, budget)),
             ..CrawlLimits::default()
         },
         // The settings may slow the crawl down, never speed it up.
@@ -548,10 +551,21 @@ async fn run_one_crawl(
     let must_work = site_policy.must_work_changes(&out, &report, previous.as_ref());
     let mut changes = match previous {
         Some(prev) => {
-            let curr = codoseo_core::snapshot::Snapshot::from_output(&out);
+            // The pages move into the snapshot for the diff and back after, rather than being
+            // copied: with the previous crawl's pages also loaded, a copy would hold three crawls'
+            // pages at once.
+            let curr = codoseo_core::snapshot::Snapshot {
+                origin: out.origin.clone(),
+                stop: out.stop.clone(),
+                pages: std::mem::take(&mut out.pages),
+                robots: out.robots.clone(),
+                sitemap: out.sitemap.clone(),
+            };
             // Key pages: the origin, the top 20 by inlinks and the pages the user starred.
             let key = key_pages(&curr, starred);
-            diff(&prev, &curr, &key)
+            let changes = diff(&prev, &curr, &key);
+            out.pages = curr.pages;
+            changes
         }
         None => Vec::new(),
     };

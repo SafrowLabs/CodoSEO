@@ -1793,3 +1793,57 @@ async fn a_page_that_is_not_an_image_is_never_kept_as_the_icon() {
         None
     );
 }
+
+/// A site whose every page links to thousands of fresh pages with long addresses and loads
+/// hundreds of long resource addresses: far more data per page than any normal site.
+async fn data_heavy_site() -> codoseo_testkit::TestServer {
+    use axum::http::{StatusCode, Uri, header};
+    use axum::response::IntoResponse;
+    let router = axum::Router::new().fallback(axum::routing::any(|uri: Uri| async move {
+        let path = uri.path().to_owned();
+        if path.starts_with("/i/") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let mut h = String::from("<!doctype html><html lang=\"en\"><head><title>Heavy</title>");
+        h.push_str("<meta name=\"description\" content=\"A page with far too much on it.\">");
+        h.push_str("</head><body><h1>Heavy</h1>");
+        for k in 0..3000 {
+            h.push_str(&format!("<a href=\"{path}/{k}{}\">{k}</a>", "p".repeat(600)));
+        }
+        for k in 0..400 {
+            h.push_str(&format!("<img src=\"/i/{path}{k}{}\" alt=\"\">", "q".repeat(1500)));
+        }
+        h.push_str("</body></html>");
+        ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], h).into_response()
+    }));
+    codoseo_testkit::TestServer::start(router).await
+}
+
+#[tokio::test]
+async fn a_crawl_past_its_size_limit_ends_as_a_finished_crawl_with_its_pages() {
+    let db = TestDb::new().await;
+    let server = data_heavy_site().await;
+    // Free: 500 pages, so a 32 MB allowance.
+    let site = seed_owned_site(&db, server.url("/s").as_str(), "free").await;
+    let crawl = run_crawl_with(&db, site, CrawlTrigger::Manual, &fast_probes()).await;
+    assert_eq!(crawl_status(&db, crawl).await, "done");
+    let (stop, failure, pages): (serde_json::Value, Option<String>, i64) = sqlx::query_as(
+        "SELECT summary->'stop_reason', failure_reason, \
+           (SELECT count(*) FROM pages WHERE crawl_id = c.id) FROM crawls c WHERE id = $1",
+    )
+    .bind(crawl)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stop, json!({"kind": "size_limit"}));
+    assert_eq!(failure, None);
+    assert!(pages > 5 && pages < 500, "{pages} pages kept");
+    // Not a failure: no "couldn't reach your site" alert.
+    let unreachable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE payload->>'unreachable' IS NOT NULL",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(unreachable, 0);
+}

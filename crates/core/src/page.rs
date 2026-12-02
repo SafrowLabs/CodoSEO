@@ -310,7 +310,11 @@ impl PageRecord {
         std::mem::size_of::<PageRecord>()
             + url(&self.url)
             + self.redirect_chain.capacity() * std::mem::size_of::<(u16, Url)>()
-            + self.redirect_chain.iter().map(|(_, u)| url(u)).sum::<usize>()
+            + self
+                .redirect_chain
+                .iter()
+                .map(|(_, u)| url(u))
+                .sum::<usize>()
             + self.redirect_target.as_ref().map_or(0, url)
             + opt(&self.content_type)
             + opt(&f.title)
@@ -324,7 +328,11 @@ impl PageRecord {
                 .map(|(l, u)| l.capacity() + url(u))
                 .sum::<usize>()
             + (f.h1.capacity() + f.h2.capacity()) * std::mem::size_of::<String>()
-            + f.h1.iter().chain(&f.h2).map(String::capacity).sum::<usize>()
+            + f.h1
+                .iter()
+                .chain(&f.h2)
+                .map(String::capacity)
+                .sum::<usize>()
             + opt(&f.og.title)
             + opt(&f.og.description)
             + opt(&f.og.image)
