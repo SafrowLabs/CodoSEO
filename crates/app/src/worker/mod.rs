@@ -1,7 +1,7 @@
 //! The crawl worker: claims queued crawls from Postgres, runs them end to end (crawl → checks
 //! → site policy → diff → synthetic probes → finalize), and drains in-flight work on shutdown.
 
-pub(crate) mod access;
+pub mod access;
 pub mod budget;
 pub mod live;
 pub mod probes;

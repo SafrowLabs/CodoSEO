@@ -32,7 +32,7 @@ const CHECK_BUDGET: Duration = Duration::from_secs(30);
 
 /// The access settings this crawl of `site_id` uses; the default (nothing) when there are none,
 /// when they can't be read, or when the cloud can't confirm the site's owner.
-pub(crate) async fn for_crawl(
+pub async fn for_crawl(
     pool: &PgPool,
     key: Option<&AccessKey>,
     site_id: uuid::Uuid,

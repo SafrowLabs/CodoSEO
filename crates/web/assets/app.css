@@ -2032,8 +2032,10 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 /* Crawl settings, Access: getting into a site that isn't public yet, and proving it's yours. */
 .cs-acc { display: flex; flex-direction: column; gap: 12px; margin-top: 28px; scroll-margin-top: 16px; }
 .cs-acc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.cs-acc-head > div { flex: 1 1 320px; min-width: 0; }
 .cs-acc-title { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; margin: 0; }
 .cs-acc-status { margin-top: 3px; }
+.cs-acc-note { margin-top: 4px; }
 .cs-acc-verify { border-color: color-mix(in oklab, var(--warn) 35%, var(--line)); }
 .cs-acc-verify.is-verified { border-color: var(--line); }
 .cs-acc-verify .card-title { display: flex; align-items: center; gap: 8px; }

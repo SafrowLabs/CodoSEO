@@ -191,9 +191,7 @@ fn parse(fields: &[(String, String)], saved: &Credentials) -> Parsed {
         basic_auth,
         headers,
     };
-    if errors.is_empty()
-        && let Err(e) = credentials.validate()
-    {
+    if let Err(e) = credentials.validate() {
         errors.extend(e);
     }
     Parsed {

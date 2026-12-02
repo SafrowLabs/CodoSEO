@@ -122,6 +122,7 @@
           <div>
             <h2 class="cs-acc-title" id="h-cs-access">Access: sites that aren't public yet</h2>
             <p class="pol-desc">For a staging or preview site behind a password, a protection page or a robots.txt that blocks every robot. Audit it before launch, then switch these off.</p>
+            <p class="pol-desc cs-acc-note">While these settings are on, our AI bot checks use the password and headers too, so on a staging site the AI access results describe staging, not production.</p>
           </div>
           <span class="badge cs-acc-status {% if access.status_tone == "ok" %}t-ok{% else if access.status_tone == "warn" %}t-warn{% else %}t-muted{% endif %}">{{ access.status }}</span>
         </div>
@@ -143,7 +144,7 @@
             </ol>
             {% endif %}
             {% if let Some(e) = access.check_error %}<p class="cs-acc-error" role="alert">{% if let Some(when) = access.checked_ago %}Last check {{ when }}: {% endif %}{{ e }}</p>{% endif %}
-            <form class="cs-acc-checkform" method="post" action="{{ base }}/crawl-settings/verify">
+            <form class="cs-acc-checkform" method="post" action="{{ base }}/crawl-settings/verify#access">
               <button class="btn" type="submit"><svg class="icon"><use href="#i-refresh"/></svg>Check now</button>
               {% if let Some(when) = access.checked_ago %}<span class="pol-save-note">Last checked {{ when }}.</span>{% endif %}
             </form>
@@ -155,14 +156,15 @@
 
         {% if access.unreadable %}<div class="pol-errors" role="alert"><b>Your saved username, password and headers can't be read any more</b> (the server's secret key changed). Enter them again and save.</div>{% endif %}
 
-        <form id="cs-access-form" class="pol-form" method="post" action="{{ base }}/crawl-settings/access" autocomplete="off">
+        {% if access.has_errors() %}<p class="cs-acc-error" role="alert">Nothing was saved. Fix the fields marked below. For your safety, passwords and header values you typed are not shown again: enter them again before saving.</p>{% endif %}
+        <form id="cs-access-form" class="pol-form" method="post" action="{{ base }}/crawl-settings/access#access" autocomplete="off">
           <div class="stack">
             <section class="card pol-purpose" aria-labelledby="h-cs-auth">
               <div class="aia-purpose-main">
                 <div class="aia-purpose-text">
                   <h3 class="card-title" id="h-cs-auth">Password protection</h3>
                   <p>The username and password your browser asks for when you open the site (HTTP basic auth). We send them only to {{ access.host }}{% if !access.host.starts_with("www.") %} and www.{{ access.host }}{% endif %}, never to other sites.</p>
-                  <p class="cs-example">Example: username <code>preview</code>, password <code>launch-2026</code></p>
+                  <p class="cs-example">Example: username <code>preview</code>, password <code>open-sesame</code></p>
                 </div>
               </div>
               <div class="pol-fields">
