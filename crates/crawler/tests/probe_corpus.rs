@@ -728,6 +728,7 @@ fn crawl_of(site: &TestSite, paths: &[&str], robots: &str) -> CrawlOutput {
         stop: StopReason::Completed,
         duration_ms: 1,
         signals: SiteSignals::default(),
+        skipped_by_settings: 0,
     }
 }
 

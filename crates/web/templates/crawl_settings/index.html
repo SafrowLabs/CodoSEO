@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="page pol cs">
+  <header class="pol-head">
+    <div class="pol-head-text">
+      <div class="pol-domain">{{ domain }}</div>
+      <h1>Crawl settings</h1>
+      <p class="page-sub">Choose which pages we crawl and how fast. Skip pages that use up your page allowance without telling you anything new, like search results, carts and endless filter combinations. Changes take effect on the next crawl; results you already have stay as they are.</p>
+    </div>
+    <div class="pol-actions">
+      <button class="btn btn-primary" type="submit" form="cs-form"><svg class="icon"><use href="#i-check"/></svg>Save settings</button>
+    </div>
+  </header>
+
+  <div class="pol-bar">
+    <nav class="aia-tabbar pol-tabs" aria-label="Site settings">
+      <a class="aia-tab" href="{{ base }}/policy?tab=seo">SEO rules</a>
+      <a class="aia-tab" href="{{ base }}/policy?tab=ai">AI rules</a>
+      <a class="aia-tab" href="{{ base }}/crawl-settings" aria-current="page">Crawl settings</a>
+    </nav>
+    <span class="grow"></span>
+    <span class="pol-compared">{% if custom %}Your settings apply to every crawl of this site{% else %}Using the defaults: the whole site, 5 pages a second{% endif %}</span>
+  </div>
+
+  {% if !valid %}
+  <div class="pol-errors" role="alert"><b>These settings can't be saved yet.</b> Fix the fields marked below. Nothing was changed.</div>
+  {% endif %}
+
+  <div class="pol-grid">
+    <div class="pol-main">
+      <form id="cs-form" class="pol-form" method="post" action="{{ base }}/crawl-settings">
+        <div class="stack">
+          <section class="card pol-purpose" aria-labelledby="h-cs-exclude">
+            <div class="aia-purpose-main">
+              <div class="aia-purpose-text">
+                <h2 class="card-title" id="h-cs-exclude">Skip these pages</h2>
+                <p>We never open a page whose address matches a line here, and skipped pages don't count toward your page allowance. One path per line; <code>*</code> stands for anything.</p>
+                <p class="cs-example">Example: <code>/search</code> and <code>/cart/*</code></p>
+              </div>
+            </div>
+            <div class="pol-fields">
+              <label class="pol-field pol-field-grow" for="cs-exclude"><span>Paths to skip, one per line (up to {{ max_patterns }})</span><textarea class="input mono pol-textarea" id="cs-exclude" name="exclude" rows="4" placeholder="/search&#10;/cart/*" spellcheck="false"{% if !form.exclude_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-exclude-err"{% endif %}>{{ form.exclude }}</textarea></label>
+            </div>
+            {% if !form.exclude_errors.is_empty() %}<div id="cs-exclude-err">{% for e in form.exclude_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
+          </section>
+
+          <section class="card pol-purpose" aria-labelledby="h-cs-include">
+            <div class="aia-purpose-main">
+              <div class="aia-purpose-text">
+                <h2 class="card-title" id="h-cs-include">Only crawl these pages</h2>
+                <p>Leave this empty to crawl the whole site. Add paths to crawl only the pages that match them. Your start page is always opened so we can find links.</p>
+                <p class="cs-example">Example: <code>/blog/*</code></p>
+              </div>
+            </div>
+            <div class="pol-fields">
+              <label class="pol-field pol-field-grow" for="cs-include"><span>Paths to keep to, one per line (up to {{ max_patterns }})</span><textarea class="input mono pol-textarea" id="cs-include" name="include" rows="3" placeholder="/blog/*" spellcheck="false"{% if !form.include_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-include-err"{% endif %}>{{ form.include }}</textarea></label>
+            </div>
+            {% if !form.include_errors.is_empty() %}<div id="cs-include-err">{% for e in form.include_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
+          </section>
+
+          <section class="card pol-purpose" aria-labelledby="h-cs-depth">
+            <div class="aia-purpose-main">
+              <div class="aia-purpose-text">
+                <h2 class="card-title" id="h-cs-depth">How many clicks deep</h2>
+                <p>How far from your start page we follow links. With 3, we open the pages your start page links to, the pages they link to, and one step further. Pages listed in your sitemap are still checked.</p>
+                <p class="cs-example">Example: <code>3</code>. Leave it empty for no limit.</p>
+              </div>
+              <label class="pol-field" for="cs-depth"><span>Clicks</span><input class="input mono pol-input-sm cs-depth" id="cs-depth" name="depth" type="number" inputmode="numeric" min="1" max="{{ max_depth }}" value="{{ form.depth }}" placeholder="No limit" autocomplete="off"{% if !form.depth_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-depth-err"{% endif %}></label>
+            </div>
+            {% if !form.depth_errors.is_empty() %}<div id="cs-depth-err">{% for e in form.depth_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
+          </section>
+
+          <section class="card pol-purpose" aria-labelledby="h-cs-params">
+            <div class="aia-purpose-main">
+              <div class="aia-purpose-text">
+                <h2 class="card-title" id="h-cs-params">Extra bits after the ? in addresses</h2>
+                <p>Filters, sorting and campaign tags add parameters like <code>?color=red</code> or <code>?utm_source=newsletter</code>, which turn one page into many addresses. Remove them and those addresses count as one page.</p>
+                <p class="cs-example">Example: <code>utm_*, sort, color</code> (<code>utm_*</code> covers every name starting with utm_)</p>
+              </div>
+            </div>
+            <div class="pol-fields">
+              <fieldset class="pol-field">
+                <legend>Parameters</legend>
+                <div class="aia-seg pol-seg">{% for o in form.params %}<input type="radio" id="{{ o.id }}" name="params" value="{{ o.value }}"{% if o.checked %} checked{% endif %}><label for="{{ o.id }}">{{ o.label }}</label>{% endfor %}</div>
+              </fieldset>
+              <label class="pol-field pol-field-grow" for="cs-param-names"><span>Names to remove, separated by commas (up to {{ max_params }})</span><input class="input mono" id="cs-param-names" name="param_names" value="{{ form.param_names }}" placeholder="utm_*, sort, color" autocomplete="off" spellcheck="false"{% if !form.params_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-params-err"{% endif %}></label>
+            </div>
+            {% if !form.params_errors.is_empty() %}<div id="cs-params-err">{% for e in form.params_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
+          </section>
+
+          <section class="card pol-purpose" aria-labelledby="h-cs-sub">
+            <div class="aia-purpose-main">
+              <div class="aia-purpose-text">
+                <h2 class="card-title" id="h-cs-sub">Subdomains</h2>
+                <p>Off: we crawl {{ host }} and www.{{ host }} only. On: addresses ending in .{{ host }}, like blog.{{ host }} or shop.{{ host }}, count as part of this site. We read each one's robots.txt first.</p>
+              </div>
+              <input type="hidden" name="subdomains" value="off">
+              <label class="pol-switch" for="cs-subdomains"><input class="check" type="checkbox" id="cs-subdomains" name="subdomains" value="on"{% if form.subdomains %} checked{% endif %}>Include subdomains</label>
+            </div>
+          </section>
+
+          <section class="card pol-purpose" aria-labelledby="h-cs-speed">
+            <div class="aia-purpose-main">
+              <div class="aia-purpose-text">
+                <h2 class="card-title" id="h-cs-speed">Crawl speed</h2>
+                <p>Slow us down if your server struggles while we crawl. We never go faster than 5 pages a second. A slower crawl of a large site may reach the time limit before every page is checked.</p>
+              </div>
+              <label class="pol-field" for="cs-speed"><span>Speed</span><select class="select" id="cs-speed" name="speed"{% if !form.speed_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-speed-err"{% endif %}>{% for o in form.speeds %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
+            </div>
+            {% if !form.speed_errors.is_empty() %}<div id="cs-speed-err">{% for e in form.speed_errors %}<p class="pol-field-error" role="alert">{{ e }}</p>{% endfor %}</div>{% endif %}
+          </section>
+        </div>
+
+        <div class="aia-savebar pol-savebar">
+          <button class="btn btn-primary" type="submit"><svg class="icon"><use href="#i-check"/></svg>Save settings</button>
+          <span class="pol-save-note">Changes take effect on the next crawl, whether you start it, your schedule runs it or a deploy triggers it.</span>
+        </div>
+      </form>
+    </div>
+
+    <aside class="pol-rail" aria-label="What the latest crawl did">
+      <section class="card card-pad" aria-labelledby="h-cs-last">
+        <h2 class="card-title" id="h-cs-last">{% if let Some(l) = last %}Latest crawl, #{{ l.number }}{% else %}Latest crawl{% endif %}</h2>
+        {% if let Some(l) = last %}
+        <div class="pol-kpis cs-kpis">
+          <div class="pol-kpi"><b>{{ l.pages }}</b><span>pages crawled</span></div>
+          <div class="pol-kpi"><b>{% if let Some(n) = l.skipped %}{{ n }}{% else %}0{% endif %}</b><span>skipped by your settings</span></div>
+        </div>
+        <p class="pol-desc">Finished {{ l.when }}.{% if let Some(stop) = l.stop %} {{ stop }}{% endif %}{% if l.skipped.is_some() %} Skipped pages were found in links or your sitemap and left alone, as your settings ask.{% endif %}</p>
+        {% else %}
+        <p class="pol-desc">No finished crawl yet. The next crawl uses the settings on this page.</p>
+        {% endif %}
+        <p class="pol-desc"><a href="{{ base }}/crawls">Crawl history</a></p>
+      </section>
+
+      <section class="card card-pad" aria-labelledby="h-cs-how">
+        <h2 class="card-title" id="h-cs-how">How paths match</h2>
+        <ul class="cs-how">
+          <li><code>/search</code><span>that page only, with or without anything after a ?</span></li>
+          <li><code>/cart/*</code><span>every page under /cart/</span></li>
+          <li><code>/*?*sort=*</code><span>any page with a sort parameter</span></li>
+        </ul>
+        <p class="pol-desc">Paths are the part of an address after the site name. The same rules work in your site policy.</p>
+      </section>
+    </aside>
+  </div>
+</div>
+{% endblock %}

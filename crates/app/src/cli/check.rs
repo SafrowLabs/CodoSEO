@@ -41,6 +41,7 @@ pub async fn run(args: CheckArgs) -> Outcome {
         user_agent: USER_AGENT.to_owned(),
         site_signals: true,
         extra_seeds: Vec::new(),
+        settings: Default::default(),
     };
     let mut page = inspect_page(&cfg).await?;
     check_page_with(&mut page, &thresholds);

@@ -588,6 +588,7 @@ fn crawl(pages: Vec<PageRecord>) -> (CrawlOutput, CrawlReport) {
         stop: StopReason::Completed,
         duration_ms: 1,
         signals: SiteSignals::default(),
+        skipped_by_settings: 0,
     };
     let report = CrawlReport {
         health_score: 100,

@@ -1,0 +1,48 @@
+{#- The "bigger or JavaScript crawls" form, or the thanks once it was sent. Inside the app
+    (signed in) and on its own page (signed out, with an email box and Turnstile). -#}
+{%- import "partials/turnstile.html" as ts -%}
+<div class="card itr-card" id="interest-card">
+{% if card.done %}
+  <div class="card-pad itr-done" role="status">
+    <span class="itr-done-icon"><svg class="icon"><use href="#i-check"/></svg></span>
+    <div>
+      <h2 class="itr-title">Thanks. We will email you when this is available.</h2>
+      <p class="hint">{% if let Some(addr) = card.account_email %}We will write to {{ addr }}. {% endif %}You can send the form again any time to change what you asked for.</p>
+    </div>
+  </div>
+{% else %}
+  <form class="card-pad itr-form" method="post" action="/interest" hx-post="/interest" hx-target="#interest-card" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+    <div>
+      <h2 class="itr-title">Need bigger or JavaScript crawls?</h2>
+      <p class="itr-lead">{{ card.lead }} Tell us what you need. It helps us decide what to build next.</p>
+    </div>
+    <fieldset class="itr-wants">
+      <legend class="label">What would you use?</legend>
+      <label class="itr-opt"><input class="check" type="checkbox" name="bigger" value="1"{% if card.bigger %} checked{% endif %}><span><b>Bigger crawls</b> (more than {{ card.pro_pages }} pages)</span></label>
+      <label class="itr-opt"><input class="check" type="checkbox" name="js" value="1"{% if card.js %} checked{% endif %}><span><b>Pages that need JavaScript</b><span class="hint itr-opt-hint">Pages that only show their content after scripts run, as on many sites built with app frameworks</span></span></label>
+    </fieldset>
+    <div class="field">
+      <label class="label" for="itr-size">Roughly how many pages? <span class="hint">Optional</span></label>
+      <select class="select" id="itr-size" name="size">
+        <option value="">Not sure</option>
+        {% for o in card.sizes %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label class="label" for="itr-note">Anything else? <span class="hint">Optional</span></label>
+      <textarea class="input itr-note" id="itr-note" name="note" rows="3" maxlength="{{ card.note_max }}" placeholder="Which site, and what you would use it for">{{ card.note }}</textarea>
+    </div>
+    {% if card.account_email.is_none() %}
+    <div class="field">
+      <label class="label" for="itr-email">Your email</label>
+      <input class="input" id="itr-email" name="email" type="email" value="{{ card.email }}" placeholder="you@company.com" autocomplete="email" required>
+      <span class="hint">Only used to tell you about this. We will not send anything now.</span>
+    </div>
+    {% endif %}
+    <input type="hidden" name="from" value="{{ card.source }}">
+    {% if let Some(key) = card.turnstile_site_key %}{% call ts::widget(key, "interest") %}{% endcall %}{% endif %}
+    {% if let Some(err) = card.error %}<span class="error-text" role="alert"><svg class="icon" style="width:14px;height:14px"><use href="#i-alert"/></svg>{{ err }}</span>{% endif %}
+    <div class="itr-actions"><button class="btn btn-primary" type="submit">Send<span class="spinner"></span></button>{% if let Some(addr) = card.account_email %}<span class="hint">We will reply to {{ addr }}</span>{% endif %}</div>
+  </form>
+{% endif %}
+</div>

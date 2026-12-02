@@ -423,6 +423,7 @@ mod tests {
             stop: StopReason::Completed,
             duration_ms: 0,
             signals: SiteSignals::default(),
+            skipped_by_settings: 0,
         }
     }
 

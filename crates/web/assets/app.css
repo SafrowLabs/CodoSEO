@@ -2021,6 +2021,14 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 .pol-hmeta { font-size: 12.5px; color: var(--muted-2); }
 .pol-hsum { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .pol-hscores { margin-top: 6px; font-size: 12px; color: var(--muted-2); }
+/* Crawl settings: the site policy's layout, with an example under each field's description. */
+.cs-example { font-size: 12.5px; color: var(--muted-2); }
+.cs .aia-purpose-text code, .cs-how code { font: 12px var(--mono); }
+.cs-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cs-depth { min-width: 120px; }
+.cs-how { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+.cs-how li { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.cs-how span { color: var(--muted-2); }
 @media (min-width: 1180px) {
   .pol-grid { grid-template-columns: minmax(0, 1fr) clamp(340px, 32%, 440px); }
   .pol-rail { position: sticky; top: 16px; }
@@ -2700,3 +2708,26 @@ a.gsm-fix:hover { background: var(--surface-hover); }
 
 
 /* ===== end of Site graph ===== */
+
+/* ===== Bigger or JavaScript crawls (`/interest`, interest/_card.html) ===== */
+.itr-wrap { width: min(560px, 100%); display: grid; gap: 16px; }
+.itr-brand { justify-self: start; }
+.itr-form { display: flex; flex-direction: column; gap: 16px; }
+.itr-title { font-size: 17px; font-weight: 600; letter-spacing: -0.015em; }
+.itr-lead { color: var(--muted-2); margin-top: 6px; font-size: 13.5px; line-height: 1.55; text-wrap: pretty; }
+.itr-wants { border: 0; margin: 0; padding: 0; display: grid; gap: 10px; min-width: 0; }
+.itr-wants legend { padding: 0; margin-bottom: 8px; }
+.itr-opt { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; cursor: pointer; }
+.itr-opt .check { flex: none; margin: 2px 0 0; }
+.itr-opt b { font-weight: 500; }
+.itr-opt-hint { display: block; margin-top: 2px; }
+.itr-note { height: auto; min-height: 76px; padding: 8px 11px; line-height: 1.5; resize: vertical; }
+.itr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.itr-done { display: flex; gap: 12px; align-items: flex-start; }
+.itr-done-icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--ok); }
+.itr-done-icon .icon { width: 15px; height: 15px; }
+.itr-done .hint { margin-top: 6px; line-height: 1.5; }
+.itr-back a, .itr-line a { text-decoration: underline; text-underline-offset: 2px; }
+.itr-line { margin-top: 14px; }
+.au-itr { font-size: 12.5px; color: var(--muted-2); text-decoration: underline; text-underline-offset: 2px; }
+/* ===== end of Bigger or JavaScript crawls ===== */

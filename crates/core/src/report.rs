@@ -40,6 +40,14 @@ pub struct CrawlSummary {
     /// `home_variant_broken`). Empty when they all do, and in older reports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub broken_home_variants: Vec<crate::output::HomeVariant>,
+    /// URLs the site's crawl settings kept out of the crawl (never fetched). 0, and not written,
+    /// without settings and in older reports.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_by_settings: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

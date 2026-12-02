@@ -101,6 +101,7 @@ async fn crawl(pool: &PgPool, site: Uuid, pages: Vec<PageRecord>, links: &[(u32,
         stop: StopReason::Completed,
         duration_ms: 500,
         signals: SiteSignals::default(),
+        skipped_by_settings: 0,
     };
     let report = CrawlReport {
         health_score: 90,

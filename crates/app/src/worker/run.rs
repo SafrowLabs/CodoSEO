@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
     BLOCKED_REASON_PREFIX, LivePhase, LiveProbe, StopReason, UNREACHABLE_REASON_PREFIX,
 };
@@ -303,6 +304,19 @@ pub(crate) fn limits_for(plan: Option<Plan>, crawl_settings: &serde_json::Value)
     }
 }
 
+/// The crawl settings stored on a site (`sites.crawl_settings`). A value that doesn't read (it
+/// was saved by hand, or by a later version with a different shape) crawls with the defaults
+/// rather than fail the crawl; the web form and the API validate what they save.
+pub(crate) fn site_settings(stored: &serde_json::Value) -> CrawlSettings {
+    match serde_json::from_value::<CrawlSettings>(stored.clone()) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "the site's crawl settings don't read; using the defaults");
+            CrawlSettings::default()
+        }
+    }
+}
+
 /// Runs one claimed crawl end to end: crawl → checks → diff → AI access report and synthetic
 /// probes → finalize. Returns a human-sized reason on failure so the caller can fail the crawl
 /// the same way whether this returned an error or panicked.
@@ -353,6 +367,12 @@ async fn run_one_crawl(
     tracing::info!(max_pages, attempt = claimed.attempt, "crawl started");
 
     let extra_seeds = site_policy.extra_seeds(&start_url);
+    // The owner's crawl settings; a no-signup audit has none.
+    let crawl_settings = if claimed.trigger == CrawlTrigger::Quick {
+        CrawlSettings::default()
+    } else {
+        site_settings(&claimed.crawl_settings)
+    };
     let cfg = CrawlConfig {
         start_url,
         limits: CrawlLimits {
@@ -362,7 +382,8 @@ async fn run_one_crawl(
             outbound_checks: limits.outbound_checks,
             ..CrawlLimits::default()
         },
-        politeness: Politeness::default(),
+        // The settings may slow the crawl down, never speed it up.
+        politeness: crawl_settings.politeness(Politeness::default()),
         // The cloud refuses private and internal addresses; self-hosted behaves like the CLI.
         address_policy: policy,
         user_agent: USER_AGENT.to_owned(),
@@ -371,6 +392,7 @@ async fn run_one_crawl(
         site_signals: true,
         // Must-work and starred pages are fetched even when no link leads there.
         extra_seeds,
+        settings: crawl_settings,
     };
 
     let crawl_id = claimed.id;

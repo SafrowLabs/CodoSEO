@@ -41,6 +41,7 @@ fn an_endless_faceted_site_crawls_in_flat_memory() {
         user_agent: USER_AGENT.to_owned(),
         site_signals: true,
         extra_seeds: Vec::new(),
+        settings: Default::default(),
     };
 
     PEAK.reset_peak_usage();
@@ -109,6 +110,7 @@ fn fifty_thousand_pages_stay_within_the_memory_budget() {
         user_agent: USER_AGENT.to_owned(),
         site_signals: true,
         extra_seeds: Vec::new(),
+        settings: Default::default(),
     };
 
     PEAK.reset_peak_usage();

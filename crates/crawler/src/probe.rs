@@ -632,6 +632,7 @@ pub async fn probe_page(
         stop: StopReason::Completed,
         duration_ms: 0,
         signals: SiteSignals::default(),
+        skipped_by_settings: 0,
     };
     let important = important_urls(&out.pages, &origin, &HashSet::new());
     let mut report = build_report(&out, &important);

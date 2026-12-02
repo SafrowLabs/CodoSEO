@@ -230,57 +230,12 @@ impl IndexStance {
 }
 
 /// A path pattern: `*` matches any run of characters, `/` included. Without a `?` it is matched
-/// against the path; with one, against the path and the query (parameters sorted, as the crawler
-/// normalises them): `/collections/*?page=*`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct PathPattern(pub String);
+/// against the path; with one, against the path and the query: `/collections/*?page=*`. The same
+/// syntax as the crawl settings' include and exclude lists, so it lives in the core crate.
+pub use codoseo_core::pattern::PathPattern;
 
-impl PathPattern {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Whether `path_and_query` (`/a/b?x=1`) matches.
-    pub fn matches(&self, path_and_query: &str) -> bool {
-        let subject = if self.0.contains('?') {
-            path_and_query
-        } else {
-            path_and_query.split('?').next().unwrap_or_default()
-        };
-        glob(self.0.as_bytes(), subject.as_bytes())
-    }
-}
-
-/// [`glob`] ignoring ASCII case: a parameter name against an `ignore_params` entry (`utm_*`).
-pub(crate) fn glob_ci(pattern: &str, text: &str) -> bool {
-    glob(
-        pattern.to_ascii_lowercase().as_bytes(),
-        text.to_ascii_lowercase().as_bytes(),
-    )
-}
-
-/// `*`-only glob matching, iterative with one backtrack point.
-fn glob(pattern: &[u8], text: &[u8]) -> bool {
-    let (mut p, mut t) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
-        if p < pattern.len() && pattern[p] == b'*' {
-            star = Some((p, t));
-            p += 1;
-        } else if p < pattern.len() && pattern[p] == text[t] {
-            p += 1;
-            t += 1;
-        } else if let Some((sp, st)) = star {
-            p = sp + 1;
-            t = st + 1;
-            star = Some((sp, st + 1));
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|&c| c == b'*')
-}
+/// A parameter name against an `ignore_params` entry (`utm_*`), ignoring ASCII case.
+pub(crate) use codoseo_core::pattern::glob_ci;
 
 /// Check thresholds; `None` is the built-in default ([`Thresholds::effective`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -745,20 +700,6 @@ pub fn file_hash(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn globs_match_any_run_including_slashes() {
-        let p = PathPattern("/checkout/*".into());
-        assert!(p.matches("/checkout/cart"));
-        assert!(p.matches("/checkout/a/b?x=1"));
-        assert!(!p.matches("/checkout"));
-        assert!(PathPattern("/search*".into()).matches("/search"));
-        assert!(PathPattern("/search*".into()).matches("/search/x"));
-        let q = PathPattern("/collections/*?page=*".into());
-        assert!(q.matches("/collections/winter?page=2"));
-        assert!(!q.matches("/collections/winter"));
-        assert!(PathPattern("/a*b*c".into()).matches("/aXbYbZc"));
-    }
 
     #[test]
     fn default_thresholds_are_the_checks_numbers() {
