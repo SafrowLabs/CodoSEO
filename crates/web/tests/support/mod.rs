@@ -606,6 +606,8 @@ impl TestApp {
             outbound: outbound.unwrap_or_default(),
             skipped_by_settings: 0,
             urls_too_long: 0,
+            dropped: Default::default(),
+            retained_bytes: 0,
             robots_ignored: None,
             origin,
             pages,

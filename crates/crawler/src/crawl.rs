@@ -19,6 +19,7 @@ use codoseo_core::access::AccessScope;
 use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
+    Dropped, MAX_EDGES_PER_PAGE,
     CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, Progress,
     RobotsIgnored, SiteSignals, StopReason,
 };
@@ -47,6 +48,9 @@ use crate::scope::SiteScope;
 
 /// This many 401/403/429 responses in a row stop the crawl as `Blocked`.
 const MAX_BLOCKED_STREAK: u32 = 10;
+/// What one entry of a hash set or map of the crawl costs beyond its own data, near enough.
+const HASH_ENTRY: usize = 16;
+
 /// The longest error text kept as a stop reason, in bytes.
 pub(crate) const MAX_ERROR_TEXT: usize = 1000;
 /// URLs kept out by the crawl settings are remembered up to this many, so a faceted shop's
@@ -152,6 +156,8 @@ pub async fn crawl_shared(
             skipped_by_settings: 0,
             robots_ignored: None,
             urls_too_long: 0,
+            dropped: Default::default(),
+            retained_bytes: 0,
         });
     };
     let Preflight {
@@ -161,6 +167,7 @@ pub async fn crawl_shared(
         robots,
         sitemap_urls,
         sitemap_too_long,
+        sitemap_seeds_dropped,
         sitemap,
         sitemap_files,
         mut signals,
@@ -203,6 +210,19 @@ pub async fn crawl_shared(
     let mut run = Run::new(&cfg, &origin, rules, &sitemap_urls, started);
     run.stop = stop;
     run.too_long_untracked = sitemap_too_long;
+    run.dropped.sitemap_seeds = sitemap_seeds_dropped;
+    // The sitemaps' URLs are held for the whole crawl: they count against its allowance.
+    run.grow(
+        sitemap_urls
+            .iter()
+            .map(|u| u.as_str().len() + size_of::<Url>() + HASH_ENTRY)
+            .sum::<usize>()
+            + sitemap_files
+                .iter()
+                .flat_map(|f| &f.urls)
+                .map(|u| u.capacity() + size_of::<String>())
+                .sum::<usize>(),
+    );
     // Before the start page's links are queued, so they can't take the reserved places.
     let scope = &run.scope;
     let extras: Vec<Url> = cfg
@@ -249,13 +269,13 @@ pub async fn crawl_shared(
             timeout: run.fetch_timeout,
             deadline,
             // A site that blocked or failed the crawl gets no more requests.
-            may_request: run.stop.is_none(),
+            may_request: run.ran_fully(),
         };
         check_links(llms, &run.pages, check).await;
     }
     // A site that blocked or failed the crawl gets no more requests, and what its few pages
     // point at says little.
-    let outbound = if run.stop.is_none() {
+    let outbound = if run.ran_fully() {
         let check = outbound::Check {
             fetcher: &fetcher,
             limiter: &limiter,
@@ -395,6 +415,14 @@ struct Run {
     /// hreflang targets, sitemap entries), by hash, tracked as `skipped` is.
     too_long: HashSet<u64>,
     too_long_untracked: u32,
+    /// Bytes the crawl keeps, counted as it grows ([`Run::grow`]): pages, link graph, link
+    /// targets, queued and sitemap URLs, the sets of URLs left out. Past `budget` the crawl
+    /// stops with [`StopReason::SizeLimit`].
+    held: u64,
+    budget: u64,
+    /// Links between pages kept at most, and how many were not.
+    max_edges: u64,
+    dropped: Dropped,
     frontier: Frontier,
     in_sitemap: HashSet<u64>,
     pages: Vec<PageRecord>,
@@ -454,6 +482,10 @@ impl Run {
             skipped_untracked: 0,
             too_long: HashSet::new(),
             too_long_untracked: 0,
+            held: 0,
+            budget: cfg.limits.byte_allowance(),
+            max_edges: u64::from(cfg.limits.max_pages.max(1)) * MAX_EDGES_PER_PAGE,
+            dropped: Dropped::default(),
             frontier: Frontier::new(cfg.limits.max_pages),
             in_sitemap,
             pages: Vec::new(),
@@ -664,7 +696,9 @@ impl Run {
                     continue;
                 }
                 if follow && self.settings.allows(&link.url) {
-                    self.frontier.push_link(link.url.clone(), d);
+                    if self.frontier.push_link(link.url.clone(), d) {
+                        self.grow(link.url.as_str().len() + size_of::<Queued>());
+                    }
                 } else {
                     self.skip(&link.url);
                 }
@@ -672,11 +706,13 @@ impl Run {
         }
         for link in &b.links {
             if !self.scope.is_internal(&link.url) {
-                self.outbound.note(&link.url, OutboundKind::Link, from);
+                let n = self.outbound.note(&link.url, OutboundKind::Link, from);
+                self.grow(n);
             }
         }
         for r in &b.resources {
-            self.outbound.note(&r.url, r.kind, from);
+            let n = self.outbound.note(&r.url, r.kind, from);
+            self.grow(n);
         }
         let mut by_target: HashMap<u64, usize> = HashMap::new();
         for link in b.links {
@@ -688,6 +724,10 @@ impl Run {
                 self.edges[i].nofollow &= link.nofollow;
                 continue;
             }
+            if self.edges.len() as u64 >= self.max_edges {
+                self.dropped.edges = self.dropped.edges.saturating_add(1);
+                continue;
+            }
             by_target.insert(to, self.edges.len());
             let anchor = self.intern(link.anchor);
             self.edges.push(PendingEdge {
@@ -696,14 +736,26 @@ impl Run {
                 anchor,
                 nofollow: link.nofollow,
             });
+            self.grow(size_of::<PendingEdge>());
         }
+        self.grow(b.record.retained_bytes());
         self.pages.push(b.record);
+    }
+
+    /// Counts `n` more bytes kept, and stops the crawl at its byte allowance.
+    fn grow(&mut self, n: usize) {
+        self.held = self.held.saturating_add(n as u64);
+        if self.held > self.budget && self.stop.is_none() {
+            self.stop = Some(StopReason::SizeLimit);
+        }
     }
 
     /// Notes a URL left out for its length, once.
     fn note_too_long(&mut self, hash: u64) {
         if self.too_long.len() < MAX_SKIPPED_TRACKED {
-            self.too_long.insert(hash);
+            if self.too_long.insert(hash) {
+                self.grow(HASH_ENTRY);
+            }
         } else if !self.too_long.contains(&hash) {
             self.too_long_untracked = self.too_long_untracked.saturating_add(1);
         }
@@ -716,7 +768,9 @@ impl Run {
         }
         let hash = url_hash(url);
         if self.skipped.len() < MAX_SKIPPED_TRACKED {
-            self.skipped.insert(hash);
+            if self.skipped.insert(hash) {
+                self.grow(HASH_ENTRY);
+            }
         } else if !self.skipped.contains(&hash) {
             self.skipped_untracked = self.skipped_untracked.saturating_add(1);
         }
@@ -758,7 +812,12 @@ impl Run {
 
     fn intern(&mut self, text: String) -> u32 {
         let next = u32::try_from(self.anchors.len()).unwrap_or(u32::MAX);
-        *self.anchors.entry(text).or_insert(next)
+        let len = text.capacity();
+        let id = *self.anchors.entry(text).or_insert(next);
+        if id == next {
+            self.grow(len + size_of::<String>() + HASH_ENTRY);
+        }
+        id
     }
 
     fn fail(&mut self, error: String) {
@@ -784,6 +843,12 @@ impl Run {
             };
             self.stop = Some(StopReason::Blocked(msg.to_owned()));
         }
+    }
+
+    /// The crawl went as far as its limits let it: no stop, or the size limit (which, like the
+    /// page limit, ends a crawl that went well). The checks after the crawl run then.
+    fn ran_fully(&self) -> bool {
+        matches!(self.stop, None | Some(StopReason::SizeLimit))
     }
 
     fn is_in_sitemap(&self, url: &Url) -> bool {
@@ -868,6 +933,8 @@ impl Run {
             skipped_by_settings,
             robots_ignored,
             urls_too_long,
+            dropped: self.dropped,
+            retained_bytes: self.held,
         }
     }
 }

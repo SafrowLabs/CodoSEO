@@ -610,6 +610,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
     let stop_chip = stored.as_ref().and_then(|s| match s.stop_reason {
         StopReason::PageLimit => Some("page limit reached"),
         StopReason::TimeLimit => Some("time limit reached"),
+        StopReason::SizeLimit => Some("size limit reached"),
         _ => None,
     });
     let mut meta = vec![format!("Crawl #{}", crawl.number)];

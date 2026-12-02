@@ -235,6 +235,7 @@ impl FreeView {
                     Some(format!("Stopped at the free limit of {} pages", cap()))
                 }
                 StopReason::TimeLimit => Some("Stopped at the 2 minute limit".to_owned()),
+                StopReason::SizeLimit => Some("Stopped at the size limit".to_owned()),
                 _ => None,
             }),
         }

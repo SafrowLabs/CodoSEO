@@ -330,6 +330,10 @@ fn stop_label(stop: &StopReason) -> Option<&'static str> {
         StopReason::Completed => None,
         StopReason::PageLimit => Some("It stopped at your plan's page limit."),
         StopReason::TimeLimit => Some("It stopped at the time limit."),
+        StopReason::SizeLimit => Some(
+            "It stopped at the size limit: the pages hold more data than one crawl keeps. Skipping \
+             paths you don't need helps.",
+        ),
         StopReason::RobotsBlocked => Some("robots.txt blocked the whole site."),
         StopReason::Blocked(r) if r == codoseo_crawler::preflight::AUTH_REJECTED_MSG => {
             Some("The site rejected the username or password saved under Access.")

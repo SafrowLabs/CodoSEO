@@ -58,18 +58,20 @@ pub(crate) struct Targets {
 
 impl Targets {
     /// Records that page `from` uses `url`. The first kind an address is seen as is kept.
-    pub(crate) fn note(&mut self, url: &Url, kind: OutboundKind, from: u32) {
+    /// Returns the bytes this added, near enough, for the crawl's memory count.
+    pub(crate) fn note(&mut self, url: &Url, kind: OutboundKind, from: u32) -> usize {
         let hash = url_hash(url);
         if let Some(&i) = self.index.get(&hash) {
             let pages = &mut self.list[i].from;
             if pages.last() != Some(&from) {
                 pages.push(from);
+                return size_of::<u32>();
             }
-            return;
+            return 0;
         }
         if self.list.len() >= MAX_TRACKED {
             self.dropped = self.dropped.saturating_add(1);
-            return;
+            return 0;
         }
         self.index.insert(hash, self.list.len());
         self.list.push(Target {
@@ -77,6 +79,7 @@ impl Targets {
             kind,
             from: vec![from],
         });
+        url.as_str().len() + size_of::<Target>() + size_of::<u32>() + 24
     }
 }
 

@@ -38,6 +38,30 @@ pub struct CrawlLimits {
     /// the pages are crawled; the rest count as unchecked. 0 switches the checks off.
     #[serde(default = "default_outbound_checks")]
     pub outbound_checks: u32,
+    /// The most a crawl may keep in memory, in bytes (its pages, link graph, link targets and
+    /// sitemap entries, as [`CrawlLimits::byte_allowance`] counts them): past it the crawl stops
+    /// with [`crate::output::StopReason::SizeLimit`] and keeps what it has. `None` is
+    /// [`BYTES_PER_PAGE`] for every page of `max_pages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// What a crawl may keep per page of its page cap, unless [`CrawlLimits::max_bytes`] says
+/// otherwise. Measured (crates/crawler/tests/crawl_budget.rs): a typical page keeps about
+/// 4 KB, a large shop's page with a few hundred links and 40 hreflang alternates about 15 KB, a
+/// hostile page that maxes every cap about 500 KB. 64 KB is four times the large page.
+pub const BYTES_PER_PAGE: u64 = 64 * 1024;
+/// The smallest allowance, for crawls with a very low page cap.
+pub const MIN_CRAWL_BYTES: u64 = 16 * 1024 * 1024;
+
+impl CrawlLimits {
+    /// The bytes this crawl may keep: [`CrawlLimits::max_bytes`], or [`BYTES_PER_PAGE`] per page
+    /// of the page cap; never under [`MIN_CRAWL_BYTES`].
+    pub fn byte_allowance(&self) -> u64 {
+        self.max_bytes
+            .unwrap_or(u64::from(self.max_pages) * BYTES_PER_PAGE)
+            .max(MIN_CRAWL_BYTES)
+    }
 }
 
 fn default_outbound_checks() -> u32 {
@@ -59,6 +83,7 @@ impl Default for CrawlLimits {
             max_sitemap_urls: 50_000,
             llms_link_checks: default_llms_link_checks(),
             outbound_checks: default_outbound_checks(),
+            max_bytes: None,
         }
     }
 }

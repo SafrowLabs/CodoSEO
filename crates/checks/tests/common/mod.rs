@@ -87,6 +87,8 @@ pub fn out(pages: Vec<PageRecord>, edges: &[(u32, u32)]) -> CrawlOutput {
         outbound: Default::default(),
         skipped_by_settings: 0,
         urls_too_long: 0,
+        dropped: Default::default(),
+        retained_bytes: 0,
         robots_ignored: None,
         origin: u("https://e.com/"),
         pages,

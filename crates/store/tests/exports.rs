@@ -190,6 +190,8 @@ async fn crawl(pool: &PgPool, site: Uuid) -> (Uuid, CrawlOutput) {
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
         urls_too_long: 0,
+        dropped: Default::default(),
+        retained_bytes: 0,
         robots_ignored: None,
     };
     let report = codoseo_checks::run_checks(&mut out);

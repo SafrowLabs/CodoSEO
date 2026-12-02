@@ -441,7 +441,10 @@ fn stop_message(stop: &StopReason) -> Option<String> {
         )),
         StopReason::Blocked(why) => Some(format!("crawler blocked ({why})")),
         StopReason::RobotsBlocked => Some("robots.txt blocks the whole site".to_owned()),
-        StopReason::Completed | StopReason::PageLimit | StopReason::TimeLimit => None,
+        StopReason::Completed
+        | StopReason::PageLimit
+        | StopReason::TimeLimit
+        | StopReason::SizeLimit => None,
     }
 }
 
