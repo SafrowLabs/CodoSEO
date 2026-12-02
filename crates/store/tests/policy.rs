@@ -198,6 +198,7 @@ async fn full_crawl(pool: &PgPool, site: Uuid, robots: &str) -> Uuid {
         duration_ms: 1,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
     };
     let important = important_urls(&out.pages, &out.origin, &HashSet::new());
@@ -439,6 +440,7 @@ async fn checked_crawl(pool: &PgPool, site: Uuid, pages: Vec<PageRecord>) -> Uui
         duration_ms: 1,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
     };
     let report =

@@ -44,6 +44,10 @@ pub struct CrawlSummary {
     /// without settings and in older reports.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped_by_settings: u32,
+    /// URLs found but left out for being longer than [`crate::url::MAX_URL_LEN`]. 0, and not
+    /// written, on nearly every crawl and in older reports.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub urls_too_long: u32,
     /// Set when the crawl ignored robots.txt because the owner asked it to: how many of the
     /// crawled pages robots.txt disallows (they are reported as `blocked_by_robots`). `None`, and
     /// not written, on every other crawl and in older reports.

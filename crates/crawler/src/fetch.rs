@@ -443,11 +443,15 @@ pub(crate) fn is_html(content_type: Option<&str>) -> bool {
     }
 }
 
+/// The longest header value kept (`Content-Type`, `X-Robots-Tag`, all its values joined), in
+/// bytes, as a page's title and description are capped.
+pub const MAX_HEADER_TEXT: usize = 1000;
+
 fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
         .and_then(|v| v.to_str().ok())
-        .map(str::to_owned)
+        .map(|v| clip(v, MAX_HEADER_TEXT).to_owned())
 }
 
 fn joined(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -456,7 +460,19 @@ fn joined(headers: &HeaderMap, name: &str) -> Option<String> {
         .iter()
         .filter_map(|v| v.to_str().ok())
         .collect();
-    (!values.is_empty()).then(|| values.join(", "))
+    (!values.is_empty()).then(|| clip(&values.join(", "), MAX_HEADER_TEXT).to_owned())
+}
+
+/// `s` cut to at most `max` bytes, at a character boundary.
+pub(crate) fn clip(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 fn map_err(e: reqwest::Error) -> FetchError {

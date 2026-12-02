@@ -222,6 +222,7 @@ fn crawl_of(site: &TestSite, paths: &[&str], robots: &str) -> CrawlOutput {
         duration_ms: 1,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
     }
 }

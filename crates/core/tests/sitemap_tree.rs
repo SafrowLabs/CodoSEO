@@ -163,6 +163,7 @@ fn an_output_without_sitemap_files_still_reads() {
         duration_ms: 1,
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
+        urls_too_long: 0,
         robots_ignored: None,
     };
     let mut json = serde_json::to_value(&out).unwrap();

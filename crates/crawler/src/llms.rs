@@ -121,6 +121,9 @@ async fn fetch_once(
             if (300..400).contains(&res.status)
                 && let Some(location) = res.headers.get(LOCATION)
             {
+                if location.len() > codoseo_core::url::MAX_URL_LEN {
+                    return Ok(failed(FetchError::RedirectTooLong { chain: Vec::new() }));
+                }
                 let location = String::from_utf8_lossy(location.as_bytes()).into_owned();
                 let Some(next) = current
                     .join(&location)
@@ -129,6 +132,9 @@ async fn fetch_once(
                 else {
                     return Ok(failed(FetchError::InvalidRedirect { location }));
                 };
+                if codoseo_core::url::too_long(&next) {
+                    return Ok(failed(FetchError::RedirectTooLong { chain: Vec::new() }));
+                }
                 hops += 1;
                 if hops > MAX_HOPS {
                     return Ok(failed(FetchError::TooManyRedirects { chain: Vec::new() }));

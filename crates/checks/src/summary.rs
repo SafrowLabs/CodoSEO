@@ -52,6 +52,7 @@ pub(crate) fn summarise(out: &CrawlOutput) -> CrawlSummary {
             .cloned()
             .collect(),
         skipped_by_settings: out.skipped_by_settings,
+        urls_too_long: out.urls_too_long,
         robots_ignored: out
             .robots_ignored
             .as_ref()

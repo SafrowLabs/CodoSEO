@@ -38,8 +38,8 @@ use crate::record;
 use crate::robots::{RobotsRules, fetch_robots};
 use crate::scope::SiteScope;
 
-/// The longest line taken as an address.
-pub const MAX_URL_LEN: usize = 2048;
+/// The longest line taken as an address: the crawl's own limit.
+pub use codoseo_core::url::MAX_URL_LEN;
 /// Rejected lines kept with their text; past this many only the count goes on.
 pub const MAX_REJECTED_KEPT: usize = 1000;
 /// Shown text of a rejected line, in characters.
