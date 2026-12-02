@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use codoseo_store::accounts::Account;
 use codoseo_store::events::{self, EventKind, FunnelCount};
+use codoseo_store::interest::{self, SizeBucket};
 use codoseo_store::jobs::{self, FailedJob};
 use codoseo_store::{quick, stats};
 
@@ -22,6 +23,9 @@ use crate::state::AppState;
 
 /// Failed jobs listed.
 const FAILED_JOBS_SHOWN: i64 = 20;
+
+/// "Bigger or JavaScript crawls" requests listed.
+const INTEREST_SHOWN: i64 = 100;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/admin", get(page))
@@ -62,6 +66,29 @@ pub struct JobRow {
     pub when: String,
 }
 
+/// One "bigger or JavaScript crawls" request, as the admin list shows it.
+pub struct InterestRow {
+    pub email: String,
+    /// `Bigger, JavaScript`
+    pub wants: String,
+    /// `50,000 to 250,000`; empty when they didn't say.
+    pub size: &'static str,
+    /// `Pro`, or `signed out`.
+    pub who: String,
+    pub source: String,
+    pub note: String,
+    pub when: String,
+}
+
+/// Who asked for bigger or JavaScript crawls (`/interest`): totals, then the newest requests.
+pub struct InterestView {
+    /// `(label, value)`, the first being everyone.
+    pub totals: Vec<(String, String)>,
+    pub rows: Vec<InterestRow>,
+    /// More requests than listed.
+    pub more: bool,
+}
+
 #[derive(Template)]
 #[template(path = "admin/index.html")]
 pub struct AdminPage {
@@ -71,6 +98,7 @@ pub struct AdminPage {
     /// Everything crawled so far, as `(label, value)`; the website count is shown only here.
     pub totals: Vec<(&'static str, String)>,
     pub jobs: Vec<JobRow>,
+    pub interest: InterestView,
 }
 
 fn label(kind: EventKind) -> &'static str {
@@ -130,6 +158,80 @@ fn job_row(j: &FailedJob) -> JobRow {
     }
 }
 
+fn size_label(size: Option<SizeBucket>) -> &'static str {
+    match size {
+        Some(SizeBucket::To50k) => "10,000 to 50,000",
+        Some(SizeBucket::To250k) => "50,000 to 250,000",
+        Some(SizeBucket::Over250k) => "more than 250,000",
+        None => "",
+    }
+}
+
+async fn interest_view(pool: &sqlx::PgPool) -> Result<InterestView, AppError> {
+    let t = interest::totals(pool).await?;
+    let mut totals = vec![
+        ("people asked".to_owned(), fmt::thousands(t.people)),
+        ("bigger crawls".to_owned(), fmt::thousands(t.bigger)),
+        ("JavaScript pages".to_owned(), fmt::thousands(t.js)),
+        ("both".to_owned(), fmt::thousands(t.both)),
+        ("signed in".to_owned(), fmt::thousands(t.signed_in)),
+    ];
+    for (size, n) in &t.by_size {
+        let label = match size {
+            Some(_) => format!("said {}", size_label(*size)),
+            None => "didn't say a size".to_owned(),
+        };
+        totals.push((label, fmt::thousands(*n)));
+    }
+    for (plan, n) in &t.by_plan {
+        totals.push((format!("on {}", plan_label(*plan)), fmt::thousands(*n)));
+    }
+    let rows = interest::newest(pool, INTEREST_SHOWN).await?;
+    Ok(InterestView {
+        totals,
+        more: t.people > INTEREST_SHOWN,
+        rows: rows
+            .into_iter()
+            .map(|r| InterestRow {
+                wants: [(r.wants_bigger, "Bigger"), (r.wants_js, "JavaScript")]
+                    .iter()
+                    .filter(|(on, _)| *on)
+                    .map(|(_, l)| *l)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                size: size_label(r.size),
+                who: match r.plan {
+                    Some(p) => plan_label(p).to_owned(),
+                    None if r.signed_in => "signed in".to_owned(),
+                    None => "signed out".to_owned(),
+                },
+                source: r.source,
+                note: r.note.unwrap_or_default(),
+                when: if r.updated_at > r.created_at {
+                    format!(
+                        "{}, updated {}",
+                        fmt::ago(r.created_at),
+                        fmt::ago(r.updated_at)
+                    )
+                } else {
+                    fmt::ago(r.created_at)
+                },
+                email: r.email,
+            })
+            .collect(),
+    })
+}
+
+fn plan_label(plan: codoseo_core::plan::Plan) -> &'static str {
+    use codoseo_core::plan::Plan;
+    match plan {
+        Plan::Free => "Free",
+        Plan::Lite => "Lite",
+        Plan::Pro => "Pro",
+        Plan::SelfHosted => "Self-hosted",
+    }
+}
+
 async fn page(State(state): State<AppState>, user: CurrentUser) -> Result<Response, AppError> {
     if !is_admin(&state, &user.account) {
         return Err(AppError::NotFound);
@@ -157,6 +259,7 @@ async fn page(State(state): State<AppState>, user: CurrentUser) -> Result<Respon
             ("websites", fmt::thousands(totals.websites)),
         ],
         jobs: jobs.iter().map(job_row).collect(),
+        interest: interest_view(pool).await?,
     })?
     .into_response())
 }

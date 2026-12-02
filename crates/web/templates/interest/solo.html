@@ -1,0 +1,13 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{% block title %}Bigger or JavaScript crawls · CodoSEO{% endblock %}
+{% block head %}{% if card.turnstile_site_key.is_some() %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}{% endblock %}
+{% block body %}
+<div class="solo-page">
+  <div class="itr-wrap">
+    <a class="brand brand-solo itr-brand" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+    {% include "interest/_card.html" %}
+    <p class="hint itr-back"><a href="/#pricing">Back to pricing</a></p>
+  </div>
+</div>
+{% endblock %}
