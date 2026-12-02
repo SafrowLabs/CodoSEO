@@ -144,6 +144,8 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
         "Schema",
         &[
             h("Invalid JSON-LD", "a"),
+            h("Rich result requirements (stars, prices, breadcrumbs)", "n0"),
+            h("Schema.org types and properties", "n0"),
             h("hreflang missing self-reference", "n0"),
         ],
     ),
@@ -246,7 +248,7 @@ pub fn plan_features(plan: Plan) -> Vec<String> {
 // Sizing: the per-page data keeps only each site's latest 2 crawls (`codoseo_store::finalize`),
 // so a Pro-sized install holds about 10 sites x 10,000 pages x 2 crawls = 200,000 page rows
 // plus their inlinks, a few GB of Postgres at most, and a Lite-sized one a quarter of that.
-// The worker reserves about 1.5 KB of memory per page of a running crawl. A 2 GB server runs
+// The worker reserves about 1.75 KB of memory per page of a running crawl. A 2 GB server runs
 // the app and Postgres at Lite size; Pro size gets 4 GB so Postgres can cache its pages.
 // Every plan listed has 40 GB of disk or more.
 

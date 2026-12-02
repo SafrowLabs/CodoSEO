@@ -156,8 +156,8 @@ fn a_geo_regression_against_the_baseline_fails_the_build_with_a_sarif_result() {
     let run = &doc["runs"][0];
     assert_eq!(run["originalUriBaseIds"]["SITE"]["uri"], after.as_str());
     let rules = run["tool"]["driver"]["rules"].as_array().expect("rules");
-    // 80 SEO checks, 5 site policy checks and 9 AI & GEO checks, one rule each.
-    assert_eq!(rules.len(), 94);
+    // 85 SEO checks, 5 site policy checks and 9 AI & GEO checks, one rule each.
+    assert_eq!(rules.len(), 99);
     assert!(
         rules
             .iter()

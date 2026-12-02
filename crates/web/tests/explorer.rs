@@ -814,3 +814,184 @@ fn row_urls(body: &str) -> Vec<String> {
         })
         .collect()
 }
+
+/// End to end through the fake-site harness: the crawler reads a product page whose JSON-LD
+/// misses what Google requires and a page with a Microdata breadcrumb; the checks flag the
+/// product page, the Structured data tab says what is missing in plain words, the rich result
+/// filter finds the pages and the check's CSV export names the missing property.
+#[tokio::test]
+async fn structured_data_found_on_a_fake_site_is_checked_shown_and_exported() {
+    use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+    use codoseo_testkit::{Page, SiteBuilder};
+
+    let fake = SiteBuilder::new()
+        .html("/", "Anvil shop home", &["/anvil", "/guide"])
+        .page(
+            "/anvil",
+            Page::html(
+                r#"<!doctype html><html><head><title>Executive Anvil for sale today</title>
+                <script type="application/ld+json">{"@context":"https://schema.org","@type":"Product",
+                  "name":"Executive Anvil","image":"https://e.com/a.jpg","colour":"black"}</script>
+                </head><body><h1>Executive Anvil</h1><a href="/">home</a></body></html>"#,
+            ),
+        )
+        .page(
+            "/guide",
+            Page::html(
+                r#"<!doctype html><html><head><title>A guide to anvils and their care</title></head>
+                <body><ol itemscope itemtype="https://schema.org/BreadcrumbList">
+                <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem">
+                  <a itemprop="item" href="/"><span itemprop="name">Home</span></a><meta itemprop="position" content="1">
+                <li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem">
+                  <span itemprop="name">Guide</span><meta itemprop="position" content="2">
+                </ol><h1>Guide</h1><a href="/">home</a></body></html>"#,
+            ),
+        )
+        .start()
+        .await;
+    let out = codoseo_crawler::crawl::crawl(
+        CrawlConfig {
+            start_url: fake.url("/"),
+            limits: CrawlLimits {
+                request_timeout: std::time::Duration::from_secs(5),
+                max_duration: std::time::Duration::from_secs(30),
+                ..CrawlLimits::default()
+            },
+            politeness: Politeness {
+                requests_per_sec: 1000.0,
+                ..Politeness::default()
+            },
+            address_policy: AddressPolicy::AllowPrivate,
+            user_agent: USER_AGENT.to_owned(),
+            site_signals: false,
+            extra_seeds: Vec::new(),
+            settings: Default::default(),
+            access: Default::default(),
+        },
+        |_| {},
+    )
+    .await
+    .expect("crawl the fake site");
+    assert_eq!(out.pages[0].url.path(), "/", "the start page comes first");
+
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("schema@x.com").await;
+    let site = app.site(&account, "fake.test").await;
+    app.finished_crawl_with_structured(&site, out.pages, out.structured)
+        .await;
+
+    let rows = |filter: &str| {
+        let url = format!("/s/{}/explorer/rows?filter={filter}", site.id);
+        let (app, cookie) = (&app, cookie.clone());
+        async move {
+            let res = app.get_hx(&url, Some(&cookie)).await;
+            row_urls(&res.body)
+                .iter()
+                .map(|u| path_of_url(&Url::parse(u).unwrap()))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(rows("check:rich_result_missing_required").await, ["/anvil"]);
+    assert_eq!(rows("check:schema_property_unknown").await, ["/anvil"]);
+    assert!(rows("check:structured_data_unreadable").await.is_empty());
+    assert_eq!(rows("rich:product_snippet").await, ["/anvil"]);
+    assert_eq!(rows("rich:breadcrumb").await, ["/guide"]);
+
+    // The explorer lists the rich results among its filters.
+    let res = app
+        .get(&format!("/s/{}/explorer", site.id), Some(&cookie))
+        .await;
+    assert!(res.body.contains("Rich results"));
+    assert!(res.body.contains("filter=rich:product_snippet"));
+
+    // The Structured data tab says what is wrong, in plain words.
+    let tab = |path: &str| {
+        let url = format!(
+            "/s/{}/explorer/detail?sel={}&tab=schema",
+            site.id,
+            hash_hex_of(&fake.url(path))
+        );
+        let (app, cookie) = (&app, cookie.clone());
+        async move { app.get_hx(&url, Some(&cookie)).await }
+    };
+    let res = tab("/anvil").await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let b = &res.body;
+    assert!(b.contains("Structured data"), "{b}");
+    assert!(b.contains("Product snippet · not eligible"), "{b}");
+    assert!(
+        b.contains("Product: missing &#39;offers&#39; or &#39;review&#39; or &#39;aggregateRating&#39;, so this page can&#39;t show the price, stock or star rating in Google results."),
+        "{b}"
+    );
+    assert!(b.contains("Did you mean &#39;color&#39;?"), "{b}");
+    let b = tab("/guide").await.body;
+    assert!(b.contains("Breadcrumb · eligible"), "{b}");
+    assert!(b.contains("Microdata"));
+    assert!(b.contains("No problems found"));
+    let b = tab("/").await.body;
+    assert!(b.contains("No structured data found on this page"), "{b}");
+
+    // The check's download names what is missing.
+    let res = app
+        .get(
+            &format!(
+                "/s/{}/exports/issue-rich_result_missing_required.csv",
+                site.id
+            ),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert!(res.body.contains("Missing required properties"), "{}", res.body);
+    assert!(res.body.contains("Product: missing 'offers'"), "{}", res.body);
+
+    // The audit's rich results card.
+    let res = app
+        .get(&format!("/s/{}/audit", site.id), Some(&cookie))
+        .await;
+    assert!(res.body.contains("Rich results"), "{}", res.body);
+    assert!(res.body.contains("2 of 3 pages have structured data"), "{}", res.body);
+    assert!(res.body.contains("0 of 1 eligible"));
+}
+
+#[tokio::test]
+async fn a_crawl_from_before_structured_data_says_nothing_was_recorded() {
+    let (app, site, cookie) = setup().await;
+    // The crawl's summary records the checks it ran: up to the headings checks, as every crawl
+    // finished before this version did.
+    sqlx::query(
+        "UPDATE crawls SET summary = jsonb_set(summary, '{checks_through}', to_jsonb(84)) \
+         WHERE site_id = $1",
+    )
+    .bind(site.id)
+    .execute(app.pool())
+    .await
+    .unwrap();
+    let res = app
+        .get_hx(
+            &format!(
+                "/s/{}/explorer/detail?sel={}&tab=schema",
+                site.id,
+                hash_hex("/about")
+            ),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(
+        res.body
+            .contains("No structured data was recorded for this crawl"),
+        "{}",
+        res.body
+    );
+    // The audit shows no rich results card for it.
+    let res = app
+        .get(&format!("/s/{}/audit", site.id), Some(&cookie))
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(!res.body.contains("rr-h"));
+}
+
+fn hash_hex_of(url: &Url) -> String {
+    format!("{:016x}", codoseo_core::url::url_hash(url))
+}

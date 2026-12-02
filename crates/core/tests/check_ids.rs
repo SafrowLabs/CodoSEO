@@ -5,11 +5,11 @@ use codoseo_core::check::{CheckId, IssueBits};
 #[test]
 fn check_ids_are_dense_unique_and_fit_issue_bits() {
     let bits: Vec<u8> = CheckId::ALL.iter().map(|c| c.bit()).collect();
-    assert_eq!(bits, (0..85).collect::<Vec<u8>>());
+    assert_eq!(bits, (0..90).collect::<Vec<u8>>());
     for c in CheckId::ALL {
         assert_eq!(CheckId::from_bit(c.bit()), Some(c));
     }
-    assert_eq!(CheckId::from_bit(85), None);
+    assert_eq!(CheckId::from_bit(90), None);
     assert!(
         CheckId::ALL
             .iter()
@@ -17,7 +17,7 @@ fn check_ids_are_dense_unique_and_fit_issue_bits() {
     );
     const { assert!(IssueBits::BITS >= 256) };
     let slugs: HashSet<_> = CheckId::ALL.iter().map(|c| c.slug()).collect();
-    assert_eq!(slugs.len(), 85);
+    assert_eq!(slugs.len(), 90);
     assert_eq!(
         serde_json::to_string(&CheckId::TitleMissing).unwrap(),
         "\"title_missing\""
@@ -35,7 +35,7 @@ fn slug_matches_serde_name_for_every_check() {
 }
 
 /// The persisted bit of every check. Never edit an existing row; new checks are appended.
-const PINNED: [(&str, u8); 85] = [
+const PINNED: [(&str, u8); 90] = [
     ("http_4xx", 0),
     ("http_5xx", 1),
     ("fetch_failed", 2),
@@ -121,6 +121,11 @@ const PINNED: [(&str, u8); 85] = [
     ("h2_duplicate", 82),
     ("h2_too_long", 83),
     ("headings_out_of_order", 84),
+    ("schema_type_unknown", 85),
+    ("schema_property_unknown", 86),
+    ("rich_result_missing_required", 87),
+    ("rich_result_missing_recommended", 88),
+    ("structured_data_unreadable", 89),
 ];
 
 #[test]
@@ -142,17 +147,31 @@ fn stable_values_never_move() {
     // The first check past the first 64-bit word of `IssueBits`.
     assert_eq!(CheckId::UrlInternalSearch as u8, 64);
     assert_eq!(CheckId::HeadingsOutOfOrder as u8, 84);
+    assert_eq!(CheckId::StructuredDataUnreadable as u8, 89);
 }
 
 #[test]
 fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
-    assert_eq!(CheckId::LAST, CheckId::HeadingsOutOfOrder);
+    assert_eq!(CheckId::LAST, CheckId::StructuredDataUnreadable);
     // Crawls stored before the ID was recorded ran the checks up to `hreflang_no_return`.
     assert!(CheckId::HreflangNoReturn.ran_by(None));
     assert!(!CheckId::UrlUppercase.ran_by(None));
     assert!(CheckId::UrlUppercase.ran_by(Some(CheckId::LAST.bit())));
     assert!(!CheckId::HeadingsOutOfOrder.ran_by(Some(CheckId::UrlUppercase.bit())));
     assert!(CheckId::Http4xx.ran_by(Some(0)));
+    // A crawl from before the structured data checks did not run them: they are new to it.
+    let before = Some(CheckId::HeadingsOutOfOrder.bit());
+    for id in [
+        CheckId::SchemaTypeUnknown,
+        CheckId::SchemaPropertyUnknown,
+        CheckId::RichResultMissingRequired,
+        CheckId::RichResultMissingRecommended,
+        CheckId::StructuredDataUnreadable,
+    ] {
+        assert!(!id.ran_by(before) && !id.ran_by(None), "{id:?}");
+        assert!(id.ran_by(Some(CheckId::LAST.bit())));
+    }
+    assert!(CheckId::JsonldInvalid.ran_by(before));
 }
 
 #[test]

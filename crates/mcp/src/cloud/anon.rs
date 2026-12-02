@@ -105,7 +105,7 @@ struct StartMonitoringArgs {
 impl<B: AnonBackend> CloudMcp<B> {
     #[tool(
         description = "Audit a public website for SEO problems, free and with no account: \
-            crawls up to 100 pages and runs the 80 SEO checks. Returns the health score (0 to \
+            crawls up to 100 pages and runs the 85 SEO checks. Returns the health score (0 to \
             100), checks passed, pages crawled, and up to 15 failing checks (most severe \
             first) each with a count and 3 example URLs, plus report_url, the same report as a \
             web page for the user. A crawl takes from a few seconds to a minute or two: if it \

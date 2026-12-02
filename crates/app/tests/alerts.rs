@@ -487,6 +487,7 @@ fn record(path: &str, status: u16) -> PageRecord {
             ai: Default::default(),
             raw: Default::default(),
             flags: Default::default(),
+            structured: Default::default(),
         },
         inlinks: 1,
         outlinks_internal: 0,

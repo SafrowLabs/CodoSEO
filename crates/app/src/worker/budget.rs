@@ -1,11 +1,13 @@
 //! Memory budget: the worker's budget is 70% of its cgroup memory limit (spec section 7), and
-//! a crawl reserves about 1.5 KB per page. The budget is advisory for v0.1 (one worker, and
+//! a crawl reserves about 1.75 KB per page. The budget is advisory for v0.1 (one worker, and
 //! plan caps already bound `max_pages`); it matters most for self-hosted overrides.
 
 use std::fs;
 
-/// The spec's per-page memory estimate.
-const RESERVATION_PER_PAGE: u64 = 1536;
+/// The per-page memory estimate: the spec's 1.5 KB, plus 256 bytes for the structured data a
+/// page record keeps (a 12-byte summary) and the crawl keeps for the page detail (8 bytes per
+/// item on the page, each distinct item report once: typically 50 to 200 bytes per page).
+const RESERVATION_PER_PAGE: u64 = 1792;
 
 /// 70% of the cgroup v2 `memory.max` (v1 `memory.limit_in_bytes` as a fallback), or `default`
 /// when neither file is present, unreadable, or reports `max` (unlimited) — the case on a
@@ -25,12 +27,12 @@ fn read_cgroup_v1() -> Option<u64> {
     text.trim().parse().ok()
 }
 
-/// The memory a crawl capped at `max_pages` reserves, at ~1.5 KB/page.
+/// The memory a crawl capped at `max_pages` reserves, at ~1.75 KB/page.
 pub fn reserved_bytes(max_pages: u32) -> u64 {
     u64::from(max_pages) * RESERVATION_PER_PAGE
 }
 
-/// Whether a crawl capped at `max_pages` fits within `budget`, at ~1.5 KB/page.
+/// Whether a crawl capped at `max_pages` fits within `budget`, at ~1.75 KB/page.
 pub fn fits(max_pages: u32, budget: u64) -> bool {
     reserved_bytes(max_pages) <= budget
 }

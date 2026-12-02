@@ -49,6 +49,10 @@ pub struct CrawlSummary {
     /// not written, on every other crawl and in older reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub robots_ignored: Option<u32>,
+    /// The structured data the crawled pages have: the rich result features found and the pages
+    /// eligible for each. Empty, and not written, when no page has any, and in older reports.
+    #[serde(default, skip_serializing_if = "crate::structured::SiteStructured::is_empty")]
+    pub structured: crate::structured::SiteStructured,
 }
 
 fn is_zero(n: &u32) -> bool {

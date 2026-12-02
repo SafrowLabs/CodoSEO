@@ -71,6 +71,7 @@ pub async fn finalize_with_policy(
     copy_pages(&mut tx, crawl_id, site_id, &out.pages).await?;
     copy_inlinks(&mut tx, crawl_id, out, report).await?;
     copy_broken_targets(&mut tx, crawl_id, out).await?;
+    copy_structured_items(&mut tx, crawl_id, out).await?;
     graph::write(&mut tx, crawl_id, out).await?;
     insert_site_files(&mut tx, crawl_id, site_id, out).await?;
     insert_changes(&mut tx, crawl_id, site_id, changes).await?;
@@ -130,6 +131,7 @@ pub async fn finalize_with_policy(
         "pages",
         "inlinks",
         "broken_targets",
+        "structured_items",
         "site_files",
         "crawl_graphs",
     ] {
@@ -343,7 +345,8 @@ async fn copy_pages(
              meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
              word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
              inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, \
-             ai_meta, page_flags) FROM STDIN WITH (FORMAT text)",
+             ai_meta, page_flags, structured, rich_found, rich_eligible) \
+             FROM STDIN WITH (FORMAT text)",
             crate::issues::columns(""),
         ))
         .await?;
@@ -497,10 +500,65 @@ async fn copy_broken_targets(
     Ok(())
 }
 
+async fn copy_structured_items(
+    tx: &mut Transaction<'_, Postgres>,
+    crawl_id: Uuid,
+    out: &CrawlOutput,
+) -> Result<(), sqlx::Error> {
+    if out.structured.items.is_empty() {
+        return Ok(());
+    }
+    let mut copy = tx
+        .copy_in_raw(
+            "COPY structured_items (crawl_id, from_url_hash, position, format, types, features, \
+             eligible, problems, more_problems) FROM STDIN WITH (FORMAT text)",
+        )
+        .await?;
+    let mut buf = String::new();
+    let mut last_page = None;
+    let mut position = 0i16;
+    for (n, (page, item)) in out.structured.iter().enumerate() {
+        let Some(p) = out.pages.get(page as usize) else {
+            continue;
+        };
+        position = if last_page == Some(page) {
+            position.saturating_add(1)
+        } else {
+            0
+        };
+        last_page = Some(page);
+        // The names in it are cut and cleaned of control characters by the extractor, so jsonb
+        // never sees a `\u0000`.
+        let problems = serde_json::to_string(&item.problems).expect("problems always serialize");
+        let cols = [
+            crawl_id.to_string(),
+            hash::to_db(p.url_hash).to_string(),
+            position.to_string(),
+            item.format.slug().to_owned(),
+            escape(&item.types),
+            (item.features as i32).to_string(),
+            (item.eligible as i32).to_string(),
+            escape(&problems),
+            i16::try_from(item.more).unwrap_or(i16::MAX).to_string(),
+        ];
+        buf.push_str(&cols.join("\t"));
+        buf.push('\n');
+        if (n + 1) % COPY_BATCH == 0 {
+            copy.send(buf.as_bytes()).await?;
+            buf.clear();
+        }
+    }
+    if !buf.is_empty() {
+        copy.send(buf.as_bytes()).await?;
+    }
+    copy.finish().await?;
+    Ok(())
+}
+
 fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecord) {
     let fields = &p.fields;
     let [issues, issues_64, issues_128, issues_192] = crate::issues::to_db(p.issues);
-    let cols: [String; 37] = [
+    let cols: [String; 40] = [
         crawl_id.to_string(),
         site_id.to_string(),
         escape(p.url.as_str()),
@@ -544,6 +602,9 @@ fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecor
         },
         // The flags as a signed 32-bit integer; only the low bits are in use.
         (fields.flags.bits() as i32).to_string(),
+        fields.structured.packed().to_string(),
+        (fields.structured.features as i32).to_string(),
+        (fields.structured.eligible as i32).to_string(),
     ];
     buf.push_str(&cols.join("\t"));
     buf.push('\n');

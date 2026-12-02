@@ -105,6 +105,8 @@ struct CrawlExtras<'a> {
     links: Option<LinkGraph>,
     /// What the checks of other sites' addresses found.
     outbound: Option<codoseo_core::output::OutboundReport>,
+    /// The pages' structured data items, by page index.
+    structured: Option<codoseo_core::output::StructuredItems>,
 }
 
 pub struct TestApp {
@@ -529,6 +531,33 @@ impl TestApp {
             .await;
     }
 
+    /// Like [`finished_crawl`](Self::finished_crawl), with the structured data items the
+    /// crawler kept for the pages (by index in `pages`).
+    pub async fn finished_crawl_with_structured(
+        &self,
+        site: &Site,
+        pages: Vec<PageRecord>,
+        structured: codoseo_core::output::StructuredItems,
+    ) -> Uuid {
+        let crawl_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO crawls (site_id, domain, trigger, priority, status, worker_id, started_at, heartbeat_at) \
+             VALUES ($1, $2, 'manual', 2, 'running', 'test-worker', now() - interval '95 seconds', now()) \
+             RETURNING id",
+        )
+        .bind(site.id)
+        .bind(&site.domain)
+        .fetch_one(self.pool())
+        .await
+        .expect("insert crawl");
+        let extras = CrawlExtras {
+            structured: Some(structured),
+            ..CrawlExtras::default()
+        };
+        self.finalize_with(crawl_id, pages, Vec::new(), StopReason::Completed, extras)
+            .await;
+        crawl_id
+    }
+
     /// Like [`finished_crawl`](Self::finished_crawl), with these links between the pages and
     /// what the checks of other sites' addresses found.
     pub async fn finished_crawl_with_links(
@@ -575,6 +604,7 @@ impl TestApp {
             markdown,
             links,
             outbound,
+            structured,
         } = extras;
         let (site_id, start_url, quick): (Uuid, String, bool) = sqlx::query_as(
             "SELECT s.id, s.start_url, c.trigger = 'quick' FROM crawls c \
@@ -606,6 +636,7 @@ impl TestApp {
             outbound: outbound.unwrap_or_default(),
             skipped_by_settings: 0,
             robots_ignored: None,
+            structured: structured.unwrap_or_default(),
             origin,
             pages,
             links: links.unwrap_or(LinkGraph {
@@ -758,6 +789,7 @@ pub fn page(domain: &str, path: &str) -> PageRecord {
             ai: Default::default(),
             raw: Default::default(),
             flags: Default::default(),
+            structured: Default::default(),
         },
         inlinks: 0,
         outlinks_internal: 0,

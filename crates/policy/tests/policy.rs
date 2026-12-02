@@ -321,6 +321,7 @@ fn report(robots: &str) -> AccessReport {
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
         robots_ignored: None,
+        structured: Default::default(),
     };
     let important = important_urls(&out.pages, &out.origin, &HashSet::new());
     build_report(&out, &important)

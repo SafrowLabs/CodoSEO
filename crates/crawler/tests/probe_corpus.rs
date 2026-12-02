@@ -730,6 +730,7 @@ fn crawl_of(site: &TestSite, paths: &[&str], robots: &str) -> CrawlOutput {
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
         robots_ignored: None,
+        structured: Default::default(),
     }
 }
 

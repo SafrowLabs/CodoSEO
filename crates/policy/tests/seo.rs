@@ -590,6 +590,7 @@ fn crawl(pages: Vec<PageRecord>) -> (CrawlOutput, CrawlReport) {
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
         robots_ignored: None,
+        structured: Default::default(),
     };
     let report = CrawlReport {
         health_score: 100,

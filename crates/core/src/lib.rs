@@ -15,6 +15,7 @@ pub mod report;
 pub mod serp;
 pub mod sitemap;
 pub mod snapshot;
+pub mod structured;
 pub mod url;
 
 pub use ::url::Url;

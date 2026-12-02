@@ -571,3 +571,48 @@ async fn once_the_baseline_ran_a_check_it_counts_as_usual() {
     assert_eq!(w.comparable_score, latest);
     assert_eq!(w.score_delta(), Some(i32::from(latest) - i32::from(before)));
 }
+
+#[tokio::test]
+async fn the_structured_data_checks_are_new_to_a_crawl_that_ran_up_to_headings() {
+    // A crawl finished before the structured data checks recorded `headings_out_of_order` as
+    // the last check it ran; the next crawl's structured data findings are first runs, not new
+    // issues, and the score change leaves them out.
+    let db = TestDb::new().await;
+    let s = site(&db.pool).await;
+    let before = crawl_with(
+        &db.pool,
+        s,
+        8.0,
+        &[(CheckId::HstsMissing, 200)],
+        200,
+        Some(CheckId::HeadingsOutOfOrder),
+    )
+    .await;
+    let latest = crawl_with(
+        &db.pool,
+        s,
+        0.5,
+        &[
+            (CheckId::HstsMissing, 200),
+            (CheckId::RichResultMissingRequired, 25),
+            (CheckId::RichResultMissingRecommended, 164),
+            (CheckId::SchemaPropertyUnknown, 3),
+        ],
+        200,
+        Some(CheckId::LAST),
+    )
+    .await;
+    let w = week(&db.pool, s).await.unwrap();
+    assert!(w.new_issues.is_empty(), "{:?}", w.new_issues);
+    assert_eq!(
+        w.first_run,
+        vec![
+            ("rich_result_missing_required".to_owned(), 25),
+            ("rich_result_missing_recommended".to_owned(), 164),
+            ("schema_property_unknown".to_owned(), 3),
+        ]
+    );
+    assert_eq!(w.comparable_score, before);
+    assert_eq!(w.score_delta(), Some(0));
+    assert!(latest < before, "the added checks do cost points now");
+}

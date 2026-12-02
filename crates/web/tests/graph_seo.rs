@@ -87,6 +87,7 @@ async fn crawl(
     let mut out = CrawlOutput {
         skipped_by_settings: 0,
         robots_ignored: None,
+        structured: Default::default(),
         outbound: Default::default(),
         origin: url("/"),
         pages,

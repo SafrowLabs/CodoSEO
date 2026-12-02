@@ -22,6 +22,7 @@ use codoseo_core::output::OutboundKind;
 use codoseo_core::page::{
     AiMeta, JsonLdStatus, MountPoint, OgTags, PageFields, PageFlags, RawSignals,
 };
+use codoseo_core::structured::ItemReport;
 use codoseo_core::url::normalize;
 use encoding_rs::{Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use lol_html::html_content::{Element, EndTag};
@@ -29,6 +30,8 @@ use lol_html::{AsciiCompatibleEncoding, HandlerResult, HtmlRewriter, Settings, d
 use serde::Serialize;
 use url::Url;
 use xxhash_rust::xxh3::Xxh3;
+
+use crate::structured::StructuredReader;
 
 const MAX_TITLE_CHARS: usize = 1_000;
 const MAX_HEADING_CHARS: usize = 300;
@@ -96,6 +99,10 @@ pub struct Extracted {
     pub fields: PageFields,
     pub links: Vec<Link>,
     pub resources: Vec<Resource>,
+    /// The page's structured data items and what is wrong with them (see
+    /// [`codoseo_core::structured`]); `fields.structured` has the summary.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub structured: Vec<ItemReport>,
 }
 
 /// Extracts everything from a complete body in one call.
@@ -257,7 +264,9 @@ fn build_rewriter(
         s_noscript,
         s_levels,
         s_form,
+        s_sd,
     ) = (
+        s(state),
         s(state),
         s(state),
         s(state),
@@ -301,8 +310,29 @@ fn build_rewriter(
             {
                 st.body_started = true;
             }
-            Ok(())
+            let Some(seq) = st.sd.element(el, &tag) else {
+                return Ok(());
+            };
+            drop(st);
+            let st = Rc::clone(&s_any);
+            on_end(el, move || st.borrow_mut().sd.end(seq))
         }))
+        // Microdata and RDFa: lol_html matches the attributes, so pages without them pay nothing
+        // more. Runs after the handler above for the same element.
+        .append_element_content_handler(element!(
+            "[itemscope], [itemtype], [itemprop], [typeof], [vocab], [property]",
+            move |el| {
+                let mut st = s_sd.borrow_mut();
+                let in_template = st.skip_depth > 0;
+                let tag = el.tag_name().to_ascii_lowercase();
+                let Some(seq) = st.sd.attributes(el, &tag, in_template) else {
+                    return Ok(());
+                };
+                drop(st);
+                let st = Rc::clone(&s_sd);
+                on_end(el, move || st.borrow_mut().sd.end(seq))
+            }
+        ))
         .append_element_content_handler(
             // Only the elements Google documents (`span`, `div`, `section`): they need an end tag, so an
             // unclosed `<p data-nosnippet>` (lol_html never fires its end) can't leave the counter open
@@ -691,6 +721,8 @@ struct State {
     jsonld_valid: u16,
     jsonld_invalid: bool,
     jsonld_too_large: bool,
+    /// The structured data read so far: JSON-LD, Microdata and RDFa.
+    sd: StructuredReader,
     mixed_content: u32,
     words: WordCounter,
     ai_bot_meta: Vec<(String, String)>,
@@ -759,6 +791,7 @@ impl State {
             jsonld_valid: 0,
             jsonld_invalid: false,
             jsonld_too_large: false,
+            sd: StructuredReader::new(),
             mixed_content: 0,
             words: WordCounter {
                 count: 0,
@@ -814,6 +847,9 @@ impl State {
                 }
             }
             return;
+        }
+        if self.skip_depth == 0 {
+            self.sd.text(raw);
         }
         if let Some(buf) = &mut self.title_buf {
             push_capped(buf, raw, MAX_TITLE_CHARS * 4);
@@ -1035,9 +1071,20 @@ impl State {
         self.skip_depth = self.skip_depth.saturating_sub(1);
         self.inline_script = false;
         if let Some(buf) = self.jsonld_buf.take() {
+            let text = buf.trim();
             if std::mem::take(&mut self.jsonld_overflow) {
                 self.jsonld_too_large = true;
-            } else if serde_json::from_str::<serde::de::IgnoredAny>(buf.trim()).is_ok() {
+            } else if self.sd.wants_json_ld(text.len()) {
+                // Parsed once into a value, read for the structured data checks. A block parses
+                // here exactly when it parses as `IgnoredAny` (the same parser and limits).
+                match serde_json::from_str::<serde_json::Value>(text) {
+                    Ok(value) => {
+                        self.jsonld_valid = self.jsonld_valid.saturating_add(1);
+                        self.sd.json_ld(&value, text.len());
+                    }
+                    Err(_) => self.jsonld_invalid = true,
+                }
+            } else if serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
                 self.jsonld_valid = self.jsonld_valid.saturating_add(1);
             } else {
                 self.jsonld_invalid = true;
@@ -1111,6 +1158,8 @@ impl State {
             JsonLdStatus::Absent
         };
 
+        let structured = std::mem::replace(&mut self.sd, StructuredReader::new()).finish();
+
         let fields = PageFields {
             title: self.title.take(),
             title_count: self.title_count,
@@ -1147,11 +1196,13 @@ impl State {
                 noscript_js: self.noscript_js,
             },
             flags,
+            structured: structured.summary,
         };
         Extracted {
             fields,
             links,
             resources,
+            structured: structured.items,
         }
     }
 }

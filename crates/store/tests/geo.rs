@@ -114,6 +114,7 @@ fn crawl_of(robots_status: u16, robots_body: &str, meta_robots: Option<&str>) ->
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
         robots_ignored: None,
+        structured: Default::default(),
     }
 }
 

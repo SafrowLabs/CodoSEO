@@ -19,7 +19,7 @@ use codoseo_core::access::AccessScope;
 use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
-    CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, Progress,
+    CrawlOutput, Edge, LinkGraph, LiveFiles, LivePhase, OutboundKind, OutboundReport, StructuredItems, Progress,
     RobotsIgnored, SiteSignals, StopReason,
 };
 use codoseo_core::page::{Indexability, PageRecord};
@@ -149,6 +149,7 @@ pub async fn crawl_shared(
             outbound: OutboundReport::default(),
             skipped_by_settings: 0,
             robots_ignored: None,
+            structured: Default::default(),
         });
     };
     let Preflight {
@@ -383,6 +384,8 @@ struct Run {
     anchors: HashMap<String, u32>,
     /// Links to other sites and the resources pages load, for the checks after the crawl.
     outbound: Targets,
+    /// The pages' structured data items, capped per crawl.
+    structured: StructuredItems,
     /// URLs already retried once after a 429 or 503.
     retried: HashSet<u64>,
     connections: usize,
@@ -439,6 +442,7 @@ impl Run {
             edges: Vec::new(),
             anchors: HashMap::new(),
             outbound: Targets::default(),
+            structured: StructuredItems::default(),
             retried: HashSet::new(),
             connections: cfg.politeness.per_site_connections.max(1) as usize,
             fetch_timeout: cfg.limits.request_timeout.saturating_mul(2),
@@ -650,6 +654,9 @@ impl Run {
         for r in &b.resources {
             self.outbound.note(&r.url, r.kind, from);
         }
+        if !b.structured.is_empty() {
+            self.structured.add(from, b.structured);
+        }
         let mut by_target: HashMap<u64, usize> = HashMap::new();
         for link in b.links {
             if !self.scope.is_internal(&link.url) || !self.frontier.is_seen(&link.url) {
@@ -826,6 +833,7 @@ impl Run {
             outbound,
             skipped_by_settings,
             robots_ignored,
+            structured: self.structured,
         }
     }
 }

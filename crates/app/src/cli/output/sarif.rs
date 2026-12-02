@@ -1,6 +1,6 @@
 //! SARIF 2.1.0, for GitHub code scanning and any other SARIF reader.
 //!
-//! One run, one rule per check: the 85 SEO checks (`seo/<slug>`) and the 9 AI & GEO checks
+//! One run, one rule per check: the 90 SEO checks (`seo/<slug>`) and the 9 AI & GEO checks
 //! (`geo/<kind>`), always all of them so rule indexes never move. A failing page check gives one
 //! result per page (at most [`MAX_PER_RULE`]), a site-wide check one result at the start URL and
 //! an AI access finding one result at the page it names first. Locations are the page URLs
@@ -116,7 +116,7 @@ fn seo_rule(d: &CheckDef, t: &codoseo_checks::Thresholds) -> Value {
         "helpUri": if policy {
             format!("{REPO}/blob/main/docs/policy.md")
         } else {
-            format!("{REPO}#the-85-seo-checks")
+            format!("{REPO}#the-90-seo-checks")
         },
         "defaultConfiguration": { "level": level(d.severity) },
         "properties": {

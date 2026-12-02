@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use codoseo_core::check::IssueBits;
+use codoseo_core::structured::ItemReport;
 use codoseo_core::page::{
     FetchFailure, Indexability, PageFields, PageFlags, PageRecord, indexability,
 };
@@ -24,6 +25,8 @@ pub(crate) struct Built {
     /// page. A `nofollow` in the page's robots meta or header does not stop the crawl, since
     /// the links still have to be checked.
     pub follow_links: bool,
+    /// The page's structured data items, for the page detail (the record keeps the summary).
+    pub structured: Vec<ItemReport>,
 }
 
 /// Builds the records for one completed fetch: one, or two when the URL redirected to an
@@ -61,6 +64,7 @@ pub(crate) fn from_fetch(
         links: Vec::new(),
         resources: Vec::new(),
         follow_links: false,
+        structured: Vec::new(),
     }];
 
     if shown_target != *url
@@ -93,14 +97,14 @@ fn page(
     record.size_bytes = res.size_bytes;
     record.content_type = res.content_type.clone();
 
-    let (mut links, resources) = match &res.body {
+    let (mut links, resources, structured) = match &res.body {
         Some(body) => {
             let extracted = extract(url, res.content_type.as_deref(), body);
             record.fields = extracted.fields;
             apply_headers(&mut record.fields.flags, &res.headers);
-            (extracted.links, extracted.resources)
+            (extracted.links, extracted.resources, extracted.structured)
         }
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
     // Internal links in the form the crawl keeps (the settings may drop query parameters), so
     // the variants of a page are one URL in the counts, the queue and the link graph.
@@ -136,6 +140,7 @@ fn page(
         links,
         resources,
         follow_links,
+        structured,
     }
 }
 
