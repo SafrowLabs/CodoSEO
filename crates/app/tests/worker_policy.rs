@@ -199,7 +199,7 @@ async fn a_declared_policy_sets_its_checks_and_a_failing_must_work_page_alerts_i
 
     let (summary, passed, total) = summary(&db, first).await;
     // Index mismatch, keep-out partial and must-work failed are declared.
-    assert_eq!(total, 83);
+    assert_eq!(total, 88);
     let counts = summary["counts"].as_array().unwrap();
     assert!(
         counts
