@@ -33,6 +33,7 @@ pub enum Screen {
     /// The list checks of a site: under Crawls in the sidebar, but not crawls.
     ListChecks,
     Policy,
+    Exports,
     Sites,
     Account,
     Alerts,
@@ -52,6 +53,7 @@ impl Screen {
             Screen::Crawls => "Crawls",
             Screen::ListChecks => "List checks",
             Screen::Policy => "Site policy",
+            Screen::Exports => "Exports",
             Screen::Sites => "Sites",
             Screen::Account => "Account",
             Screen::Alerts => "Alerts",
@@ -559,6 +561,15 @@ fn site_group(
                 screen == Screen::Policy,
                 "G P",
                 "i-policy",
+            ),
+            item(
+                "Exports",
+                format!("{base}/exports"),
+                String::new(),
+                false,
+                screen == Screen::Exports,
+                "G X",
+                "i-download",
             ),
         ],
     }

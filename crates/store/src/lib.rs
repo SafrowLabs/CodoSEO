@@ -15,6 +15,7 @@ pub mod digest;
 pub mod events;
 pub mod explorer;
 pub mod export;
+pub mod exports;
 pub mod finalize;
 pub mod geo;
 pub mod graph;

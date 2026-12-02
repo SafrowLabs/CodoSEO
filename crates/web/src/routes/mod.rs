@@ -22,6 +22,7 @@ pub mod demo;
 pub mod email;
 pub mod explorer;
 pub mod export;
+pub mod exports;
 pub mod graph;
 pub mod interest;
 pub mod landing;
@@ -67,6 +68,7 @@ pub fn router() -> Router<AppState> {
         .merge(crawl_settings::routes())
         .merge(ai_bots::routes())
         .merge(export::routes())
+        .merge(exports::routes())
         .merge(search::routes())
         .merge(quick::routes())
         .merge(monitoring::routes())

@@ -26,7 +26,7 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use codoseo_core::list_check::{CSV_COLUMNS, ListSummary, Verdict, indexability_words};
+use codoseo_core::list_check::{CSV_COLUMNS, ListResult, ListSummary, Verdict, indexability_words};
 use codoseo_core::page::Indexability;
 use codoseo_core::plan::PlanLimits;
 use codoseo_crawler::list::{InputKind, ListRules, ParsedList, Rejection, parse_list};
@@ -47,6 +47,8 @@ use crate::fmt;
 use crate::layout::{Screen, Shell};
 use crate::render::{Hx, html};
 use crate::routes::audit::site_id;
+use crate::routes::exports::file_name;
+use crate::routes::exports::table::{Cell, Row, csv_chunk};
 use crate::state::AppState;
 
 /// The most addresses one list check takes, whatever the plan.
@@ -883,36 +885,17 @@ async fn export(
         ));
     }
     let rows = list_checks::rows(&state.pool, check.id, None).await?;
-    let mut w = csv::Writer::from_writer(Vec::with_capacity(rows.len() * 256 + 256));
-    w.write_record(CSV_COLUMNS).map_err(AppError::internal)?;
-    for r in rows {
-        let Some(res) = r.result else { continue };
-        let cells = res.csv_cells();
-        w.write_record(
-            cells
-                .iter()
-                .map(|c| crate::routes::export::text(Some(c.as_str()))),
-        )
-        .map_err(AppError::internal)?;
-    }
-    let body = w.into_inner().map_err(AppError::internal)?;
-    let day = check.created_at.date();
-    let safe: String = site
-        .domain
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '-'
-            }
-        })
+    // The exports' CSV: text cells a spreadsheet would run as a formula get a leading `'`.
+    let columns: Vec<String> = CSV_COLUMNS.iter().map(|c| (*c).to_owned()).collect();
+    let table: Vec<Row> = rows
+        .into_iter()
+        .filter_map(|r| r.result)
+        .map(|res| csv_row(&res))
         .collect();
+    let body = csv_chunk(Some(&columns), &table).map_err(AppError::internal)?;
     let disposition = format!(
-        "attachment; filename=\"{safe}-list-check-{:04}-{:02}-{:02}.csv\"",
-        day.year(),
-        u8::from(day.month()),
-        day.day()
+        "attachment; filename=\"{}\"",
+        file_name(&site.domain, "list-check", check.created_at.date(), "csv")
     );
     Ok((
         [
@@ -929,6 +912,27 @@ async fn export(
         body,
     )
         .into_response())
+}
+
+/// One result as a row of [`CSV_COLUMNS`]: numbers as numbers, the rest as text.
+fn csv_row(res: &ListResult) -> Row {
+    let cells = res.csv_cells();
+    let int = |n: Option<i64>| n.map_or(Cell::Empty, Cell::Int);
+    vec![
+        Cell::text(cells[0].clone()),
+        Cell::text(cells[1].clone()),
+        int(res.final_status.map(i64::from)),
+        Cell::text(cells[3].clone()),
+        Cell::int(i64::try_from(res.hops.len()).unwrap_or(i64::MAX)),
+        Cell::text(cells[5].clone()),
+        Cell::text(cells[6].clone()),
+        int(res
+            .issues
+            .as_ref()
+            .map(|i| i64::try_from(i.len()).unwrap_or(i64::MAX))),
+        Cell::text(cells[8].clone()),
+        Cell::text(cells[9].clone()),
+    ]
 }
 
 #[cfg(test)]

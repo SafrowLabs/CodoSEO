@@ -211,6 +211,8 @@ pub struct FilterLink {
 pub struct InfoSpan {
     pub text: String,
     pub oob: bool,
+    /// What is shown, as a download: `(CSV, Excel)`.
+    pub downloads: (String, String),
 }
 
 /// A batch of grid rows, plus the sentinel that loads the next batch when scrolled into view.
@@ -420,6 +422,7 @@ async fn page(
         info: InfoSpan {
             text: info_text(filter, shown, total),
             oob: false,
+            downloads: crate::routes::exports::explorer_downloads(&base, filter, q),
         },
         rankorg: (state.config.mode == crate::config::Mode::Cloud)
             .then(|| format!("/go/rankorg?src=explorer&site={}", site.id)),
@@ -473,6 +476,7 @@ async fn rows(
         Some(InfoSpan {
             text: info_text(filter, shown, total),
             oob: true,
+            downloads: crate::routes::exports::explorer_downloads(&base, filter, q),
         })
     } else {
         None
