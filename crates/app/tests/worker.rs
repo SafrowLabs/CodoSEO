@@ -1808,11 +1808,17 @@ async fn data_heavy_site() -> codoseo_testkit::TestServer {
         h.push_str("<meta name=\"description\" content=\"A page with far too much on it.\">");
         h.push_str("</head><body><h1>Heavy</h1>");
         for k in 0..3000 {
-            h.push_str(&format!("<a href=\"{path}/{k}{}\">{k}</a>", "p".repeat(600)));
+            h.push_str(&format!(
+                "<a href=\"{path}/{k}{}\">{k}</a>",
+                "p".repeat(600)
+            ));
         }
         for k in 0..400 {
             let short: String = path.chars().take(40).collect();
-            h.push_str(&format!("<img src=\"/i{short}/{k}{}\" alt=\"\">", "q".repeat(1200)));
+            h.push_str(&format!(
+                "<img src=\"/i{short}/{k}{}\" alt=\"\">",
+                "q".repeat(1200)
+            ));
         }
         h.push_str("</body></html>");
         ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], h).into_response()
@@ -1840,11 +1846,10 @@ async fn a_crawl_past_its_size_limit_ends_as_a_finished_crawl_with_its_pages() {
     assert_eq!(failure, None);
     assert!(pages > 5 && pages < 500, "{pages} pages kept");
     // Not a failure: no "couldn't reach your site" alert.
-    let unreachable: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM jobs WHERE payload->>'unreachable' IS NOT NULL",
-    )
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
+    let unreachable: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE payload->>'unreachable' IS NOT NULL")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
     assert_eq!(unreachable, 0);
 }

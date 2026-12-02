@@ -17,6 +17,9 @@ use peak_alloc::PeakAlloc;
 #[global_allocator]
 static PEAK: PeakAlloc = PeakAlloc;
 
+/// The allocator counts the whole process: tests that read it run one at a time.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn cfg(start: url::Url, max_pages: u32) -> CrawlConfig {
     CrawlConfig {
         start_url: start,
@@ -51,7 +54,7 @@ fn realistic_page(n: usize, i: usize) -> String {
         "<!doctype html><html lang=\"en\"><head><title>{} {i}</title>\
          <meta name=\"description\" content=\"{}\">\
          <link rel=\"canonical\" href=\"/p/{i}\">",
-        "Realistic product and category page title of a large shop".repeat(1),
+        "Realistic product and category page title of a large shop",
         "d".repeat(220)
     );
     for l in 0..40 {
@@ -190,6 +193,7 @@ fn kept(out: &CrawlOutput) -> Kept {
 }
 
 fn measure(n: usize, max_pages: u32, hostile: bool) -> (CrawlOutput, Kept, usize) {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -239,6 +243,7 @@ fn measure_a_hostile_site() {
 }
 
 fn run(cfg: CrawlConfig) -> (CrawlOutput, usize) {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -263,7 +268,10 @@ fn a_hostile_site_stops_at_the_size_limit_and_keeps_its_pages() {
     c.politeness.per_site_connections = 2;
     let (out, peak) = run(c);
     assert_eq!(out.stop, StopReason::SizeLimit);
-    assert!(out.stop.crawl_ran(), "a size-limit stop is a crawl that ran");
+    assert!(
+        out.stop.crawl_ran(),
+        "a size-limit stop is a crawl that ran"
+    );
     assert!(!out.stop.is_complete(), "and not a complete one");
     assert!(out.pages.len() > 10, "{} pages kept", out.pages.len());
     // It stops at the first page past the allowance: at most one hostile page over.
@@ -273,7 +281,11 @@ fn a_hostile_site_stops_at_the_size_limit_and_keeps_its_pages() {
         out.retained_bytes
     );
     // The real heap stays within a small multiple of it (bodies being read add a fixed amount).
-    assert!(peak < 3 * allowance as usize, "peak {} MB", peak / 1_048_576);
+    assert!(
+        peak < 3 * allowance as usize,
+        "peak {} MB",
+        peak / 1_048_576
+    );
     println!(
         "hostile, {} MB allowance: {} pages, counted {} B, peak heap {} B",
         allowance / 1_048_576,
@@ -302,7 +314,10 @@ fn a_realistic_site_at_the_pro_cap_stays_well_under_its_allowance() {
         allowance / 1_048_576,
         peak / 1_048_576
     );
-    assert!(out.retained_bytes * 3 < allowance, "less than a third of it");
+    assert!(
+        out.retained_bytes * 3 < allowance,
+        "less than a third of it"
+    );
 }
 
 #[test]
@@ -325,7 +340,10 @@ fn an_ordinary_site_is_crawled_as_before() {
     assert!(out.retained_bytes > 0 && out.retained_bytes < 64 * 1024);
     let json = serde_json::to_string(&out).unwrap();
     for field in ["dropped", "retained_bytes", "size_limit"] {
-        assert!(!json.contains(field), "{field} in an ordinary crawl's output");
+        assert!(
+            !json.contains(field),
+            "{field} in an ordinary crawl's output"
+        );
     }
 }
 
