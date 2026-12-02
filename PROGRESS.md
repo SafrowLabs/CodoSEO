@@ -8,3 +8,4 @@ Bench (release, ms/page main->branch): budgetbytes 1.91->2.19, allbirds 2.61->2.
 wendys microdata 0.83->1.26, synthetic 418KB listing 8.38->9.77. RESERVATION_PER_PAGE 1536->1792.
 Screenshots: /data/workspace/codoseo-schema-shots/.
 In flight: per-crate test runs. Remaining: web tests, app tests, PR via gh pr create.
+PR opened: https://github.com/SafrowLabs/CodoSEO/pull/90. All per-crate tests passed; web suite passed.

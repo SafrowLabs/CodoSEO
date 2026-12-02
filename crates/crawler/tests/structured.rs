@@ -1,5 +1,6 @@
-//! Structured data read from whole pages: real pages saved as fixtures (reduced to their
-//! structured data), and Microdata and RDFa written the ways sites write them.
+//! Structured data read from whole pages: synthetic fixtures that copy the markup patterns of
+//! common real-world pages (with invented names, text and addresses), and Microdata and RDFa
+//! written the ways sites write them.
 
 use codoseo_core::structured::{Feature, ItemReport, ProblemKind, StructuredFlags};
 use codoseo_crawler::extract::{Extracted, extract};
@@ -82,7 +83,7 @@ fn item<'a>(e: &'a Extracted, types: &str) -> &'a ItemReport {
 
 #[test]
 fn real_pages_print_their_findings() {
-    // `cargo test -p codoseo-crawler --test structured -- --nocapture` shows what each real
+    // `cargo test -p codoseo-crawler --test structured -- --nocapture` shows what each fixture
     // page has, for reading next to Google's documentation.
     for name in [
         "news_article.html",
@@ -91,14 +92,15 @@ fn real_pages_print_their_findings() {
         "event.html",
         "job_posting.html",
         "local_business_microdata.html",
+        "author_profile.html",
     ] {
         dump(name, &fixture(name));
     }
 }
 
 #[test]
-fn real_news_article() {
-    // The Guardian: a NewsArticle with headline, image, author and dates, and its WebPage.
+fn newspaper_article() {
+    // A NewsArticle with headline, image, author and dates, and its WebPage, in one array.
     let e = fixture("news_article.html");
     let a = item(&e, "NewsArticle");
     assert_eq!(a.features, Feature::Article.mask());
@@ -107,16 +109,17 @@ fn real_news_article() {
 }
 
 #[test]
-fn real_product_group() {
-    // Shopify writes a ProductGroup with its variants: not judged as a product.
+fn shop_product_group() {
+    // A hosted shop writes a ProductGroup with its variants (not judged as a product) and a
+    // second block with a rating but no @context or @type (no item).
     let e = fixture("product.html");
     assert_eq!(e.fields.structured.features, 0);
     assert!(errors(&e).is_empty(), "{:?}", errors(&e));
 }
 
 #[test]
-fn real_recipe() {
-    // A WordPress recipe (Yoast graph plus WP Recipe Maker): Article, WebPage, ImageObject,
+fn wordpress_recipe() {
+    // An SEO plugin's @graph plus a recipe plugin: Article, WebPage, ImageObject,
     // BreadcrumbList, WebSite, Organization, Person and the Recipe.
     let e = fixture("recipe.html");
     assert_eq!(e.fields.structured.items, 8);
@@ -135,8 +138,8 @@ fn real_recipe() {
 }
 
 #[test]
-fn real_event() {
-    // Eventbrite: a Festival at a Place with an address, and a breadcrumb. Its
+fn ticketing_event() {
+    // A Festival at a Place with an address, and a breadcrumb of @id items. Its
     // SpeakableSpecification spells `xpath` as `xPath`, which Google reads as `xpath`.
     let e = fixture("event.html");
     assert_eq!(item(&e, "Festival").eligible, Feature::Event.mask());
@@ -144,16 +147,17 @@ fn real_event() {
 }
 
 #[test]
-fn real_job_posting() {
+fn job_board_posting() {
     let e = fixture("job_posting.html");
     assert_eq!(item(&e, "JobPosting").eligible, Feature::JobPosting.mask());
     assert!(errors(&e).is_empty(), "{:?}", errors(&e));
 }
 
 #[test]
-fn real_local_business_in_microdata() {
-    // A restaurant location page in Microdata: the restaurant with its address, geo and
-    // opening hours, a breadcrumb in a list, and an FAQ (retired as a rich result).
+fn store_locator_page_in_microdata() {
+    // A restaurant location page in Microdata: the restaurant (with itemref, so stray itemprops
+    // elsewhere are not reported) with its address, geo and opening hours, offers whose list
+    // items leave out </li>, a breadcrumb in a list, and an FAQ (retired as a rich result).
     let e = fixture("local_business_microdata.html");
     assert!(
         e.fields
@@ -170,6 +174,18 @@ fn real_local_business_in_microdata() {
     assert!(errors(&e).is_empty(), "{:?}", errors(&e));
     // The FAQ's questions are inside it, not items of their own.
     assert_eq!(e.fields.structured.items, 3);
+}
+
+#[test]
+fn wordpress_author_archive() {
+    // The Person names the ProfilePage as its mainEntityOfPage instead of the page naming it
+    // as mainEntity: that counts as the page's main entity.
+    let e = fixture("author_profile.html");
+    assert_eq!(
+        item(&e, "ProfilePage").eligible,
+        Feature::ProfilePage.mask()
+    );
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
 }
 
 // ---- Microdata ----
