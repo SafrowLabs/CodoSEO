@@ -98,7 +98,6 @@ pub async fn run(args: CheckListArgs) -> Outcome {
     let rules = ListRules {
         base: args.base.clone(),
         scope: None,
-        settings: CrawlSettings::default(),
         max_urls: args.max_urls as usize,
     };
     let kind = if is_csv {

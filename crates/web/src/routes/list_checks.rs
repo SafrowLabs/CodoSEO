@@ -16,8 +16,9 @@
 //! - `GET /s/{site}/list-checks/{id}/export.csv`: the results as CSV.
 //!
 //! In the hosted app only addresses on the site's own hosts are taken (the same host rules as its
-//! crawl scope), since its access settings and politeness are tied to them; its crawl settings'
-//! paths to skip apply too. A list check counts as a manual crawl against the plan's allowance,
+//! crawl scope), since its access settings and politeness are tied to them. Its paths to skip and
+//! keep to do not apply: the owner listed these exact addresses, and each is fetched as listed
+//! (no query parameter stripped). A list check counts as a manual crawl against the plan's allowance,
 //! and the cloud caps how many an account starts in an hour and a day.
 
 use askama::Template;
@@ -219,23 +220,25 @@ fn cap_for(user: &CurrentUser) -> u32 {
         .min(HARD_MAX_URLS)
 }
 
-/// What the site's list may hold: its own hosts (with its subdomain setting), outside the paths
-/// its crawl settings skip, up to the cap.
+/// What the site's list may hold: its own hosts (with its subdomain setting), up to the cap. The
+/// crawl settings' paths to skip and keep to do not apply: the list is explicit.
 async fn rules_for(
     state: &AppState,
     user: &CurrentUser,
     site: &Site,
-) -> Result<ListRules, AppError> {
+) -> Result<(ListRules, bool), AppError> {
     let start = Url::parse(&site.start_url).map_err(AppError::internal)?;
     let settings = codoseo_store::sites::crawl_settings(&state.pool, user.id(), site.id)
         .await?
         .unwrap_or_default();
-    Ok(ListRules {
-        scope: Some(SiteScope::new(&start).with_subdomains(settings.subdomains)),
-        base: Some(start),
-        settings,
-        max_urls: cap_for(user) as usize,
-    })
+    Ok((
+        ListRules {
+            scope: Some(SiteScope::new(&start).with_subdomains(settings.subdomains)),
+            base: Some(start),
+            max_urls: cap_for(user) as usize,
+        },
+        settings.subdomains,
+    ))
 }
 
 async fn index(
@@ -519,7 +522,6 @@ fn hint(why: Rejection, first: Option<usize>, domain: &str, cap: u32, subdomains
             "One check takes up to {} addresses on your plan",
             fmt::thousands(cap)
         ),
-        Rejection::KeptOutBySettings => "Your crawl settings skip this path".to_owned(),
         Rejection::NoBase => "Start it with / or https://".to_owned(),
     }
 }
@@ -562,17 +564,12 @@ async fn preview(
             .await;
         }
     };
-    let rules = rules_for(&state, &user, &site).await?;
+    let (rules, subdomains) = rules_for(&state, &user, &site).await?;
     let parsed = parse_list(&text, kind, &rules);
     if parsed.rejected_total() == 0 && !parsed.urls.is_empty() {
         return queue(&state, &user, &site, &parsed).await;
     }
-    let view = preview_of(
-        &parsed,
-        &site.domain,
-        cap_for(&user),
-        rules.settings.subdomains,
-    );
+    let view = preview_of(&parsed, &site.domain, cap_for(&user), subdomains);
     render_index(&state, &user, &site, String::new(), None, Some(view)).await
 }
 
@@ -604,16 +601,11 @@ async fn start(
         )
         .await;
     }
-    let rules = rules_for(&state, &user, &site).await?;
+    let (rules, subdomains) = rules_for(&state, &user, &site).await?;
     let parsed = parse_list(&form.urls, InputKind::Lines, &rules);
     if parsed.urls.is_empty() || parsed.rejected_total() > 0 {
         // The settings changed since the preview, or the form was edited: show it again.
-        let view = preview_of(
-            &parsed,
-            &site.domain,
-            cap_for(&user),
-            rules.settings.subdomains,
-        );
+        let view = preview_of(&parsed, &site.domain, cap_for(&user), subdomains);
         return render_index(&state, &user, &site, String::new(), None, Some(view)).await;
     }
     queue(&state, &user, &site, &parsed).await

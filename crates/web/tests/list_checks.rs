@@ -137,6 +137,7 @@ async fn the_page_explains_itself_and_the_crawls_page_links_to_it() {
         "Upload a .txt or .csv file",
         "never changes your audit, scores, changes or alerts",
         "No list check of shop.example yet",
+        "pages to skip and pages to keep to don't apply to a list check",
     ] {
         assert!(main.contains(part), "missing {part:?}");
     }
@@ -700,5 +701,41 @@ async fn the_cloud_caps_list_checks_per_account() {
             .contains("An account can start 6 list checks an hour. The next one is available"),
         "{}",
         res.body
+    );
+}
+
+#[tokio::test]
+async fn the_sites_skip_and_keep_to_paths_dont_apply_to_a_list() {
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let site = app.site(&account, "shop.example").await;
+    let settings = codoseo_core::crawl_settings::CrawlSettings {
+        exclude: vec![codoseo_core::pattern::PathPattern("/old/*".to_owned())],
+        include: vec![codoseo_core::pattern::PathPattern("/blog/*".to_owned())],
+        ..Default::default()
+    };
+    assert!(
+        codoseo_store::sites::set_crawl_settings(app.pool(), account.id, site.id, &settings)
+            .await
+            .unwrap()
+    );
+    let res = preview(
+        &app,
+        site.id,
+        &cookie,
+        "/old/page-1\n/shop/item?utm_source=mail\n",
+        None,
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    let id = checks(&app, site.id).await[0].id;
+    let rows = list_checks::rows(app.pool(), id, None).await.unwrap();
+    // Exactly as listed: paths the crawl skips, and the query string kept.
+    assert_eq!(
+        rows.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
+        [
+            "https://shop.example/old/page-1",
+            "https://shop.example/shop/item?utm_source=mail"
+        ]
     );
 }

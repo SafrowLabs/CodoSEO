@@ -4,8 +4,9 @@
 //! A list check is not a crawl, and nothing here touches what a crawl writes: no `crawls` or
 //! `pages` row, no change detection, no AI access report or incident, no bot probes, no alert or
 //! digest job, no scheduled-crawl bookkeeping. It obeys what a crawl of the site obeys: the
-//! site's crawl settings (pace, subdomains, paths kept out), its access settings (checked the
-//! same way before use), the plan's time cap and the address policy.
+//! site's crawl settings for pace and subdomains (not its paths to skip and keep to, which an
+//! explicit list overrides), its access settings (checked the same way before use), the plan's
+//! time cap and the address policy.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +28,8 @@ use crate::worker::run::{WorkerError, WorkerSettings, limits_for, resolve_plan, 
 /// How often a running list check writes its progress (and proves it is alive).
 const HEARTBEAT: Duration = Duration::from_secs(2);
 /// The note on a URL the site's settings no longer let the check fetch.
-const OUT_OF_SCOPE: &str = "No longer part of this site under its crawl settings, so not checked";
+const OUT_OF_SCOPE: &str =
+    "No longer on this site's hosts (its subdomain setting changed), so not checked";
 
 /// Claims the next list check, if any, and runs it to the end in this task. `Ok(true)` when one
 /// was claimed and handled (done or failed), `Ok(false)` when none was waiting.
@@ -112,7 +114,7 @@ async fn run_list_check(
     let mut slots: Vec<Option<ListResult>> = Vec::with_capacity(claimed.urls.len());
     for raw in &claimed.urls {
         match Url::parse(raw) {
-            Ok(url) if scope.is_internal(&url) && crawl_settings.allows(&url) => {
+            Ok(url) if scope.is_internal(&url) => {
                 to_fetch.push(url);
                 slots.push(None);
             }

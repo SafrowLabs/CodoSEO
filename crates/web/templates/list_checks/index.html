@@ -61,6 +61,7 @@
     <form class="lc-form" method="post" action="{{ base }}/list-checks/preview" enctype="multipart/form-data" hx-boost="false">
       <h2 class="card-title" id="lc-form-title">Addresses to check</h2>
       <p class="lc-help">One address per line. A path like <code>/old-page</code> is checked on {{ domain }}, or write the whole address, like <code>https://{{ domain }}/old-page</code>. Anything after a space on a line is ignored.</p>
+      <p class="lc-hint">Each address is checked exactly as you list it. Your crawl settings' pages to skip and pages to keep to don't apply to a list check.</p>
       <label class="lc-label" for="lc-urls">Paste addresses</label>
       <textarea class="input mono lc-textarea" id="lc-urls" name="urls" rows="10" spellcheck="false" autocomplete="off" placeholder="/old-page&#10;https://{{ domain }}/another-old-page">{{ text }}</textarea>
       <div class="lc-or"><span>or</span></div>

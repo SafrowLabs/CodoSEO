@@ -442,13 +442,16 @@ async fn a_list_check_between_two_crawls_changes_nothing_about_them() {
 }
 
 #[tokio::test]
-async fn the_worker_loop_runs_a_waiting_list_check_under_the_sites_current_settings() {
+async fn the_worker_loop_runs_a_list_check_that_ignores_path_settings_but_keeps_to_the_hosts() {
     let db = TestDb::new().await;
     let (server, knobs) = fake_site().await;
     let (account, site) = owned_site(&db, server.url("/").as_str()).await;
     let urls = vec![
         server.url("/a").to_string(),
         server.url("/hidden").to_string(),
+        // On a host the site no longer covers when the check runs (as after its subdomain
+        // setting was switched off): not fetched.
+        "http://elsewhere.invalid/x".to_owned(),
     ];
     let id = match list_checks::start(&db.pool, account, site, &urls, StartCaps::NONE, None)
         .await
@@ -457,12 +460,15 @@ async fn the_worker_loop_runs_a_waiting_list_check_under_the_sites_current_setti
         StartOutcome::Queued(id) => id,
         other => panic!("not queued: {other:?}"),
     };
-    // The owner skips /hidden after the list was taken: it is not fetched.
-    sqlx::query("UPDATE sites SET crawl_settings = '{\"exclude\": [\"/hidden\"]}' WHERE id = $1")
-        .bind(site)
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    // The site skips /hidden and keeps to /a only: the explicit list wins, both are fetched.
+    sqlx::query(
+        "UPDATE sites SET crawl_settings = \
+         '{\"exclude\": [\"/hidden\"], \"include\": [\"/a\"]}' WHERE id = $1",
+    )
+    .bind(site)
+    .execute(&db.pool)
+    .await
+    .unwrap();
 
     let shutdown = tokio_util::sync::CancellationToken::new();
     let worker = tokio::spawn({
@@ -501,16 +507,18 @@ async fn the_worker_loop_runs_a_waiting_list_check_under_the_sites_current_setti
     let rows = list_checks::rows(&db.pool, id, None).await.unwrap();
     let results: Vec<_> = rows.into_iter().map(|r| r.result.unwrap()).collect();
     assert_eq!(results[0].verdict, Verdict::Ok);
-    assert_eq!(results[1].verdict, Verdict::NotChecked);
+    assert_eq!(results[1].verdict, Verdict::Ok);
+    assert_eq!(results[2].verdict, Verdict::NotChecked);
     assert!(
-        results[1]
+        results[2]
             .note
             .as_deref()
             .unwrap()
-            .contains("crawl settings")
+            .contains("subdomain setting")
     );
     let log = knobs.lock().unwrap().log.clone();
-    assert!(log.iter().all(|(p, _)| p != "/hidden"), "{log:?}");
+    assert!(log.iter().any(|(p, _)| p == "/hidden"), "{log:?}");
+    assert!(log.iter().all(|(p, _)| p != "/x"), "{log:?}");
     // A list check writes no crawl.
     let crawls: i64 = sqlx::query_scalar("SELECT count(*) FROM crawls")
         .fetch_one(&db.pool)

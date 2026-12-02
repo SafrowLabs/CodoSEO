@@ -5,8 +5,10 @@
 //!
 //! - [`parse_list`] turns pasted text or an uploaded file into URLs: one per line (a `.csv` file's
 //!   first column), relative paths resolved against the site, normalised, deduplicated, capped,
-//!   and, for a site, kept to the site's own hosts. Every line it does not take is returned with
-//!   the reason, so nothing is dropped silently.
+//!   and, for a site, kept to the site's own hosts. The site's paths to skip and keep to do not
+//!   apply (the list is explicit and wins), and no query parameter is stripped: each address is
+//!   checked exactly as listed. Every line it does not take is returned with the reason, so
+//!   nothing is dropped silently.
 //! - [`check_list`] fetches those URLs and nothing else: each one's redirects are followed with
 //!   every hop kept, as a crawl follows them, but no link on any page is queued. It obeys the same
 //!   rules as a crawl of the site: the pace and connection cap ([`crate::politeness::Limiter`]),
@@ -19,7 +21,6 @@ use std::time::Duration;
 
 use codoseo_core::access::AccessScope;
 use codoseo_core::crawl::CrawlConfig;
-use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::list_check::Ending;
 use codoseo_core::page::PageRecord;
 use codoseo_core::url::normalize;
@@ -62,8 +63,6 @@ pub enum Rejection {
     NotAWebAddress,
     /// An address on another site.
     NotThisSite,
-    /// The site's crawl settings keep it out (paths to skip, paths to keep to).
-    KeptOutBySettings,
     /// The same address as an earlier line.
     Duplicate,
     /// Past the most addresses one check takes.
@@ -77,7 +76,6 @@ impl Rejection {
         match self {
             Rejection::NotAWebAddress => "not_a_web_address",
             Rejection::NotThisSite => "not_this_site",
-            Rejection::KeptOutBySettings => "kept_out_by_settings",
             Rejection::Duplicate => "duplicate",
             Rejection::OverTheLimit => "over_the_limit",
             Rejection::NoBase => "no_base",
@@ -89,7 +87,6 @@ impl Rejection {
         match self {
             Rejection::NotAWebAddress => "Not a web address",
             Rejection::NotThisSite => "Not this site",
-            Rejection::KeptOutBySettings => "Kept out by this site's crawl settings",
             Rejection::Duplicate => "Duplicate",
             Rejection::OverTheLimit => "Over the limit",
             Rejection::NoBase => "A path, but no site address to add it to",
@@ -166,8 +163,6 @@ pub struct ListRules {
     /// The site's hosts ([`SiteScope`], with its subdomain setting): an address elsewhere is
     /// [`Rejection::NotThisSite`]. `None` takes any host (the CLI: the operator owns the tool).
     pub scope: Option<SiteScope>,
-    /// The site's crawl settings: what they keep out is [`Rejection::KeptOutBySettings`].
-    pub settings: CrawlSettings,
     /// The most addresses taken; later ones are [`Rejection::OverTheLimit`].
     pub max_urls: usize,
 }
@@ -272,9 +267,6 @@ fn address(cell: &str, rules: &ListRules) -> Result<Url, Rejection> {
         && !scope.is_internal(&url)
     {
         return Err(Rejection::NotThisSite);
-    }
-    if !rules.settings.allows(&url) {
-        return Err(Rejection::KeptOutBySettings);
     }
     Ok(url)
 }
@@ -689,7 +681,6 @@ mod tests {
             scope: Some(SiteScope::new(
                 &Url::parse("https://www.example.com/").unwrap(),
             )),
-            settings: CrawlSettings::default(),
             max_urls: max,
         }
     }
@@ -765,7 +756,6 @@ mod tests {
         let rules = ListRules {
             base: Some(me.clone()),
             scope: Some(SiteScope::new(&me).with_subdomains(true)),
-            settings: CrawlSettings::default(),
             max_urls: 10,
         };
         let p = parse_list(
@@ -778,12 +768,23 @@ mod tests {
     }
 
     #[test]
-    fn crawl_settings_keep_their_paths_out() {
-        let mut rules = site_rules(10);
-        rules.settings.exclude = vec![codoseo_core::pattern::PathPattern("/cart/*".to_owned())];
-        let p = parse_list("/cart/1\n/shop\n", InputKind::Lines, &rules);
-        assert_eq!(urls(&p), ["https://www.example.com/shop"]);
-        assert_eq!(reasons(&p), [(1, Rejection::KeptOutBySettings)]);
+    fn listed_urls_are_kept_exactly_as_written() {
+        // The list wins over the site's paths to skip and keep to (they are not consulted at
+        // all), and query parameters are never stripped: a migration check is about the exact
+        // address.
+        let p = parse_list(
+            "/cart/1?utm_source=old&b=2\n/shop?a=1\n",
+            InputKind::Lines,
+            &site_rules(10),
+        );
+        assert_eq!(
+            urls(&p),
+            [
+                "https://www.example.com/cart/1?utm_source=old&b=2",
+                "https://www.example.com/shop?a=1"
+            ]
+        );
+        assert!(p.rejected.is_empty());
     }
 
     #[test]
@@ -825,7 +826,6 @@ mod tests {
         let rules = ListRules {
             base: None,
             scope: None,
-            settings: CrawlSettings::default(),
             max_urls: 10,
         };
         let p = parse_list(
