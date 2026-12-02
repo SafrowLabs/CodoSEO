@@ -48,6 +48,9 @@ pub struct CrawlSummary {
     /// written, on nearly every crawl and in older reports.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub urls_too_long: u32,
+    /// What the crawl's caps on counts left out; empty, and not written, on nearly every crawl.
+    #[serde(default, skip_serializing_if = "crate::output::Dropped::is_empty")]
+    pub dropped: crate::output::Dropped,
     /// Set when the crawl ignored robots.txt because the owner asked it to: how many of the
     /// crawled pages robots.txt disallows (they are reported as `blocked_by_robots`). `None`, and
     /// not written, on every other crawl and in older reports.

@@ -21,7 +21,7 @@ use crate::fetch::{FetchError, FetchResult, Fetcher};
 use crate::guard::check_url;
 use crate::politeness::{Limiter, retry_after_of};
 use crate::robots::{RobotsRules, fetch_robots};
-use crate::sitemap::discover;
+use crate::sitemap::discover_within;
 
 pub const BLOCKED_MSG: &str = "site blocked our crawler";
 pub const LOGIN_MSG: &str = "site requires a login";
@@ -58,6 +58,8 @@ pub struct Preflight {
     pub sitemap_urls: Vec<Url>,
     /// Sitemap entries left out for being longer than the crawl's URL limit.
     pub sitemap_too_long: u32,
+    /// robots.txt `Sitemap:` lines past the most followed.
+    pub sitemap_seeds_dropped: u32,
     pub sitemap: SitemapSummary,
     /// Every sitemap file discovery tried, with the URLs each listed.
     pub sitemap_files: Vec<SitemapFile>,
@@ -107,6 +109,7 @@ pub(crate) async fn preflight(
             robots,
             sitemap_urls: Vec::new(),
             sitemap_too_long: 0,
+            sitemap_seeds_dropped: 0,
             sitemap: SitemapSummary::default(),
             sitemap_files: Vec::new(),
             signals: SiteSignals::default(),
@@ -165,6 +168,7 @@ pub(crate) async fn preflight(
         robots,
         sitemap_urls: Vec::new(),
         sitemap_too_long: 0,
+        sitemap_seeds_dropped: 0,
         sitemap: SitemapSummary::default(),
         sitemap_files: Vec::new(),
         signals,
@@ -173,13 +177,16 @@ pub(crate) async fn preflight(
     };
     if pre.stop.is_none() {
         on_phase(LivePhase::Sitemap, pre.files);
-        let seeds = sitemap_seeds(&pre.origin, &pre.rules);
+        let (seeds, seeds_dropped) = sitemap_seeds(&pre.origin, &pre.rules);
+        pre.sitemap_seeds_dropped = seeds_dropped;
         let deadline = deadline.min(Instant::now() + SITEMAP_BUDGET);
-        let found = discover(
+        // At most a quarter of the crawl's byte allowance goes to the sitemaps' URLs.
+        let found = discover_within(
             fetcher,
             Some(limiter),
             &seeds,
             cfg.limits.max_sitemap_urls,
+            cfg.limits.byte_allowance() / 4,
             deadline,
         )
         .await;
@@ -296,17 +303,23 @@ pub(crate) async fn fetch_tdmrep(
 }
 
 /// The `Sitemap:` lines of robots.txt plus `/sitemap.xml`.
-fn sitemap_seeds(origin: &Url, rules: &RobotsRules) -> Vec<Url> {
+/// The `Sitemap:` lines of robots.txt plus `/sitemap.xml`, at most
+/// [`codoseo_core::output::MAX_SITEMAP_SEEDS`] lines; also how many lines were left out.
+fn sitemap_seeds(origin: &Url, rules: &RobotsRules) -> (Vec<Url>, u32) {
     let mut seeds: Vec<Url> = rules
         .sitemaps()
         .iter()
         .filter_map(|s| normalize(origin, s))
         .filter(|u| !codoseo_core::url::too_long(u))
         .collect();
+    let dropped = seeds
+        .len()
+        .saturating_sub(codoseo_core::output::MAX_SITEMAP_SEEDS);
+    seeds.truncate(codoseo_core::output::MAX_SITEMAP_SEEDS);
     if let Some(default) = normalize(origin, "/sitemap.xml") {
         seeds.push(default);
     }
-    seeds
+    (seeds, u32::try_from(dropped).unwrap_or(u32::MAX))
 }
 
 /// Scheme, host and port of `url`, with path `/`.

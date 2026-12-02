@@ -98,6 +98,35 @@ impl OutboundReport {
     }
 }
 
+/// What a crawl's caps on counts left out. Each cap is far above what a normal site reaches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dropped {
+    /// Links between pages not kept in the link graph past [`MAX_EDGES_PER_PAGE`] per page of
+    /// the page cap, over the whole crawl.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edges: u32,
+    /// Links to redirecting or broken pages not listed past [`MAX_PROBLEM_INLINKS`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inlinks: u32,
+    /// `Sitemap:` lines of robots.txt past [`MAX_SITEMAP_SEEDS`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sitemap_seeds: u32,
+}
+
+impl Dropped {
+    pub fn is_empty(&self) -> bool {
+        *self == Dropped::default()
+    }
+}
+
+/// Links between pages a crawl keeps, on average per page of its page cap (a large shop's page
+/// has a few hundred).
+pub const MAX_EDGES_PER_PAGE: u64 = 1000;
+/// Links to redirecting or broken pages listed beyond the first 20 per page, over a crawl.
+pub const MAX_PROBLEM_INLINKS: usize = 200_000;
+/// `Sitemap:` lines of robots.txt followed.
+pub const MAX_SITEMAP_SEEDS: usize = 50;
+
 /// Why a crawl ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "reason")]
@@ -108,6 +137,10 @@ pub enum StopReason {
     Unreachable(String),
     Blocked(String),
     RobotsBlocked,
+    /// The crawl kept as much as one crawl may hold in memory
+    /// (`CrawlLimits::byte_allowance`): it stopped, like at the page limit, and keeps the pages
+    /// it has. Only a site whose pages carry far more data than usual gets here.
+    SizeLimit,
 }
 
 impl StopReason {
@@ -120,7 +153,10 @@ impl StopReason {
     pub fn crawl_ran(&self) -> bool {
         matches!(
             self,
-            StopReason::Completed | StopReason::PageLimit | StopReason::TimeLimit
+            StopReason::Completed
+                | StopReason::PageLimit
+                | StopReason::TimeLimit
+                | StopReason::SizeLimit
         )
     }
 }
@@ -551,6 +587,14 @@ pub struct CrawlOutput {
     /// [`crate::url::MAX_URL_LEN`]: never fetched or kept. 0 on nearly every crawl.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub urls_too_long: u32,
+    /// What the crawl's caps on counts left out (link-graph edges, inlink rows, robots.txt
+    /// sitemap lines). All 0, and not written, on nearly every crawl.
+    #[serde(default, skip_serializing_if = "Dropped::is_empty")]
+    pub dropped: Dropped,
+    /// The bytes the crawl kept in memory at its end, as its byte allowance counts them
+    /// (`CrawlLimits::byte_allowance`). Not written anywhere.
+    #[serde(skip)]
+    pub retained_bytes: u64,
     /// Set when the owner told the crawl to ignore robots.txt (a site that isn't live yet): what
     /// the file would still block. `None` on every other crawl.
     #[serde(default, skip_serializing_if = "Option::is_none")]

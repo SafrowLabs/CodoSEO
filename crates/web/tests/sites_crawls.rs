@@ -978,3 +978,52 @@ async fn the_cloud_refuses_internal_addresses_but_self_hosted_allows_them() {
         StatusCode::SEE_OTHER
     );
 }
+
+#[tokio::test]
+async fn a_crawl_stopped_at_the_size_limit_reads_as_an_early_stop_not_a_failure() {
+    use codoseo_core::output::StopReason;
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let site = app.site(&account, "heavy.example").await;
+    let crawl: Uuid = sqlx::query_scalar(
+        "INSERT INTO crawls (site_id, domain, trigger, priority, status, worker_id, \
+                             started_at, heartbeat_at) \
+         VALUES ($1, $2, 'manual', 2, 'running', 'test-worker', now(), now()) RETURNING id",
+    )
+    .bind(site.id)
+    .bind(&site.domain)
+    .fetch_one(app.pool())
+    .await
+    .unwrap();
+    app.finalize_crawl(
+        crawl,
+        vec![page(&site.domain, "/"), page(&site.domain, "/a")],
+        vec![],
+        StopReason::SizeLimit,
+    )
+    .await;
+    let history = app
+        .get(&format!("/s/{}/crawls", site.id), Some(&cookie))
+        .await
+        .body;
+    assert!(history.contains("Done"), "a finished crawl");
+    assert!(history.contains(
+        "stopped early: this site sent far more data per page than a normal site; the pages \
+         crawled so far are kept"
+    ));
+    assert!(!history.contains("Failed"));
+    let audit = app
+        .get(&format!("/s/{}/audit", site.id), Some(&cookie))
+        .await
+        .body;
+    assert!(audit.contains("stopped early: far more data per page than a normal site"));
+    let settings = app
+        .get(&format!("/s/{}/crawl-settings", site.id), Some(&cookie))
+        .await
+        .body;
+    assert!(settings.contains("Stopped early: this site sent far more data per page"));
+    for body in [&history, &audit, &settings] {
+        let main = &body[body.find("<main").unwrap_or(0)..];
+        assert!(!main.contains("size_limit"));
+    }
+}

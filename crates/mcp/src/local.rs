@@ -548,6 +548,7 @@ pub fn stop_reason_code(stop: &StopReason) -> &'static str {
         StopReason::Completed => "completed",
         StopReason::PageLimit => "page_limit",
         StopReason::TimeLimit => "time_limit",
+        StopReason::SizeLimit => "size_limit",
         StopReason::Unreachable(_) => "unreachable",
         StopReason::Blocked(_) => "blocked",
         StopReason::RobotsBlocked => "robots_blocked",
@@ -560,6 +561,11 @@ pub fn stop_reason_words(stop: &StopReason) -> String {
         StopReason::Completed => "completed".to_owned(),
         StopReason::PageLimit => "page limit reached".to_owned(),
         StopReason::TimeLimit => "time limit reached".to_owned(),
+        StopReason::SizeLimit => {
+            "stopped early: the site sent far more data per page than a normal \
+                                  site; the pages crawled so far are kept"
+                .to_owned()
+        }
         StopReason::Unreachable(why) => format!("site unreachable: {why}"),
         StopReason::Blocked(why) => format!("crawler blocked: {why}"),
         StopReason::RobotsBlocked => "blocked by robots.txt".to_owned(),
