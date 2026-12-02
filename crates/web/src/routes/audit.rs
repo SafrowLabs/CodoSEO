@@ -132,6 +132,9 @@ const CARD_LABELS: [&str; 7] = [
 pub struct DoneAudit {
     /// `page limit reached`, when the crawl stopped early.
     pub stop_chip: Option<&'static str>,
+    /// The crawl stopped at the plan's page limit, on the cloud: the chip links the "bigger
+    /// crawls" form (set by the signed-in screen, never the demo).
+    pub interest_link: bool,
     /// `Crawl #14 · finished 2h ago · 4m 12s · 3.1 URL/s · next crawl Oct 20, 06:00 UTC`
     pub meta: String,
     /// When the crawl finished, in full.
@@ -448,7 +451,12 @@ async fn load_body(state: &AppState, site: &Site, plan: Plan) -> Result<AuditBod
             // The newest crawl failed after this one finished.
             let failed =
                 newest.filter(|c| c.status == CrawlStatus::Failed && c.number > crawl.number);
-            body.done = Some(done_audit(state, site, &crawl, failed.as_ref()).await?);
+            let mut done = done_audit(state, site, &crawl, failed.as_ref()).await?;
+            done.interest_link = state.config.mode == crate::config::Mode::Cloud
+                && crawl
+                    .summary()
+                    .is_some_and(|s| matches!(s.stop_reason, StopReason::PageLimit));
+            body.done = Some(done);
             body.live = Some(AuditLive::new(site, true, active.as_ref(), None));
         }
         None if active.is_some() => {
@@ -682,6 +690,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
 
     DoneAudit {
         stop_chip,
+        interest_link: false,
         meta: meta.join(" · "),
         finished: crawl.finished_at.map(fmt::datetime).unwrap_or_default(),
         number: crawl.number,

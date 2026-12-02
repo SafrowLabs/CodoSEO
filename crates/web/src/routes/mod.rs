@@ -21,6 +21,7 @@ pub mod email;
 pub mod explorer;
 pub mod export;
 pub mod graph;
+pub mod interest;
 pub mod landing;
 pub mod legal;
 pub mod mcp;
@@ -74,6 +75,7 @@ pub fn router() -> Router<AppState> {
         .merge(demo::routes())
         .merge(email::routes())
         .merge(ses_hook::routes())
+        .merge(interest::routes())
         .route("/bot", get(bot::page))
         .route("/stats/pages-crawled", get(landing::pages_crawled))
         .route("/robots.txt", get(seo::robots))

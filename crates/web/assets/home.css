@@ -588,6 +588,7 @@ p.err::before { content: '!'; flex: none; width: 16px; height: 16px; border-radi
 .plan .btn.dis, .plan .btn.dis:hover { cursor: default; background: transparent; color: var(--ink-3); border: 1px dashed var(--line-strong); }
 .pricing-note { margin-top: 28px; font-size: 14px; color: var(--ink-3); max-width: 70ch; }
 .pricing-note a { color: var(--ink-2); }
+.pricing-interest { margin-top: 8px; }
 .ghost { font-size: 14px; color: var(--h-fg-2); padding: 0 10px; text-decoration: none; }
 .ghost:hover { color: var(--h-fg); }
 @media (max-width: 600px) { .ghost { display: none; } }
