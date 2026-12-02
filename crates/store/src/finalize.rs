@@ -333,14 +333,15 @@ async fn copy_pages(
         return Ok(());
     }
     let mut copy = tx
-        .copy_in_raw(
+        .copy_in_raw(&format!(
             "COPY pages (crawl_id, site_id, url, url_hash, status, redirect_chain, response_ms, \
              size_bytes, content_type, depth, in_sitemap, indexability, title, \
              meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
              word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
-             inlinks, outlinks_internal, outlinks_external, issues, key_hash, redirect_target, \
+             inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, \
              ai_meta) FROM STDIN WITH (FORMAT text)",
-        )
+            crate::issues::columns(""),
+        ))
         .await?;
 
     let mut buf = String::new();
@@ -494,7 +495,8 @@ async fn copy_broken_targets(
 
 fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecord) {
     let fields = &p.fields;
-    let cols: [String; 33] = [
+    let [issues, issues_64, issues_128, issues_192] = crate::issues::to_db(p.issues);
+    let cols: [String; 36] = [
         crawl_id.to_string(),
         site_id.to_string(),
         escape(p.url.as_str()),
@@ -524,7 +526,10 @@ fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecor
         p.inlinks.to_string(),
         p.outlinks_internal.to_string(),
         p.outlinks_external.to_string(),
-        hash::to_db(p.issues.0).to_string(),
+        issues.to_string(),
+        issues_64.to_string(),
+        issues_128.to_string(),
+        issues_192.to_string(),
         hash::to_db(p.key_hash).to_string(),
         field_opt(p.redirect_target.as_ref().map(|u| u.as_str())),
         // NULL for the many pages with no AI markup, so the column costs nothing there.

@@ -17,7 +17,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use codoseo_checks::{MAX_INLINK_SAMPLES, Scope, def};
-use codoseo_core::check::{CheckId, IssueBits, Severity};
+use codoseo_core::check::{CheckId, Severity};
 use codoseo_core::page::Indexability;
 use codoseo_store::crawls::{Crawl, StoredSummary};
 use codoseo_store::explorer::{FilterCounts, GridRow, Inlink, PageDetail, PageFilter};
@@ -1102,10 +1102,7 @@ fn details_tab(base: &str, p: &PageDetail, policy: &codoseo_policy::SitePolicy) 
         chain,
     ];
 
-    let mut checks: Vec<CheckId> = IssueBits(p.issues)
-        .iter()
-        .filter_map(CheckId::from_bit)
-        .collect();
+    let mut checks: Vec<CheckId> = p.issues.checks().collect();
     checks.sort_by_key(|id| (def(*id).severity, *id));
     let issues = checks
         .into_iter()

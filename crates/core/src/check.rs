@@ -24,9 +24,16 @@ impl Severity {
     }
 }
 
-/// One bit per check, stored as `pages.issues`. Bit numbers are never reused.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct IssueBits(pub u64);
+/// The checks a page fails: one bit per check, numbered by [`CheckId::bit`]. Bit numbers are
+/// never reused. A fixed set of [`IssueBits::WORDS`] 64-bit words, so it holds
+/// [`IssueBits::BITS`] checks (every `u8` bit number) without allocating.
+///
+/// Stored as one `BIGINT` column per word (`pages.issues` is word 0, bits 0 to 63). In JSON it
+/// is the plain number of word 0 while no higher bit is set, exactly as it was written when the
+/// set was a single `u64`; with a higher bit set it is an array of words, low word first. Both
+/// forms read back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct IssueBits([u64; IssueBits::WORDS]);
 
 macro_rules! check_ids {
     ($($variant:ident = $id:literal => $slug:literal,)+) => {
@@ -114,13 +121,16 @@ check_ids! {
     HreflangNoReturn = 55 => "hreflang_no_return",
 }
 
-// IDs are unique, below 64, and `ALL` lists them in ascending order. Each ID is written
-// out in the table above, so moving or renumbering a variant is a visible edit that the
-// pinned table in tests/check_ids.rs catches.
+// IDs are unique, below `IssueBits::BITS` (256: every `u8`, the most `#[repr(u8)]` allows), and
+// `ALL` lists them in ascending order. Each ID is written out in the table above, so moving or
+// renumbering a variant is a visible edit that the pinned table in tests/check_ids.rs catches.
 const _: () = {
     let mut i = 0;
     while i < CheckId::ALL.len() {
-        assert!((CheckId::ALL[i] as u8) < 64, "check ID is 64 or more");
+        assert!(
+            (CheckId::ALL[i] as usize) < IssueBits::BITS,
+            "check ID does not fit in IssueBits"
+        );
         if i > 0 {
             assert!(
                 (CheckId::ALL[i - 1] as u8) < (CheckId::ALL[i] as u8),
@@ -163,25 +173,168 @@ impl CheckId {
 }
 
 impl IssueBits {
-    pub fn set_check(&mut self, id: CheckId) {
-        self.set(id.bit());
+    /// How many 64-bit words the set has. Each is one `BIGINT` column in storage.
+    pub const WORDS: usize = 4;
+    /// How many bit numbers the set holds: 0 to 255, every value of [`CheckId::bit`].
+    pub const BITS: usize = IssueBits::WORDS * 64;
+    /// The empty set: a page that fails no check.
+    pub const EMPTY: IssueBits = IssueBits([0; IssueBits::WORDS]);
+
+    /// The set of `checks`.
+    pub const fn from_checks(checks: &[CheckId]) -> IssueBits {
+        let mut b = IssueBits::EMPTY;
+        let mut i = 0;
+        while i < checks.len() {
+            let bit = checks[i].bit();
+            b.0[(bit / 64) as usize] |= 1 << (bit % 64);
+            i += 1;
+        }
+        b
     }
 
-    pub fn has_check(&self, id: CheckId) -> bool {
-        self.has(id.bit())
+    /// The set from its words, low word (bits 0 to 63) first, as storage keeps it.
+    pub const fn from_words(words: [u64; IssueBits::WORDS]) -> IssueBits {
+        IssueBits(words)
     }
 
-    pub fn set(&mut self, bit: u8) {
-        assert!(bit < 64, "check bit {bit} out of range");
-        self.0 |= 1 << bit;
+    /// The set's words, low word (bits 0 to 63) first, as storage keeps it.
+    pub const fn words(self) -> [u64; IssueBits::WORDS] {
+        self.0
     }
 
-    pub fn has(&self, bit: u8) -> bool {
-        bit < 64 && self.0 & (1 << bit) != 0
+    pub fn insert(&mut self, id: CheckId) {
+        self.insert_bit(id.bit());
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = u8> + '_ {
-        (0..64u8).filter(|b| self.has(*b))
+    pub fn remove(&mut self, id: CheckId) {
+        self.0[usize::from(id.bit() / 64)] &= !(1 << (id.bit() % 64));
+    }
+
+    pub fn contains(self, id: CheckId) -> bool {
+        self.contains_bit(id.bit())
+    }
+
+    /// Sets a bit by number, whether or not this version has a check for it.
+    pub fn insert_bit(&mut self, bit: u8) {
+        self.0[usize::from(bit / 64)] |= 1 << (bit % 64);
+    }
+
+    /// Whether a bit is set, by number, whether or not this version has a check for it.
+    pub fn contains_bit(self, bit: u8) -> bool {
+        self.0[usize::from(bit / 64)] & (1 << (bit % 64)) != 0
+    }
+
+    /// How many bits are set.
+    pub fn len(self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0.iter().all(|w| *w == 0)
+    }
+
+    /// The bits set in either.
+    pub fn union(self, other: IssueBits) -> IssueBits {
+        IssueBits(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
+
+    /// The bits set in both.
+    pub fn intersection(self, other: IssueBits) -> IssueBits {
+        IssueBits(std::array::from_fn(|i| self.0[i] & other.0[i]))
+    }
+
+    /// The bits set in `self` and not in `other`.
+    pub fn difference(self, other: IssueBits) -> IssueBits {
+        IssueBits(std::array::from_fn(|i| self.0[i] & !other.0[i]))
+    }
+
+    /// Whether any bit is set in both.
+    pub fn intersects(self, other: IssueBits) -> bool {
+        !self.intersection(other).is_empty()
+    }
+
+    /// The set bit numbers in ascending order, including any this version has no check for.
+    pub fn bits(self) -> impl Iterator<Item = u8> {
+        let words = self.0;
+        (0..IssueBits::WORDS).flat_map(move |w| {
+            let mut word = words[w];
+            std::iter::from_fn(move || {
+                if word == 0 {
+                    return None;
+                }
+                let bit = word.trailing_zeros() as usize;
+                word &= word - 1;
+                // At most 4 * 64 - 1 = 255.
+                Some((w * 64 + bit) as u8)
+            })
+        })
+    }
+
+    /// The checks in the set, in ID order. Bits with no check in this version (set by a newer
+    /// one) are skipped.
+    pub fn checks(self) -> impl Iterator<Item = CheckId> {
+        self.bits().filter_map(CheckId::from_bit)
+    }
+}
+
+impl Serialize for IssueBits {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // The words up to the highest one in use. Word 0 alone is written as a plain number,
+        // the form every version before the wider set wrote.
+        let used = self.0.iter().rposition(|w| *w != 0).map_or(1, |i| i + 1);
+        if used == 1 {
+            s.serialize_u64(self.0[0])
+        } else {
+            s.collect_seq(&self.0[..used])
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueBits {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<IssueBits, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = IssueBits;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(
+                    f,
+                    "an issue bitmask: a number, or an array of at most {} numbers",
+                    IssueBits::WORDS
+                )
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<IssueBits, E> {
+                let mut b = IssueBits::EMPTY;
+                b.0[0] = v;
+                Ok(b)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<IssueBits, E> {
+                let v = u64::try_from(v)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(v), &self))?;
+                self.visit_u64(v)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<IssueBits, A::Error> {
+                let mut b = IssueBits::EMPTY;
+                let mut n = 0;
+                while let Some(word) = seq.next_element::<u64>()? {
+                    if n == IssueBits::WORDS {
+                        return Err(serde::de::Error::invalid_length(n + 1, &self));
+                    }
+                    b.0[n] = word;
+                    n += 1;
+                }
+                Ok(b)
+            }
+        }
+
+        d.deserialize_any(Visitor)
     }
 }
 
@@ -192,17 +345,107 @@ mod tests {
     #[test]
     fn issue_bits_set_and_test() {
         let mut b = IssueBits::default();
-        b.set(0);
-        b.set(63);
-        assert!(b.has(0));
-        assert!(b.has(63));
-        assert!(!b.has(1));
-        assert_eq!(b.iter().collect::<Vec<_>>(), vec![0, 63]);
+        b.insert_bit(0);
+        b.insert_bit(63);
+        b.insert_bit(64);
+        b.insert_bit(200);
+        b.insert_bit(255);
+        for bit in [0, 63, 64, 200, 255] {
+            assert!(b.contains_bit(bit), "bit {bit}");
+        }
+        assert!(!b.contains_bit(1) && !b.contains_bit(65) && !b.contains_bit(254));
+        assert_eq!(b.bits().collect::<Vec<_>>(), vec![0, 63, 64, 200, 255]);
+        assert_eq!(b.len(), 5);
+        assert_eq!(b.words(), [1 | (1 << 63), 1, 0, (1 << 8) | (1 << 63)]);
+        assert_eq!(IssueBits::from_words(b.words()), b);
     }
 
     #[test]
-    #[should_panic(expected = "check bit 64 out of range")]
-    fn issue_bit_64_is_rejected() {
-        IssueBits::default().set(64);
+    fn every_u8_bit_fits() {
+        let mut b = IssueBits::EMPTY;
+        for bit in 0..=u8::MAX {
+            b.insert_bit(bit);
+        }
+        assert_eq!(b.bits().count(), IssueBits::BITS);
+        assert_eq!(b.words(), [u64::MAX; IssueBits::WORDS]);
+    }
+
+    #[test]
+    fn checks_insert_remove_and_set_ops() {
+        let mut b = IssueBits::EMPTY;
+        assert!(b.is_empty());
+        b.insert(CheckId::Orphan);
+        b.insert(CheckId::HreflangNoReturn);
+        assert!(b.contains(CheckId::Orphan) && !b.contains(CheckId::Noindex));
+        assert_eq!(
+            b.checks().collect::<Vec<_>>(),
+            vec![CheckId::Orphan, CheckId::HreflangNoReturn]
+        );
+        b.remove(CheckId::Orphan);
+        assert!(!b.contains(CheckId::Orphan) && !b.is_empty());
+
+        let mut high = IssueBits::EMPTY;
+        high.insert_bit(130);
+        let both = b.union(high);
+        assert_eq!(both.bits().collect::<Vec<_>>(), vec![55, 130]);
+        assert!(both.intersects(high) && !b.intersects(high));
+        assert_eq!(both.intersection(high), high);
+        assert_eq!(both.difference(high), b);
+        // A bit with no check in this version is kept but not listed as a check.
+        assert_eq!(
+            both.checks().collect::<Vec<_>>(),
+            vec![CheckId::HreflangNoReturn]
+        );
+        assert_eq!(
+            IssueBits::from_checks(&[CheckId::Orphan, CheckId::Http4xx])
+                .bits()
+                .collect::<Vec<_>>(),
+            vec![0, 29]
+        );
+    }
+
+    #[test]
+    fn json_keeps_the_single_number_form_while_it_fits() {
+        let mut b = IssueBits::EMPTY;
+        assert_eq!(serde_json::to_string(&b).unwrap(), "0");
+        b.insert_bit(12);
+        b.insert_bit(63);
+        let n = (1u64 << 12) | (1 << 63);
+        assert_eq!(serde_json::to_string(&b).unwrap(), n.to_string());
+        assert_eq!(
+            serde_json::from_str::<IssueBits>(&n.to_string()).unwrap(),
+            b
+        );
+    }
+
+    #[test]
+    fn json_with_high_bits_is_an_array_of_words() {
+        let mut b = IssueBits::EMPTY;
+        b.insert_bit(3);
+        b.insert_bit(64 + 5);
+        assert_eq!(serde_json::to_string(&b).unwrap(), "[8,32]");
+        assert_eq!(serde_json::from_str::<IssueBits>("[8,32]").unwrap(), b);
+        // Trailing zero words, and a short array, read back the same.
+        assert_eq!(serde_json::from_str::<IssueBits>("[8,32,0,0]").unwrap(), b);
+        assert_eq!(
+            serde_json::from_str::<IssueBits>("[8]")
+                .unwrap()
+                .bits()
+                .collect::<Vec<_>>(),
+            vec![3]
+        );
+
+        let mut top = IssueBits::EMPTY;
+        top.insert_bit(255);
+        let json = serde_json::to_string(&top).unwrap();
+        assert_eq!(json, format!("[0,0,0,{}]", 1u64 << 63));
+        assert_eq!(serde_json::from_str::<IssueBits>(&json).unwrap(), top);
+    }
+
+    #[test]
+    fn json_rejects_what_no_version_writes() {
+        assert!(serde_json::from_str::<IssueBits>("-1").is_err());
+        assert!(serde_json::from_str::<IssueBits>("[1,2,3,4,5]").is_err());
+        assert!(serde_json::from_str::<IssueBits>("\"7\"").is_err());
     }
 }

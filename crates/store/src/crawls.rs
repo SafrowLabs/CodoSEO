@@ -151,7 +151,9 @@ pub async fn newest_live_rows(
 ) -> Result<Vec<LiveRow>, sqlx::Error> {
     let cond = match filter {
         LiveFilter::All => "TRUE",
-        LiveFilter::Issues => "(row->>'issues')::bigint <> 0",
+        // A plain number (bits 0 to 63, the only form older rows have) or, with a higher bit
+        // set, an array of words that is never all zero; see `IssueBits`.
+        LiveFilter::Issues => "row->'issues' <> '0'::jsonb",
         LiveFilter::Ai => "(row->>'ai_blocked')::int <> 0",
         LiveFilter::Errors => {
             "((row->>'status')::int >= 400 OR ((row->>'status')::int = 0 \

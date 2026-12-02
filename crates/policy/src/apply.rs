@@ -18,8 +18,8 @@ pub fn policy_bits(policy: &SitePolicy, input: &PolicyInput) -> Vec<IssueBits> {
     evaluate_seo(policy, input).bits
 }
 
-fn policy_mask() -> u64 {
-    CheckId::POLICY.iter().fold(0, |m, c| m | (1u64 << c.bit()))
+fn policy_mask() -> IssueBits {
+    IssueBits::from_checks(&CheckId::POLICY)
 }
 
 /// Runs the policy's SEO rules over a crawl `run_checks` has just checked (under the policy's
@@ -39,7 +39,7 @@ pub fn apply_to_crawl(
     // Nothing declared and nothing to clear: the report stays exactly as `run_checks` made it.
     if declared_checks(&policy.seo).is_empty()
         && policy.seo.exceptions.is_empty()
-        && out.pages.iter().all(|p| p.issues.0 & mask == 0)
+        && out.pages.iter().all(|p| !p.issues.intersects(mask))
     {
         return;
     }
@@ -55,10 +55,10 @@ pub fn apply_to_crawl(
         };
         policy_bits(policy, &input)
     };
-    let mut affected = [0u32; 64];
+    let mut affected = [0u32; IssueBits::BITS];
     for (page, b) in out.pages.iter_mut().zip(&bits) {
-        page.issues.0 = (page.issues.0 & !mask) | (b.0 & mask);
-        for bit in b.iter() {
+        page.issues = page.issues.difference(mask).union(b.intersection(mask));
+        for bit in b.bits() {
             affected[usize::from(bit)] += 1;
         }
     }

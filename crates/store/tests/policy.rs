@@ -456,24 +456,68 @@ fn thin_site() -> Vec<PageRecord> {
     pages
 }
 
-async fn crawl_state(pool: &PgPool, crawl: Uuid) -> (Option<i16>, Value, Vec<i64>) {
+async fn crawl_state(pool: &PgPool, crawl: Uuid) -> (Option<i16>, Value, Vec<IssueBits>) {
     let (health, summary): (Option<i16>, Value) =
         sqlx::query_as("SELECT health_score, summary FROM crawls WHERE id = $1")
             .bind(crawl)
             .fetch_one(pool)
             .await
             .unwrap();
-    let bits: Vec<i64> =
-        sqlx::query_scalar("SELECT issues FROM pages WHERE crawl_id = $1 ORDER BY url")
-            .bind(crawl)
-            .fetch_all(pool)
-            .await
-            .unwrap();
+    let words: Vec<(i64, i64, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT {} FROM pages WHERE crawl_id = $1 ORDER BY url",
+        codoseo_store::issues::columns("")
+    ))
+    .bind(crawl)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let bits = words
+        .into_iter()
+        .map(|(a, b, c, d)| codoseo_store::issues::from_db([a, b, c, d]))
+        .collect();
     (health, summary, bits)
 }
 
-fn has(bits: i64, id: codoseo_core::check::CheckId) -> bool {
-    IssueBits(bits as u64).has_check(id)
+fn has(bits: IssueBits, id: codoseo_core::check::CheckId) -> bool {
+    bits.contains(id)
+}
+
+#[tokio::test]
+async fn judging_again_keeps_bits_past_the_first_word() {
+    let db = TestDb::new().await;
+    let site = make_site(&db.pool).await;
+    let account = make_account(&db.pool).await;
+    let latest = checked_crawl(&db.pool, site, thin_site()).await;
+    // Bits 64 and 255 stand in for checks a later version adds: no check has them yet.
+    sqlx::query(
+        "UPDATE pages SET issues_64 = 1, issues_192 = (1::bigint << 63) WHERE crawl_id = $1",
+    )
+    .bind(latest)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let thin = codoseo_core::check::CheckId::ThinContent;
+    let (_, _, before) = crawl_state(&db.pool, latest).await;
+    assert_eq!(before.iter().filter(|b| has(**b, thin)).count(), 2);
+    assert!(
+        before
+            .iter()
+            .all(|b| b.contains_bit(64) && b.contains_bit(255))
+    );
+
+    // The save rewrites the bits of the two thin pages, every word of them.
+    let mut p = SitePolicy::default();
+    p.seo.thresholds.thin_words = Some(80);
+    policy::save(&db.pool, site, &p, &Actor::web(account))
+        .await
+        .unwrap();
+    let (_, _, after) = crawl_state(&db.pool, latest).await;
+    assert!(after.iter().all(|b| !has(*b, thin)));
+    for (b, a) in before.iter().zip(&after) {
+        let mut expected = *b;
+        expected.remove(thin);
+        assert_eq!(*a, expected);
+    }
 }
 
 #[tokio::test]

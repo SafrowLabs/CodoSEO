@@ -67,7 +67,7 @@ pub fn page_points(counts: &[(CheckId, u32)], pages: u32, page: IssueBits) -> f6
     let without: Vec<(CheckId, u32)> = counts
         .iter()
         .filter_map(|&(id, n)| {
-            let n = if page.has_check(id) {
+            let n = if page.contains(id) {
                 n.saturating_sub(1)
             } else {
                 n

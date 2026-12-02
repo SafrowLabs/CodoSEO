@@ -20,6 +20,7 @@ pub mod geo;
 pub mod graph;
 pub mod hash;
 pub mod interest;
+pub mod issues;
 pub mod jobs;
 pub mod plans;
 pub mod policy;

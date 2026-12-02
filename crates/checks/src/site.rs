@@ -35,9 +35,9 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
         }
         let target = &pages[e.to as usize];
         if is_broken(target) {
-            bits[e.from as usize].set_check(CheckId::LinksToBroken);
+            bits[e.from as usize].insert(CheckId::LinksToBroken);
         } else if is_redirect(target) {
-            bits[e.from as usize].set_check(CheckId::LinksToRedirect);
+            bits[e.from as usize].insert(CheckId::LinksToRedirect);
         }
     }
 
@@ -50,7 +50,7 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
         };
         for &from in &target.from {
             if let Some(b) = bits.get_mut(from as usize) {
-                b.set_check(id);
+                b.insert(id);
             }
         }
     }
@@ -71,35 +71,35 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
                     continue;
                 };
                 if !t.is_html_ok() || t.indexability != Indexability::Indexable {
-                    b.set_check(CheckId::HreflangToBroken);
+                    b.insert(CheckId::HreflangToBroken);
                 } else if !t.fields.hreflang.iter().any(|(_, back)| *back == p.url) {
-                    b.set_check(CheckId::HreflangNoReturn);
+                    b.insert(CheckId::HreflangNoReturn);
                 }
             }
         }
         // Listed in the sitemap but never reached by links: a page with a depth was found
         // by following links (the origin, or a redirect target), so it isn't an orphan.
         if p.in_sitemap && p.depth.is_none() && p.inlinks == 0 {
-            b.set_check(CheckId::Orphan);
+            b.insert(CheckId::Orphan);
         }
         if let Some(target) = p.fields.canonical.as_ref().filter(|c| **c != p.url)
             && by_url
                 .get(target)
                 .is_some_and(|t| !(200..300).contains(&t.status))
         {
-            b.set_check(CheckId::CanonicalToNon200);
+            b.insert(CheckId::CanonicalToNon200);
         }
         if p.in_sitemap {
             if !(200..300).contains(&p.status) {
-                b.set_check(CheckId::SitemapNon200);
+                b.insert(CheckId::SitemapNon200);
             }
             match p.indexability {
-                Indexability::Noindex => b.set_check(CheckId::SitemapNoindex),
-                Indexability::Canonicalised => b.set_check(CheckId::SitemapCanonicalised),
+                Indexability::Noindex => b.insert(CheckId::SitemapNoindex),
+                Indexability::Canonicalised => b.insert(CheckId::SitemapCanonicalised),
                 _ => {}
             }
         } else if sitemap_has_urls && p.indexability == Indexability::Indexable {
-            b.set_check(CheckId::NotInSitemap);
+            b.insert(CheckId::NotInSitemap);
         }
     }
     bits
@@ -143,7 +143,7 @@ fn duplicates<K: Hash + Eq>(
     }
     for (i, p) in pages.iter().enumerate() {
         if eligible(p) && key(p).is_some_and(|k| counts[&k] > 1) {
-            bits[i].set_check(id);
+            bits[i].insert(id);
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Postgres has no unsigned integer type, so every `u64` hash (`url_hash`, `key_hash`,
-//! `content_hash`, the `issues` bitmask) crosses the SQL boundary as a `BIGINT` using the
-//! bit-pattern cast: same bits, reinterpreted as signed. Round-tripping through these two
+//! `content_hash`, each word of the `issues` bitmask) crosses the SQL boundary as a `BIGINT` using
+//! the bit-pattern cast: same bits, reinterpreted as signed. Round-tripping through these two
 //! functions keeps that cast in one place instead of at each call site.
 
 /// `u64` -> the `BIGINT` it is stored as.

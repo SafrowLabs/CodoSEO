@@ -85,6 +85,36 @@ fn old_page_records_without_new_fields_still_load() {
 }
 
 #[test]
+fn page_issues_keep_the_single_number_json_and_carry_high_bits() {
+    // Written by a version whose issue set was one `u64`: a plain number.
+    let mut v = serde_json::to_value(sample_record()).unwrap();
+    v["issues"] = serde_json::json!((1u64 << 12) | (1 << 29));
+    let p: PageRecord = serde_json::from_value(v).unwrap();
+    assert_eq!(
+        p.issues.checks().collect::<Vec<_>>(),
+        vec![CheckId::TitleMissing, CheckId::Orphan]
+    );
+    // Still written that way while every bit is below 64.
+    assert_eq!(
+        serde_json::to_value(&p).unwrap()["issues"],
+        serde_json::json!((1u64 << 12) | (1 << 29))
+    );
+
+    // A bit past the first word (no check has one yet) survives a whole audit's round trip.
+    let mut a = audit();
+    a.snapshot.pages[0].issues.insert(CheckId::Orphan);
+    a.snapshot.pages[0].issues.insert_bit(64);
+    a.snapshot.pages[0].issues.insert_bit(250);
+    let json = serde_json::to_vec(&a).unwrap();
+    let back = Audit::from_json(&json).unwrap();
+    assert_eq!(back, a);
+    assert_eq!(
+        back.snapshot.pages[0].issues.bits().collect::<Vec<_>>(),
+        vec![29, 64, 250]
+    );
+}
+
+#[test]
 fn other_format_versions_are_rejected() {
     let err = Audit::from_json(br#"{"format_version": 2, "anything": true}"#).unwrap_err();
     assert!(matches!(err, AuditError::Version(2)));
