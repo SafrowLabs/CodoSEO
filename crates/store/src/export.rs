@@ -7,7 +7,6 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::explorer::PageFilter;
-use crate::hash;
 use crate::search::contains_pattern;
 
 /// One exported page.
@@ -61,7 +60,8 @@ struct Row {
     size_bytes: Option<i64>,
     in_sitemap: bool,
     redirect_target: Option<String>,
-    issues: i64,
+    #[sqlx(flatten)]
+    issues: crate::issues::IssueWords,
 }
 
 impl TryFrom<Row> for ExportRow {
@@ -95,7 +95,7 @@ impl TryFrom<Row> for ExportRow {
             size_bytes: r.size_bytes.map(|n| u64::try_from(n).unwrap_or(0)),
             in_sitemap: r.in_sitemap,
             redirect_target: r.redirect_target,
-            issues: IssueBits(hash::from_db(r.issues)),
+            issues: r.issues.into(),
         })
     }
 }
@@ -116,11 +116,12 @@ pub async fn batch(
                 p.title, p.meta_description, p.h1->>0 AS h1, p.canonical, p.meta_robots, \
                 p.x_robots_tag, p.word_count, p.depth, p.inlinks, p.outlinks_internal, \
                 p.outlinks_external, p.response_ms, p.size_bytes, p.in_sitemap, \
-                p.redirect_target, p.issues \
+                p.redirect_target, {} \
          FROM pages p \
          WHERE p.crawl_id = $1 AND p.id > $2 AND ({}) \
            AND ($3::text IS NULL OR p.url ILIKE $3 OR p.title ILIKE $3) \
          ORDER BY p.id LIMIT $4",
+        crate::issues::columns("p."),
         filter.predicate()
     );
     // The web role's short statement_timeout would cut a slow batch short; see `begin_long`.

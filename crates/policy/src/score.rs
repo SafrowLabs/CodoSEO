@@ -77,21 +77,21 @@ pub fn excluded(seo: &SeoRules, pages: &[PageRecord]) -> ExcludedCounts {
     } else {
         vec![None; pages.len()]
     };
-    let mut out = [0u32; 64];
+    let mut out = [0u32; IssueBits::BITS];
     let mut whole = 0;
     for (page, row) in pages.iter().zip(rows) {
-        if page.issues.0 == 0 && page.indexability != Indexability::Noindex {
+        if page.issues.is_empty() && page.indexability != Indexability::Noindex {
             continue;
         }
         if page.indexability == Indexability::Noindex && stance_of(seo, row) == IndexStance::KeepOut
         {
             whole += 1;
-            for bit in page.issues.iter() {
+            for bit in page.issues.bits() {
                 out[usize::from(bit)] += 1;
             }
             continue;
         }
-        for bit in page.issues.iter() {
+        for bit in page.issues.bits() {
             if let Some(id) = CheckId::from_bit(bit)
                 && exception_for(seo, id, &page.url).is_some()
             {
@@ -146,8 +146,8 @@ pub fn checks_total(policy: &SitePolicy) -> u16 {
     (policy.thresholds().base_checks() + declared_checks(&policy.seo).len()) as u16
 }
 
-fn policy_mask() -> u64 {
-    CheckId::POLICY.iter().fold(0, |m, c| m | (1u64 << c.bit()))
+fn policy_mask() -> IssueBits {
+    IssueBits::from_checks(&CheckId::POLICY)
 }
 
 /// The issue bits of a stored crawl's pages under `policy`: the threshold checks run again on the
@@ -155,7 +155,7 @@ fn policy_mask() -> u64 {
 /// that need the whole crawl among them) kept as stored.
 pub fn recheck(policy: &SitePolicy, input: &PolicyInput) -> Vec<IssueBits> {
     let t = policy.thresholds();
-    let keep = !(threshold_mask() | policy_mask());
+    let rejudged = threshold_mask().union(policy_mask());
     let declared = !declared_checks(&policy.seo).is_empty();
     let pbits = if declared {
         policy_bits(policy, input)
@@ -167,9 +167,9 @@ pub fn recheck(policy: &SitePolicy, input: &PolicyInput) -> Vec<IssueBits> {
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let mut b = IssueBits((p.issues.0 & keep) | threshold_issues(p, &t).0);
+            let mut b = p.issues.difference(rejudged).union(threshold_issues(p, &t));
             if let Some(extra) = pbits.get(i) {
-                b.0 |= extra.0 & policy_mask();
+                b = b.union(extra.intersection(policy_mask()));
             }
             b
         })
@@ -196,10 +196,10 @@ pub fn rescore_stored(
     bits: &[IssueBits],
     stored: &[(CheckId, u32)],
 ) -> Rescored {
-    let recount = threshold_mask() | policy_mask();
-    let mut affected = [0u32; 64];
+    let recount = threshold_mask().union(policy_mask());
+    let mut affected = [0u32; IssueBits::BITS];
     for b in bits {
-        for bit in b.iter() {
+        for bit in b.bits() {
             affected[usize::from(bit)] += 1;
         }
     }
@@ -207,7 +207,7 @@ pub fn rescore_stored(
     let counts: Vec<(CheckId, u32)> = CheckId::ALL
         .into_iter()
         .filter_map(|id| {
-            let n = if recount & (1u64 << id.bit()) != 0 {
+            let n = if recount.contains(id) {
                 affected[usize::from(id.bit())]
             } else {
                 stored.get(&id).copied().unwrap_or(0)
@@ -255,7 +255,7 @@ pub struct SavePreview {
 }
 
 /// The issues counted in the score of a crawl whose pages have `bits`, under `seo`.
-fn counted(seo: &SeoRules, pages: &[PageRecord], bits: &[IssueBits]) -> Vec<u64> {
+fn counted(seo: &SeoRules, pages: &[PageRecord], bits: &[IssueBits]) -> Vec<IssueBits> {
     let rows = if keeps_out(seo) {
         index_rows(seo, pages)
     } else {
@@ -269,14 +269,12 @@ fn counted(seo: &SeoRules, pages: &[PageRecord], bits: &[IssueBits]) -> Vec<u64>
             if p.indexability == Indexability::Noindex
                 && stance_of(seo, row) == IndexStance::KeepOut
             {
-                return 0;
+                return IssueBits::EMPTY;
             }
-            let mut kept = b.0;
-            for bit in b.iter() {
-                if let Some(id) = CheckId::from_bit(bit)
-                    && exception_for(seo, id, &p.url).is_some()
-                {
-                    kept &= !(1u64 << bit);
+            let mut kept = *b;
+            for id in b.checks() {
+                if exception_for(seo, id, &p.url).is_some() {
+                    kept.remove(id);
                 }
             }
             kept
@@ -302,8 +300,8 @@ pub fn preview(
     let b = counted(&new.seo, input.pages, &after_bits);
     let (mut muted, mut opened) = (0, 0);
     for (x, y) in a.iter().zip(&b) {
-        muted += (x & !y).count_ones();
-        opened += (y & !x).count_ones();
+        muted += x.difference(*y).len() as u32;
+        opened += y.difference(*x).len() as u32;
     }
     let pages = input.pages.len() as u32;
     let geo = input.access.and_then(|report| {
@@ -325,13 +323,13 @@ pub fn preview(
 pub fn threshold_flags(policy: &SitePolicy, pages: &[PageRecord]) -> Vec<(CheckId, u32, u32)> {
     let t = policy.thresholds();
     let d = codoseo_checks::Thresholds::DEFAULT;
-    let mut now = [0u32; 64];
-    let mut default = [0u32; 64];
+    let mut now = [0u32; IssueBits::BITS];
+    let mut default = [0u32; IssueBits::BITS];
     for p in pages {
-        for bit in threshold_issues(p, &t).iter() {
+        for bit in threshold_issues(p, &t).bits() {
             now[usize::from(bit)] += 1;
         }
-        for bit in threshold_issues(p, &d).iter() {
+        for bit in threshold_issues(p, &d).bits() {
             default[usize::from(bit)] += 1;
         }
     }
@@ -358,7 +356,7 @@ pub fn exception_matches(seo: &SeoRules, pages: &[PageRecord], bits: &[IssueBits
             paths
                 .iter()
                 .zip(bits)
-                .filter(|(pq, b)| b.has_check(e.check) && e.scope.matches(pq))
+                .filter(|(pq, b)| b.contains(e.check) && e.scope.matches(pq))
                 .count() as u32
         })
         .collect()

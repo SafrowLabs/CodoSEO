@@ -7,7 +7,7 @@
 [![License: AGPL-3.0](https://img.shields.io/crates/l/codoseo)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![CI](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml/badge.svg)](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml)
 
-CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **51 SEO checks** across response health, indexability, on-page factors, content, links, schema and more plus **9 AI & GEO checks** (53 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
+CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **56 SEO checks** across response health, indexability, on-page factors, content, links, schema and more (51 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (65 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
 
 - **A CLI** for one-off audits and CI gates (`codoseo crawl`, `codoseo diff`).
 - **A local MCP server** (`codoseo mcp`) so an AI agent such as Claude Code can audit sites from your machine.
@@ -116,7 +116,7 @@ codoseo diff baseline.json audit.json
 
 | Command | Description |
 |---|---|
-| `codoseo crawl <URL>` | Crawl a site, run all 51 SEO checks and the 9 AI & GEO checks, print a report |
+| `codoseo crawl <URL>` | Crawl a site, run the 51 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
 | `codoseo check <URL>` | Inspect one page: fields, raw HTML content, redirect chain, page-level issues |
 | `codoseo robots <URL>` | Show the site's `robots.txt`, test whether CodoSEObot may fetch a path and what it says to each AI bot |
 | `codoseo bots` | List the AI crawlers, fetchers and control tokens CodoSEO knows (`--format json` prints the public registry file) |
@@ -187,9 +187,9 @@ Run `codoseo <command> --help` for the full flag list.
 
 ---
 
-## The 51 SEO checks
+## The 56 SEO checks
 
-Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
+Every crawl runs the 51 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
 
 ### Response
 
@@ -306,7 +306,7 @@ Five more checks run only when the site policy declares the rule behind them; th
 
 ## The 9 AI & GEO checks
 
-Next to the 51 SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 51 + 9 = 60 checks in all. They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
+Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 56 + 9 = 65 checks in all (60 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
 
 | Check | Slug |
 |---|---|
@@ -383,11 +383,12 @@ The action installs the release binary (checksum verified), annotates the run an
 - `ai_access` (optional): `{ report, findings }` for [AI access](docs/ai-access.md), judged under the default intent, or under the AI rules of the [site policy](docs/policy.md) file the run read. Audits without it still load and diff
 - `policy` (optional): `{ file, hash, policy, report }` when a policy file was read. Adding it left `format_version` at `1`
 - `excluded` (optional, in the report): `{ pages, counts }`, the pages and check counts the site policy's exceptions and kept-out pages take out of the health score. Absent when nothing is excluded
+- `issues` on each snapshot page: the checks it fails, one bit per check ID. A number while every set bit is below 64 (as every audit so far); an array of up to four 64-bit words, lowest first, once a check with ID 64 or more fails. Both forms load
 - `url_hash` and similar fields are unsigned 64-bit integers — treat them as opaque IDs; JavaScript and `jq` can lose precision on them
 
 ### Health score
 
-The score is 0–100 and reads only the 51 SEO checks. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
+The score is 0–100 and reads only the SEO checks: the 51 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
 
 ---
 
@@ -519,7 +520,7 @@ The project is a Cargo workspace:
 crates/
   core/       — shared types: URLs, page records, check IDs, audit format
   crawler/    — fetcher, robots.txt, sitemaps, politeness, crawl loop
-  checks/     — the 51 SEO check definitions, scoring, site-wide analysis
+  checks/     — the 56 SEO check definitions, scoring, site-wide analysis
   diff/       — audit comparison engine
   geo/        — AI bot registry (CC0 data), robots.txt verdicts, AI access report and findings
   mcp/        — MCP server: the 12 local tools and the hosted tools, over rmcp

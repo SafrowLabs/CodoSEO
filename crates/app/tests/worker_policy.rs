@@ -8,7 +8,7 @@ mod support;
 
 use codoseo::worker::{DEFAULT_MEMORY_BUDGET, worker_loop_once};
 use codoseo_core::change::ChangeKind;
-use codoseo_core::check::CheckId;
+use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::crawl::AddressPolicy;
 use codoseo_policy::{IndexRule, IndexStance, PathPattern, SitePolicy};
 use codoseo_store::crawl_queue::{CrawlQueue, CrawlTrigger};
@@ -68,25 +68,27 @@ async fn run_crawl(db: &TestDb, site_id: uuid::Uuid, trigger: CrawlTrigger) -> u
 }
 
 /// (path, issue bits) of each page of the crawl.
-async fn page_bits(db: &TestDb, crawl: uuid::Uuid) -> Vec<(String, u64)> {
-    let rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT url, issues FROM pages WHERE crawl_id = $1 ORDER BY url")
-            .bind(crawl)
-            .fetch_all(&db.pool)
-            .await
-            .unwrap();
+async fn page_bits(db: &TestDb, crawl: uuid::Uuid) -> Vec<(String, IssueBits)> {
+    let rows: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT url, {} FROM pages WHERE crawl_id = $1 ORDER BY url",
+        codoseo_store::issues::columns("")
+    ))
+    .bind(crawl)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
     rows.into_iter()
-        .map(|(u, b)| {
+        .map(|(u, w0, w1, w2, w3)| {
             (
                 url::Url::parse(&u).unwrap().path().to_owned(),
-                codoseo_store::hash::from_db(b),
+                codoseo_store::issues::from_db([w0, w1, w2, w3]),
             )
         })
         .collect()
 }
 
-fn has(bits: u64, id: CheckId) -> bool {
-    bits & (1 << id.bit()) != 0
+fn has(bits: IssueBits, id: CheckId) -> bool {
+    bits.contains(id)
 }
 
 async fn summary(db: &TestDb, crawl: uuid::Uuid) -> (serde_json::Value, i16, i16) {

@@ -34,10 +34,10 @@ fn duplicate_titles_flag_every_page_in_the_group() {
     noindex_copy.indexability = Indexability::Noindex;
     let mut o = out(vec![home(), a, b, noindex_copy], &[(0, 1), (0, 2), (0, 3)]);
     run_checks(&mut o);
-    assert!(o.pages[1].issues.has_check(CheckId::TitleDuplicate));
-    assert!(o.pages[2].issues.has_check(CheckId::TitleDuplicate));
-    assert!(!o.pages[3].issues.has_check(CheckId::TitleDuplicate));
-    assert!(!o.pages[0].issues.has_check(CheckId::TitleDuplicate));
+    assert!(o.pages[1].issues.contains(CheckId::TitleDuplicate));
+    assert!(o.pages[2].issues.contains(CheckId::TitleDuplicate));
+    assert!(!o.pages[3].issues.contains(CheckId::TitleDuplicate));
+    assert!(!o.pages[0].issues.contains(CheckId::TitleDuplicate));
 }
 
 #[test]
@@ -51,8 +51,8 @@ fn duplicate_title_ignores_case_and_surrounding_space() {
         .map(|t| format!("  {}  ", t.to_uppercase()));
     let mut o = out(vec![home(), a, b], &[(0, 1), (0, 2)]);
     run_checks(&mut o);
-    assert!(o.pages[1].issues.has_check(CheckId::TitleDuplicate));
-    assert!(o.pages[2].issues.has_check(CheckId::TitleDuplicate));
+    assert!(o.pages[1].issues.contains(CheckId::TitleDuplicate));
+    assert!(o.pages[2].issues.contains(CheckId::TitleDuplicate));
 }
 
 #[test]
@@ -66,10 +66,10 @@ fn duplicate_description_h1_and_content() {
     run_checks(&mut o);
     for i in [1, 2] {
         let bits = o.pages[i].issues;
-        assert!(bits.has_check(CheckId::DescriptionDuplicate));
-        assert!(bits.has_check(CheckId::H1Duplicate));
-        assert!(bits.has_check(CheckId::ContentDuplicate));
-        assert!(!bits.has_check(CheckId::TitleDuplicate));
+        assert!(bits.contains(CheckId::DescriptionDuplicate));
+        assert!(bits.contains(CheckId::H1Duplicate));
+        assert!(bits.contains(CheckId::ContentDuplicate));
+        assert!(!bits.contains(CheckId::TitleDuplicate));
     }
 }
 
@@ -77,9 +77,9 @@ fn duplicate_description_h1_and_content() {
 fn link_to_404_flags_the_linking_page() {
     let mut o = out(vec![home(), broken("/gone")], &[(0, 1)]);
     run_checks(&mut o);
-    assert!(o.pages[0].issues.has_check(CheckId::LinksToBroken));
-    assert!(o.pages[1].issues.has_check(CheckId::Http4xx));
-    assert!(!o.pages[1].issues.has_check(CheckId::LinksToBroken));
+    assert!(o.pages[0].issues.contains(CheckId::LinksToBroken));
+    assert!(o.pages[1].issues.contains(CheckId::Http4xx));
+    assert!(!o.pages[1].issues.contains(CheckId::LinksToBroken));
 }
 
 #[test]
@@ -97,12 +97,12 @@ fn link_to_failed_fetch_or_5xx_is_broken_and_to_redirect_is_not() {
         &[(0, 1), (4, 2), (5, 3), (6, 6)],
     );
     run_checks(&mut o);
-    assert!(o.pages[0].issues.has_check(CheckId::LinksToBroken));
-    assert!(o.pages[4].issues.has_check(CheckId::LinksToBroken));
-    assert!(!o.pages[5].issues.has_check(CheckId::LinksToBroken));
-    assert!(o.pages[5].issues.has_check(CheckId::LinksToRedirect));
-    assert!(!o.pages[0].issues.has_check(CheckId::LinksToRedirect));
-    assert!(!o.pages[6].issues.has_check(CheckId::LinksToBroken));
+    assert!(o.pages[0].issues.contains(CheckId::LinksToBroken));
+    assert!(o.pages[4].issues.contains(CheckId::LinksToBroken));
+    assert!(!o.pages[5].issues.contains(CheckId::LinksToBroken));
+    assert!(o.pages[5].issues.contains(CheckId::LinksToRedirect));
+    assert!(!o.pages[0].issues.contains(CheckId::LinksToRedirect));
+    assert!(!o.pages[6].issues.contains(CheckId::LinksToBroken));
 }
 
 #[test]
@@ -111,12 +111,12 @@ fn orphan_is_a_sitemap_page_with_no_inlinks() {
     orphan.depth = None;
     let mut o = out(vec![home(), pg("/a"), orphan], &[(0, 1)]);
     run_checks(&mut o);
-    assert!(o.pages[2].issues.has_check(CheckId::Orphan));
+    assert!(o.pages[2].issues.contains(CheckId::Orphan));
     assert!(
-        !o.pages[0].issues.has_check(CheckId::Orphan),
+        !o.pages[0].issues.contains(CheckId::Orphan),
         "the origin page is never an orphan"
     );
-    assert!(!o.pages[1].issues.has_check(CheckId::Orphan));
+    assert!(!o.pages[1].issues.contains(CheckId::Orphan));
 }
 
 #[test]
@@ -135,10 +135,10 @@ fn redirect_target_reached_by_a_link_is_not_an_orphan() {
     run_checks(&mut o);
     assert_eq!(o.pages[2].inlinks, 0);
     assert!(
-        !o.pages[2].issues.has_check(CheckId::Orphan),
+        !o.pages[2].issues.contains(CheckId::Orphan),
         "a redirect target the crawl reached is not an orphan"
     );
-    assert!(o.pages[3].issues.has_check(CheckId::Orphan));
+    assert!(o.pages[3].issues.contains(CheckId::Orphan));
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn page_outside_the_sitemap_is_not_an_orphan() {
     p.in_sitemap = false;
     let mut o = out(vec![home(), p], &[]);
     run_checks(&mut o);
-    assert!(!o.pages[1].issues.has_check(CheckId::Orphan));
+    assert!(!o.pages[1].issues.contains(CheckId::Orphan));
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn sitemap_page_that_redirects() {
     p.indexability = Indexability::Redirected;
     let mut o = out(vec![home(), p], &[(0, 1)]);
     run_checks(&mut o);
-    assert!(o.pages[1].issues.has_check(CheckId::SitemapNon200));
+    assert!(o.pages[1].issues.contains(CheckId::SitemapNon200));
 }
 
 #[test]
@@ -168,10 +168,10 @@ fn sitemap_page_that_is_noindex_or_canonicalised() {
     canon.indexability = Indexability::Canonicalised;
     let mut o = out(vec![home(), noindex, canon], &[(0, 1), (0, 2)]);
     run_checks(&mut o);
-    assert!(o.pages[1].issues.has_check(CheckId::SitemapNoindex));
-    assert!(!o.pages[1].issues.has_check(CheckId::SitemapCanonicalised));
-    assert!(o.pages[2].issues.has_check(CheckId::SitemapCanonicalised));
-    assert!(!o.pages[2].issues.has_check(CheckId::SitemapNoindex));
+    assert!(o.pages[1].issues.contains(CheckId::SitemapNoindex));
+    assert!(!o.pages[1].issues.contains(CheckId::SitemapCanonicalised));
+    assert!(o.pages[2].issues.contains(CheckId::SitemapCanonicalised));
+    assert!(!o.pages[2].issues.contains(CheckId::SitemapNoindex));
 }
 
 #[test]
@@ -180,12 +180,12 @@ fn indexable_page_missing_from_a_non_empty_sitemap() {
     p.in_sitemap = false;
     let mut o = out(vec![home(), p], &[(0, 1)]);
     run_checks(&mut o);
-    assert!(o.pages[1].issues.has_check(CheckId::NotInSitemap));
-    assert!(!o.pages[0].issues.has_check(CheckId::NotInSitemap));
+    assert!(o.pages[1].issues.contains(CheckId::NotInSitemap));
+    assert!(!o.pages[0].issues.contains(CheckId::NotInSitemap));
 
     o.sitemap.url_count = 0;
     run_checks(&mut o);
-    assert!(!o.pages[1].issues.has_check(CheckId::NotInSitemap));
+    assert!(!o.pages[1].issues.contains(CheckId::NotInSitemap));
 }
 
 #[test]
@@ -195,8 +195,8 @@ fn canonical_to_404() {
     p.indexability = Indexability::Canonicalised;
     let mut o = out(vec![home(), p, broken("/gone")], &[(0, 1), (0, 2)]);
     run_checks(&mut o);
-    assert!(o.pages[1].issues.has_check(CheckId::CanonicalToNon200));
-    assert!(!o.pages[2].issues.has_check(CheckId::CanonicalToNon200));
+    assert!(o.pages[1].issues.contains(CheckId::CanonicalToNon200));
+    assert!(!o.pages[2].issues.contains(CheckId::CanonicalToNon200));
 }
 
 #[test]
@@ -209,8 +209,8 @@ fn canonical_to_a_good_or_uncrawled_page_is_fine() {
     q.indexability = Indexability::Canonicalised;
     let mut o = out(vec![home(), p, pg("/b"), q], &[(0, 1), (0, 2), (0, 3)]);
     run_checks(&mut o);
-    assert!(!o.pages[1].issues.has_check(CheckId::CanonicalToNon200));
-    assert!(!o.pages[3].issues.has_check(CheckId::CanonicalToNon200));
+    assert!(!o.pages[1].issues.contains(CheckId::CanonicalToNon200));
+    assert!(!o.pages[3].issues.contains(CheckId::CanonicalToNon200));
 }
 
 #[test]
@@ -221,9 +221,11 @@ fn site_wide_checks() {
     let r = run_checks(&mut o);
     assert!(r.counts.contains(&(CheckId::RobotsBlocksSite, 1)));
     assert!(r.counts.contains(&(CheckId::SitemapMissing, 1)));
-    assert_eq!(
-        o.pages[0].issues.0 & ((1 << 11) | (1 << 37)),
-        0,
+    assert!(
+        !o.pages[0].issues.intersects(IssueBits::from_checks(&[
+            CheckId::RobotsBlocksSite,
+            CheckId::SitemapMissing
+        ])),
         "site-wide checks set no page bit"
     );
 }
@@ -399,10 +401,13 @@ fn counts_are_in_check_id_order_and_checks_passed_follows() {
 fn check_page_runs_page_checks_only() {
     let mut p = pg("/a");
     p.status = 404;
-    p.issues = IssueBits(1 << 40);
+    p.issues = IssueBits::from_checks(&[CheckId::SlowResponse]);
+    // A bit past the first word, from a newer version, is replaced too.
+    p.issues.insert_bit(200);
     check_page(&mut p);
-    assert!(p.issues.has_check(CheckId::Http4xx));
-    assert!(!p.issues.has_check(CheckId::SlowResponse));
+    assert!(!p.issues.contains_bit(200));
+    assert!(p.issues.contains(CheckId::Http4xx));
+    assert!(!p.issues.contains(CheckId::SlowResponse));
 }
 
 #[test]
@@ -437,10 +442,10 @@ fn dead_outbound_targets_flag_every_page_that_uses_them() {
     assert_eq!(count(CheckId::BrokenImages), 1);
     // A script and a stylesheet on the same page are one affected page.
     assert_eq!(count(CheckId::BrokenResources), 1);
-    assert!(o.pages[0].issues.has_check(CheckId::LinksToBrokenExternal));
-    assert!(!o.pages[0].issues.has_check(CheckId::BrokenImages));
-    assert!(o.pages[1].issues.has_check(CheckId::BrokenImages));
-    assert!(o.pages[2].issues.has_check(CheckId::BrokenResources));
+    assert!(o.pages[0].issues.contains(CheckId::LinksToBrokenExternal));
+    assert!(!o.pages[0].issues.contains(CheckId::BrokenImages));
+    assert!(o.pages[1].issues.contains(CheckId::BrokenImages));
+    assert!(o.pages[2].issues.contains(CheckId::BrokenResources));
 }
 
 #[test]
@@ -478,7 +483,7 @@ fn a_home_page_address_that_does_not_lead_to_the_site_fails_site_wide() {
     assert!(
         o.pages
             .iter()
-            .all(|p| !p.issues.has_check(CheckId::HomeVariantBroken))
+            .all(|p| !p.issues.contains(CheckId::HomeVariantBroken))
     );
     assert_eq!(r.summary.broken_home_variants.len(), 1);
     assert_eq!(r.summary.broken_home_variants[0].status, 404);
@@ -525,7 +530,7 @@ fn hreflang_alternates_must_load_be_indexable_and_link_back() {
         &[(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6)],
     );
     run_checks(&mut o);
-    let has = |i: usize, id: CheckId| o.pages[i].issues.has_check(id);
+    let has = |i: usize, id: CheckId| o.pages[i].issues.contains(id);
     assert!(
         has(1, CheckId::HreflangToBroken),
         "/es is 404 and /it is noindex"
