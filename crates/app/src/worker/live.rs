@@ -9,7 +9,7 @@
 use std::sync::Mutex;
 
 use codoseo_checks::{Thresholds, health_score, page_issues_with};
-use codoseo_core::check::CheckId;
+use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::output::{
     LiveFiles, LivePhase, LiveProbe, LiveProgress, LiveRow, LiveTally, Progress, RECENT_PAGES,
     RecentPage,
@@ -157,16 +157,16 @@ impl State {
     /// Adds a checked page to the running totals.
     fn count(&mut self, r: &LiveRow) {
         if self.affected.is_empty() {
-            self.affected = vec![0; 64];
+            self.affected = vec![0; IssueBits::BITS];
         }
-        for bit in r.issues.iter() {
+        for bit in r.issues.bits() {
             self.affected[usize::from(bit)] += 1;
         }
         if is_error(r) {
             self.errors += 1;
         }
         let t = &mut self.tally;
-        if r.issues.iter().next().is_some() {
+        if !r.issues.is_empty() {
             t.with_issues += 1;
         }
         if r.ai_of > 0 {
@@ -333,7 +333,7 @@ mod tests {
             [2, 1]
         );
         // A bare page fails page checks (no title, no H1...), so the estimate is below 100.
-        assert!(w.rows[0].issues.iter().next().is_some());
+        assert!(!w.rows[0].issues.is_empty());
         assert!(w.progress.seo_estimate.unwrap() < 100);
         // The totals cover every page: both fail page checks, one answered with an error.
         let tally = &w.progress.tally;

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use clap::Args;
 use codoseo_checks::{Thresholds, check_page_with, def, title_for};
-use codoseo_core::check::CheckId;
 use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
 use codoseo_core::page::PageRecord;
 use codoseo_crawler::crawl::inspect_page;
@@ -112,12 +111,7 @@ fn write_table(w: &mut impl Write, p: &PageRecord, t: &Thresholds) -> std::io::R
         writeln!(w, "  → {}", clean(target.as_str()))?;
     }
 
-    let mut issues: Vec<_> = p
-        .issues
-        .iter()
-        .filter_map(CheckId::from_bit)
-        .map(def)
-        .collect();
+    let mut issues: Vec<_> = p.issues.checks().map(def).collect();
     issues.sort_by_key(|d| (d.severity, d.id));
     writeln!(w, "\nPage issues ({})", issues.len())?;
     let width = issues

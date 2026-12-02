@@ -331,7 +331,7 @@ pub fn document(audit: &Audit, verdict: &Verdict) -> Value {
             .snapshot
             .pages
             .iter()
-            .filter(|p| p.issues.has_check(*id))
+            .filter(|p| p.issues.contains(*id))
             .collect();
         for p in pages.iter().take(MAX_PER_RULE) {
             let url = p.url.as_str();

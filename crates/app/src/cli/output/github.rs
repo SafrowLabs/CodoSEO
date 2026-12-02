@@ -68,7 +68,7 @@ pub fn crawl(w: &mut impl Write, audit: &Audit, verdict: &Verdict) -> std::io::R
                 .snapshot
                 .pages
                 .iter()
-                .filter(|p| p.issues.has_check(f.def.id))
+                .filter(|p| p.issues.contains(f.def.id))
                 .any(|p| verdict.issue(f.def.id, Some(p.url.as_str())) == Novelty::New)
             {
                 Novelty::New

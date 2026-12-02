@@ -8,7 +8,7 @@
 //! grid rows (`p.id > after ORDER BY p.id`), one page's full record, and its stored inlinks.
 //! A search term `q` matches the URL or the title, case-insensitively, as a substring.
 
-use codoseo_core::check::CheckId;
+use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::page::Indexability;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -90,7 +90,7 @@ impl PageFilter {
             PageFilter::Other => "NOT (coalesce(p.content_type, '') ILIKE 'text/html%' \
                                   OR coalesce(p.content_type, '') ILIKE 'image/%')"
                 .to_owned(),
-            PageFilter::Check(id) => format!("(p.issues & (1::bigint << {})) <> 0", *id as u8),
+            PageFilter::Check(id) => crate::issues::has_check("p.", *id),
         }
     }
 }
@@ -319,15 +319,18 @@ pub async fn example_urls(
     // The crawl's flagged rows are read once; each check then picks its first rows from that
     // set. Asking `pages` once per check walks the table's primary key across other crawls
     // for a check few pages fail.
-    let rows: Vec<(i32, String)> = sqlx::query_as(
+    let rows: Vec<(i32, String)> = sqlx::query_as(&format!(
         "WITH c AS MATERIALIZED ( \
-             SELECT id, url, issues FROM pages WHERE crawl_id = $1 AND issues <> 0) \
+             SELECT id, url, {} FROM pages WHERE crawl_id = $1 AND {}) \
          SELECT b.bit, e.url FROM unnest($2::int[]) AS b(bit) \
          CROSS JOIN LATERAL ( \
-             SELECT c.id, c.url FROM c WHERE (c.issues & (1::bigint << b.bit)) <> 0 \
+             SELECT c.id, c.url FROM c WHERE {} \
              ORDER BY c.id LIMIT $3) e \
          ORDER BY b.bit, e.id",
-    )
+        crate::issues::columns(""),
+        crate::issues::any(""),
+        crate::issues::has_bit_sql("c.", "b.bit"),
+    ))
     .bind(crawl_id)
     .bind(&bits)
     .bind(per_check)
@@ -389,8 +392,8 @@ pub struct PageDetail {
     pub inlinks: u32,
     pub outlinks_internal: u32,
     pub outlinks_external: u32,
-    /// The issue bitmask (`IssueBits`).
-    pub issues: u64,
+    /// The checks the page fails.
+    pub issues: IssueBits,
 }
 
 #[derive(FromRow)]
@@ -418,7 +421,8 @@ struct PageDetailDb {
     inlinks: i32,
     outlinks_internal: i32,
     outlinks_external: i32,
-    issues: i64,
+    #[sqlx(flatten)]
+    issues: crate::issues::IssueWords,
 }
 
 impl From<PageDetailDb> for PageDetail {
@@ -447,7 +451,7 @@ impl From<PageDetailDb> for PageDetail {
             inlinks: unsigned(r.inlinks),
             outlinks_internal: unsigned(r.outlinks_internal),
             outlinks_external: unsigned(r.outlinks_external),
-            issues: hash::from_db(r.issues),
+            issues: r.issues.into(),
         }
     }
 }
@@ -459,14 +463,15 @@ pub async fn page(
     crawl_id: Uuid,
     url_hash: u64,
 ) -> Result<Option<PageDetail>, sqlx::Error> {
-    let row: Option<PageDetailDb> = sqlx::query_as(
+    let row: Option<PageDetailDb> = sqlx::query_as(&format!(
         "SELECT id, url, url_hash, status, redirect_chain, redirect_target, response_ms, \
                 size_bytes, content_type, depth, in_sitemap, indexability::text AS indexability, title, meta_description, \
                 meta_robots, x_robots_tag, canonical, h1, h2, word_count, inlinks, \
-                outlinks_internal, outlinks_external, issues \
+                outlinks_internal, outlinks_external, {} \
          FROM pages WHERE site_id = $1 AND url_hash = $2 AND crawl_id = $3 \
          ORDER BY id LIMIT 1",
-    )
+        crate::issues::columns(""),
+    ))
     .bind(site_id)
     .bind(hash::to_db(url_hash))
     .bind(crawl_id)

@@ -296,7 +296,7 @@ fn record(r: &ExportRow) -> [String; 22] {
     let len = |s: &Option<String>| s.as_deref().map_or(0, |s| s.chars().count()).to_string();
     let issues: Vec<&str> = CheckId::ALL
         .iter()
-        .filter(|c| r.issues.has_check(**c))
+        .filter(|c| r.issues.contains(**c))
         .map(|c| c.slug())
         .collect();
     [

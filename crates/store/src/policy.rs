@@ -506,7 +506,8 @@ struct PageRow {
     meta_robots: Option<String>,
     x_robots_tag: Option<String>,
     redirect_target: Option<String>,
-    issues: i64,
+    #[sqlx(flatten)]
+    issues: crate::issues::IssueWords,
 }
 
 impl PageRow {
@@ -538,7 +539,7 @@ impl PageRow {
                 inlinks: 0,
                 outlinks_internal: 0,
                 outlinks_external: 0,
-                issues: IssueBits(crate::hash::from_db(self.issues)),
+                issues: self.issues.into(),
                 key_hash: 0,
                 redirect_target: self.redirect_target.and_then(|t| Url::parse(&t).ok()),
                 outlinks_nofollow: 0,
@@ -588,12 +589,13 @@ pub(crate) async fn latest_crawl_in(
     .bind(crawl_id)
     .fetch_one(&mut *conn)
     .await?;
-    let rows: Vec<PageRow> = sqlx::query_as(
+    let rows: Vec<PageRow> = sqlx::query_as(&format!(
         "SELECT id, url, url_hash, status, redirect_chain, response_ms, content_type, in_sitemap, \
                 indexability::text AS indexability, title, meta_description, word_count, \
-                images_missing_alt, canonical, meta_robots, x_robots_tag, redirect_target, issues \
+                images_missing_alt, canonical, meta_robots, x_robots_tag, redirect_target, {} \
          FROM pages WHERE crawl_id = $1 ORDER BY id",
-    )
+        crate::issues::columns(""),
+    ))
     .bind(crawl_id)
     .fetch_all(&mut *conn)
     .await?;
@@ -686,22 +688,32 @@ async fn rejudge_latest(
     }
     let bits = codoseo_policy::recheck(policy, &crawl.input(None));
     let mut ids = Vec::new();
-    let mut values = Vec::new();
+    // The changed pages' words, one array per column in `crate::issues::COLUMNS` order.
+    let mut words: [Vec<i64>; IssueBits::WORDS] = Default::default();
     for ((id, page), b) in crawl.page_ids.iter().zip(&crawl.pages).zip(&bits) {
         if page.issues != *b {
             ids.push(*id);
-            values.push(crate::hash::to_db(b.0));
+            for (column, word) in words.iter_mut().zip(crate::issues::to_db(*b)) {
+                column.push(word);
+            }
         }
     }
-    for (ids, values) in ids.chunks(UPDATE_BATCH).zip(values.chunks(UPDATE_BATCH)) {
+    for start in (0..ids.len()).step_by(UPDATE_BATCH) {
+        let batch = start..(start + UPDATE_BATCH).min(ids.len());
+        let [w0, w64, w128, w192] = &words;
         sqlx::query(
-            "UPDATE pages SET issues = v.issues \
-             FROM unnest($2::bigint[], $3::bigint[]) AS v(id, issues) \
+            "UPDATE pages SET issues = v.w0, issues_64 = v.w64, issues_128 = v.w128, \
+                 issues_192 = v.w192 \
+             FROM unnest($2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[], $6::bigint[]) \
+                 AS v(id, w0, w64, w128, w192) \
              WHERE pages.crawl_id = $1 AND pages.id = v.id",
         )
         .bind(crawl.crawl_id)
-        .bind(ids)
-        .bind(values)
+        .bind(&ids[batch.clone()])
+        .bind(&w0[batch.clone()])
+        .bind(&w64[batch.clone()])
+        .bind(&w128[batch.clone()])
+        .bind(&w192[batch])
         .execute(&mut **tx)
         .await?;
     }

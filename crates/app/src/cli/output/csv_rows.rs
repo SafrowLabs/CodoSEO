@@ -43,12 +43,7 @@ fn text_cell(text: Option<&str>) -> String {
 }
 
 fn csv_row(p: &PageRecord) -> [String; 12] {
-    let issues: Vec<&str> = p
-        .issues
-        .iter()
-        .filter_map(CheckId::from_bit)
-        .map(CheckId::slug)
-        .collect();
+    let issues: Vec<&str> = p.issues.checks().map(CheckId::slug).collect();
     [
         p.url.to_string(),
         p.status.to_string(),

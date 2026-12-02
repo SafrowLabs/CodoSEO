@@ -56,7 +56,7 @@ pub fn pg(path: &str) -> PageRecord {
         inlinks: 0,
         outlinks_internal: 3,
         outlinks_external: 0,
-        issues: IssueBits(0),
+        issues: IssueBits::EMPTY,
         key_hash: 0,
         redirect_target: None,
         outlinks_nofollow: 0,

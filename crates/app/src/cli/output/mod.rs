@@ -136,7 +136,7 @@ pub(super) fn findings(audit: &Audit) -> Vec<(Severity, Vec<Finding<'_>>)> {
             let pages = &audit.snapshot.pages;
             pages
                 .iter()
-                .filter(|p| p.issues.has_check(id))
+                .filter(|p| p.issues.contains(id))
                 .take(EXAMPLES)
                 .map(|p| &p.url)
                 .collect()

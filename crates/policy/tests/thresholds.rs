@@ -149,7 +149,7 @@ fn judged(policy: &SitePolicy, pages: Vec<PageRecord>) -> (CrawlOutput, CrawlRep
 fn flagged(o: &CrawlOutput, id: CheckId) -> Vec<&str> {
     o.pages
         .iter()
-        .filter(|p| p.issues.has_check(id))
+        .filter(|p| p.issues.contains(id))
         .map(|p| p.url.path())
         .collect()
 }
@@ -336,7 +336,7 @@ fn kept_out_pages_leave_the_score_entirely() {
         .iter()
         .find(|x| x.url.path() == "/blog/tag/linen")
         .unwrap();
-    assert!(tag.issues.has_check(CheckId::Noindex));
+    assert!(tag.issues.contains(CheckId::Noindex));
     // The noindex page is kept out as asked: out of the page count and every count.
     assert_eq!(r.excluded.pages, 1);
     assert_eq!(r.scored_pages(), 15);
@@ -375,6 +375,34 @@ fn a_stored_crawl_judged_again_agrees_with_a_fresh_one() {
     assert_eq!(
         (again.checks_passed, again.checks_total),
         (fresh_report.checks_passed, fresh_report.checks_total)
+    );
+}
+
+#[test]
+fn judging_again_keeps_bits_past_the_first_word() {
+    // A bit above 63 stands in for a check a later version adds: judging the stored crawl again
+    // re-runs only the threshold and policy checks and keeps every other bit as stored.
+    let (mut stored, _) = judged(&SitePolicy::default(), fixture());
+    for page in &mut stored.pages {
+        page.issues.insert_bit(64);
+        page.issues.insert_bit(255);
+    }
+    let mut p = SitePolicy::default();
+    p.seo.thresholds.thin_words = Some(120);
+    let input = PolicyInput {
+        pages: &stored.pages,
+        origin: Some(&stored.origin),
+        ..PolicyInput::default()
+    };
+    let bits = recheck(&p, &input);
+    assert!(
+        bits.iter()
+            .all(|b| b.contains_bit(64) && b.contains_bit(255))
+    );
+    assert_ne!(
+        bits.iter().map(|b| b.len()).sum::<usize>(),
+        stored.pages.iter().map(|x| x.issues.len()).sum::<usize>(),
+        "the new threshold changed some bits"
     );
 }
 

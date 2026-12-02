@@ -109,7 +109,7 @@ fn bits_of(policy: &SitePolicy, pages: &[PageRecord], id: CheckId) -> Vec<String
     policy_bits(policy, &input(pages))
         .iter()
         .zip(pages)
-        .filter(|(b, _)| b.has_check(id))
+        .filter(|(b, _)| b.contains(id))
         .map(|(_, p)| p.url.path().to_owned())
         .collect()
 }
@@ -468,7 +468,7 @@ fn must_work_pages_answer_200_and_are_indexable() {
     assert_eq!(
         policy_bits(&p, &inp)
             .iter()
-            .filter(|b| b.has_check(CheckId::MustWorkFailed))
+            .filter(|b| b.contains(CheckId::MustWorkFailed))
             .count(),
         3
     );
@@ -623,10 +623,10 @@ fn the_policy_pass_sets_bits_counts_and_rescores() {
     p.seo.must_work = vec!["/x".to_owned()];
     let (mut out, mut report) = crawl(vec![page("/"), status("/x", 500)]);
     // A stale policy bit from an earlier pass is replaced.
-    out.pages[0].issues.set_check(CheckId::PolicyAddress);
+    out.pages[0].issues.insert(CheckId::PolicyAddress);
     apply_to_crawl(&p, &mut out, &mut report, &HashSet::new(), &[]);
-    assert!(out.pages[1].issues.has_check(CheckId::MustWorkFailed));
-    assert!(!out.pages[0].issues.has_check(CheckId::PolicyAddress));
+    assert!(out.pages[1].issues.contains(CheckId::MustWorkFailed));
+    assert!(!out.pages[0].issues.contains(CheckId::PolicyAddress));
     assert_eq!(
         report.counts,
         [(CheckId::Noindex, 1), (CheckId::MustWorkFailed, 1)]

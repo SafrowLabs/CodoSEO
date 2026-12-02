@@ -183,7 +183,7 @@ impl Backend for LocalBackend {
             .snapshot
             .pages
             .iter()
-            .filter(|p| p.issues.has_check(check))
+            .filter(|p| p.issues.contains(check))
             .skip(offset as usize)
             .take(limit as usize)
             .map(|p| UrlRow {
@@ -585,7 +585,7 @@ fn build_summary(id: &AuditId, audit: &Audit) -> AuditSummary {
                 .snapshot
                 .pages
                 .iter()
-                .filter(|p| p.issues.has_check(check))
+                .filter(|p| p.issues.contains(check))
                 .take(3)
                 .map(|p| p.url.clone())
                 .collect();

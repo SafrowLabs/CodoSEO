@@ -14,7 +14,7 @@ mod site;
 mod summary;
 mod thresholds;
 
-use codoseo_core::check::CheckId;
+use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::page::PageRecord;
 use codoseo_core::report::CrawlReport;
@@ -54,13 +54,13 @@ pub fn run_checks_with(out: &mut CrawlOutput, t: &Thresholds) -> CrawlReport {
     }
     let site_bits = site::site_issues(out);
     for (page, bits) in out.pages.iter_mut().zip(site_bits) {
-        page.issues.0 |= bits.0;
+        page.issues = page.issues.union(bits);
     }
     let site_wide = site::site_wide_issues(out);
 
-    let mut affected = [0u32; 64];
+    let mut affected = [0u32; IssueBits::BITS];
     for page in &out.pages {
-        for bit in page.issues.iter() {
+        for bit in page.issues.bits() {
             affected[usize::from(bit)] += 1;
         }
     }

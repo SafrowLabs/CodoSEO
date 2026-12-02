@@ -689,7 +689,7 @@ pub(crate) fn severity_dot(s: Severity) -> &'static str {
 }
 
 pub(crate) fn row_view(r: &LiveRow, counts: &[(CheckId, u32)], pages: u32) -> RowView {
-    let ids: Vec<CheckId> = r.issues.iter().filter_map(CheckId::from_bit).collect();
+    let ids: Vec<CheckId> = r.issues.checks().collect();
     let (indexing, content): (Vec<CheckId>, Vec<CheckId>) =
         ids.iter().partition(|&&id| is_indexing(id));
     let html_ok = (200..300).contains(&r.status);
@@ -1128,7 +1128,7 @@ mod tests {
     #[test]
     fn a_page_gets_three_tags_and_what_it_costs_the_score() {
         let mut r = row(3, 200);
-        r.issues.set_check(CheckId::TitleMissing);
+        r.issues.insert(CheckId::TitleMissing);
         r.ai_blocked = 0b1;
         r.probes = vec![LiveProbe {
             token: "PerplexityBot".to_owned(),
