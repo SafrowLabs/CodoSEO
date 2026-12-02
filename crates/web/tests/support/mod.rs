@@ -101,6 +101,10 @@ struct CrawlExtras<'a> {
     probes: Option<&'a dyn Fn(&AccessReport) -> ProbeReport>,
     llms: Option<(LlmsTxtFetch, bool)>,
     markdown: Option<codoseo_core::output::MarkdownProbe>,
+    /// The crawl's links instead of the first page linking to every other.
+    links: Option<LinkGraph>,
+    /// What the checks of other sites' addresses found.
+    outbound: Option<codoseo_core::output::OutboundReport>,
 }
 
 pub struct TestApp {
@@ -516,6 +520,35 @@ impl TestApp {
             .await;
     }
 
+    /// Like [`finished_crawl`](Self::finished_crawl), with these links between the pages and
+    /// what the checks of other sites' addresses found.
+    pub async fn finished_crawl_with_links(
+        &self,
+        site: &Site,
+        pages: Vec<PageRecord>,
+        links: LinkGraph,
+        outbound: codoseo_core::output::OutboundReport,
+    ) -> Uuid {
+        let crawl_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO crawls (site_id, domain, trigger, priority, status, worker_id, started_at, heartbeat_at) \
+             VALUES ($1, $2, 'manual', 2, 'running', 'test-worker', now() - interval '95 seconds', now()) \
+             RETURNING id",
+        )
+        .bind(site.id)
+        .bind(&site.domain)
+        .fetch_one(self.pool())
+        .await
+        .expect("insert crawl");
+        let extras = CrawlExtras {
+            links: Some(links),
+            outbound: Some(outbound),
+            ..CrawlExtras::default()
+        };
+        self.finalize_with(crawl_id, pages, Vec::new(), StopReason::Completed, extras)
+            .await;
+        crawl_id
+    }
+
     /// [`finalize_crawl`](Self::finalize_crawl), plus the AI access report when the crawl read
     /// a robots.txt.
     async fn finalize_with(
@@ -531,6 +564,8 @@ impl TestApp {
             probes,
             llms,
             markdown,
+            links,
+            outbound,
         } = extras;
         let (site_id, start_url, quick): (Uuid, String, bool) = sqlx::query_as(
             "SELECT s.id, s.start_url, c.trigger = 'quick' FROM crawls c \
@@ -559,14 +594,14 @@ impl TestApp {
             })
             .collect();
         let mut out = CrawlOutput {
-            outbound: Default::default(),
+            outbound: outbound.unwrap_or_default(),
             skipped_by_settings: 0,
             origin,
             pages,
-            links: LinkGraph {
+            links: links.unwrap_or(LinkGraph {
                 edges,
                 anchors: vec!["Main navigation".to_owned()],
-            },
+            }),
             robots,
             sitemap: SitemapSummary::default(),
             sitemap_files: Vec::new(),

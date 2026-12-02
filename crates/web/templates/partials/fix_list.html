@@ -39,7 +39,7 @@
           {% if !r.urls.is_empty() %}
           <div class="fx-urls" id="{{ r.id }}-urls" hidden>
             {% for u in r.urls %}<span class="fx-url mono" title="{{ u.1 }}">{{ u.0 }}</span>{% endfor %}
-            {% if let Some(h) = r.all_href %}<a class="au-link fx-all" href="{{ h }}">All {{ r.pages }} in the URL explorer</a>{% else if public && r.more %}<a class="au-link fx-all" href="#unlock-card">Sign in free to see all {{ r.pages }}</a>{% endif %}
+            {% if let Some(h) = r.all_href %}<a class="au-link fx-all" href="{{ h }}">All {{ r.pages }} in the URL explorer</a>{% if let Some(e) = r.export %}<span class="fx-dl">Download: <a class="au-link" href="{{ e.0 }}" hx-boost="false">CSV</a><a class="au-link" href="{{ e.1 }}" hx-boost="false">Excel</a></span>{% endif %}{% else if public && r.more %}<a class="au-link fx-all" href="#unlock-card">Sign in free to see all {{ r.pages }}</a>{% endif %}
           </div>
           {% endif %}
         </div>

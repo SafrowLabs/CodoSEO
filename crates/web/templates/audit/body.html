@@ -19,6 +19,7 @@
     {% if !demo %}
     <div class="au-actions">
       <a class="btn" href="{{ base }}/export.csv" hx-boost="false" download><svg class="icon"><use href="#i-download"/></svg>Export CSV</a>
+      <a class="btn" href="{{ base }}/exports">All exports</a>
       <button class="btn btn-primary" hx-post="{{ base }}/crawls" hx-swap="none" hx-disabled-elt="this"><span class="play"></span>Run crawl</button>
     </div>
     {% endif %}

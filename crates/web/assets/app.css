@@ -2731,3 +2731,47 @@ a.gsm-fix:hover { background: var(--surface-hover); }
 .itr-line { margin-top: 14px; }
 .au-itr { font-size: 12.5px; color: var(--muted-2); text-decoration: underline; text-underline-offset: 2px; }
 /* ===== end of Bigger or JavaScript crawls ===== */
+
+/* ===== Exports (/s/{site}/exports) ===== */
+.exp-page { max-width: 1100px; }
+.exp-card { margin-bottom: 16px; }
+.exp-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px 4px; }
+.exp-head h2 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.exp-item { display: flex; align-items: flex-start; gap: 16px; padding: 12px 18px; border-top: 1px solid var(--line-soft); }
+.exp-head + .exp-item { border-top: 0; }
+.exp-what { flex: 1; min-width: 0; }
+.exp-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.exp-name b { font-weight: 600; font-size: 14px; }
+.exp-what p { color: var(--muted); font-size: 13.5px; line-height: 1.5; margin-top: 4px; max-width: 78ch; text-wrap: pretty; }
+.exp-what p.exp-note { color: var(--muted-2); font-size: 12.5px; }
+.exp-what p.exp-gap { color: var(--warn); font-size: 13px; }
+.exp-dl { display: inline-flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.exp-big { font-size: 12px; color: var(--muted-2); white-space: nowrap; }
+.exp-sub { padding: 10px 18px 6px; border-top: 1px solid var(--line-soft); color: var(--muted-2); font-size: 12.5px; }
+.exp-empty { padding: 10px 18px 16px; color: var(--muted-2); font-size: 13px; }
+.exp-issues { list-style: none; margin: 0; padding: 0 0 6px; }
+.exp-issue { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 7px 18px; border-top: 1px solid var(--line-faint); }
+.exp-issue .badge { justify-self: start; }
+.exp-issue-name { font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; }
+.exp-issue-n { font-size: 12px; color: var(--muted-2); white-space: nowrap; }
+.exp-out { list-style: none; margin: 6px 0 0; padding: 0; max-width: 520px; }
+.exp-out li { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; color: var(--muted); padding: 3px 0; border-bottom: 1px dashed var(--line-soft); }
+.exp-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.exp-notice { padding: 20px 22px; max-width: 680px; }
+.exp-notice h2 { font-size: 16px; font-weight: 600; }
+.exp-notice p { color: var(--muted); margin-top: 8px; line-height: 1.55; }
+.exp-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.ex-dl { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.ex-dl a { font-size: 12px; color: var(--muted-2); text-decoration: underline; text-underline-offset: 2px; }
+.fx-dl { display: inline-flex; gap: 10px; margin-left: 12px; font-size: 12.5px; color: var(--muted-2); }
+.glk-dl { font-size: 12.5px; color: var(--muted-2); margin: -6px 0 14px; }
+.glk-dl a { text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 640px) {
+  .exp-item { flex-direction: column; gap: 10px; padding: 12px 16px; }
+  .exp-head, .exp-sub, .exp-empty { padding-left: 16px; padding-right: 16px; }
+  .exp-dl { justify-content: flex-start; }
+  .exp-issue { grid-template-columns: minmax(0, 1fr) auto; padding: 9px 16px; }
+  .exp-issue .badge { grid-column: 1 / -1; }
+  .exp-issue .exp-dl { grid-column: 1 / -1; }
+}
+/* ===== end of Exports ===== */

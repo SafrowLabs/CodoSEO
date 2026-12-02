@@ -517,6 +517,7 @@
         { label: "Site policy", href: `${base}/policy`, keys: "G P", icon: "i-policy" },
         { label: "Run crawl", run: () => $("#run-crawl") && $("#run-crawl").click(), icon: "i-play" },
         { label: "Export CSV", href: `${base}/export.csv`, download: true, icon: "i-download" },
+        { label: "Exports", href: `${base}/exports`, keys: "G X", icon: "i-download" },
       );
     }
     list.push(
@@ -646,7 +647,7 @@
       pendingG = false;
       keyHint(false);
       const base = siteBase();
-      const map = { e: "explorer", g: "graph", a: "audit", c: "changes", i: "ai-access", h: "crawls", p: "policy" };
+      const map = { e: "explorer", g: "graph", a: "audit", c: "changes", i: "ai-access", h: "crawls", p: "policy", x: "exports" };
       const k = e.key.toLowerCase();
       if (map[k] && base) { e.preventDefault(); go(`${base}/${map[k]}`); }
       else if (k === "s") { e.preventDefault(); go("/account"); }

@@ -117,7 +117,7 @@ fn attachment(content_type: &'static str, file: &str, body: String) -> Result<Re
 /// Rows per database read and per body chunk.
 const BATCH: i64 = 1000;
 
-const COLUMNS: [&str; 22] = [
+pub(crate) const COLUMNS: [&str; 22] = [
     "Address",
     "Status",
     "Indexability",

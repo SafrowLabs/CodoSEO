@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{% macro links(csv, xlsx, cap) %}
+<span class="exp-dl">
+  <a class="btn btn-sm" href="{{ csv }}" hx-boost="false"><svg class="icon"><use href="#i-download"/></svg>CSV</a>
+  {% if let Some(x) = xlsx %}<a class="btn btn-sm" href="{{ x }}" hx-boost="false"><svg class="icon"><use href="#i-download"/></svg>Excel</a>{% else %}<span class="exp-big" title="Spreadsheet files are made up to {{ cap }} rows. Use the CSV, which Excel opens too.">Too big for Excel, use CSV</span>{% endif %}
+</span>
+{% endmacro %}
+{% macro item(it, cap) %}
+<div class="exp-item" id="exp-{{ it.key }}">
+  <div class="exp-what">
+    <div class="exp-name"><b>{{ it.title }}</b>{% if it.unavailable.is_none() %}<span class="chip">{{ it.rows }}</span>{% endif %}</div>
+    <p>{{ it.what }}</p>
+    {% if let Some(n) = it.note %}<p class="exp-note">{{ n }}</p>{% endif %}
+    {% if let Some(u) = it.unavailable %}<p class="exp-gap">{{ u }}</p>{% endif %}
+  </div>
+  {% if it.unavailable.is_none() %}{% call links(it.csv, it.xlsx, cap) %}{% endcall %}{% endif %}
+</div>
+{% endmacro %}
+{% block main %}
+<div class="page exp-page">
+  <div class="page-head">
+    <h1>Exports</h1>
+    {% if let Some(v) = view %}<span class="chip">{{ v.crawl }}</span>{% endif %}
+  </div>
+{% if let Some(v) = view %}
+  <p class="page-sub">Files to hand to a developer or a client. Each one covers the latest finished crawl. CSV opens in Excel, Numbers and Google Sheets; Excel files are made up to {{ v.cap }} rows.</p>
+
+  <section class="card exp-card" aria-labelledby="exp-issues-h">
+    <div class="exp-head"><h2 id="exp-issues-h">Issues</h2></div>
+    {% call item(v.all_issues, v.cap) %}{% endcall %}
+    {% if v.issues.is_empty() %}
+    <p class="exp-empty">No page fails a check in this crawl.</p>
+    {% else %}
+    <div class="exp-sub">One file per issue: the pages with it, and what is wrong on each.</div>
+    <ul class="exp-issues">
+      {% for i in v.issues %}
+      <li class="exp-issue" id="exp-issue-{{ i.slug }}">
+        <span class="badge sev-{{ i.severity }}">{{ i.severity_label }}</span>
+        <span class="exp-issue-name">{{ i.title }}</span>
+        <span class="exp-issue-n mono">{{ i.pages }}</span>
+        {% if i.unavailable %}<span class="exp-big">Run a new crawl to list these</span>{% else %}{% call links(i.csv, i.xlsx, v.cap) %}{% endcall %}{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <section class="card exp-card" aria-labelledby="exp-pages-h">
+    <div class="exp-head"><h2 id="exp-pages-h">Pages</h2></div>
+    {% call item(v.pages, v.cap) %}{% endcall %}
+  </section>
+
+  <section class="card exp-card" aria-labelledby="exp-links-h">
+    <div class="exp-head"><h2 id="exp-links-h">Links and redirects</h2></div>
+    {% for it in v.links %}{% call item(it, v.cap) %}{% endcall %}{% endfor %}
+  </section>
+
+  <section class="card exp-card" aria-labelledby="exp-ext-h">
+    <div class="exp-head"><h2 id="exp-ext-h">Other sites</h2></div>
+    {% call item(v.external, v.cap) %}{% endcall %}
+  </section>
+
+  <section class="card exp-card" aria-labelledby="exp-sm-h">
+    <div class="exp-head"><h2 id="exp-sm-h">Sitemap</h2></div>
+    <div class="exp-item" id="exp-sitemap">
+      <div class="exp-what">
+        <div class="exp-name"><b>sitemap.xml</b><span class="chip">{{ v.sitemap.included }} pages</span></div>
+        <p>A sitemap of the pages search engines should index, ready to upload to the root of {{ v.sitemap.origin }} and submit in Google Search Console.</p>
+        <p class="exp-note"><b>In it:</b> pages on {{ v.sitemap.origin }} that answered 200 with a web page, are not set to noindex, are not blocked by robots.txt, and whose canonical is the page itself (or that have none).</p>
+        {% if !v.sitemap.left_out.is_empty() %}
+        <p class="exp-note"><b>Left out:</b></p>
+        <ul class="exp-out">{% for o in v.sitemap.left_out %}<li><span>{{ o.0 }}</span><span class="mono">{{ o.1 }}</span></li>{% endfor %}</ul>
+        {% endif %}
+        <p class="exp-note">No last-modified dates are written: the crawl does not record when each page last changed, and a made-up date would mislead search engines.</p>
+        {% if !v.sitemap.parts.is_empty() %}
+        <p class="exp-note">There are more pages than one sitemap file may hold (50,000 addresses or 50 MB), so sitemap.xml is an index of {{ v.sitemap.parts.len() }} files. Upload the index and every file next to it:</p>
+        <span class="exp-parts">{% for p in v.sitemap.parts %}<a class="btn btn-sm" href="{{ p.1 }}" hx-boost="false">{{ p.0 }}</a>{% endfor %}</span>
+        {% endif %}
+      </div>
+      <span class="exp-dl"><a class="btn btn-sm" href="{{ v.sitemap.href }}" hx-boost="false"><svg class="icon"><use href="#i-download"/></svg>sitemap.xml</a></span>
+    </div>
+  </section>
+{% else %}
+  <div class="card">
+    <div class="empty">
+      {% call m::eyes("idle", "mascot-empty") %}{% endcall %}
+      <h2>Nothing to export yet</h2>
+      <p>Your exports appear here once the first crawl of this site finishes: issue lists, every page, links, redirects and a sitemap.</p>
+    </div>
+  </div>
+{% endif %}
+</div>
+{% endblock %}

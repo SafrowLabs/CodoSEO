@@ -1,1 +1,1 @@
-<span class="info" id="ex-info" aria-live="polite"{% if oob %} hx-swap-oob="true"{% endif %}>{{ text }}</span>
+<span class="info" id="ex-info" aria-live="polite"{% if oob %} hx-swap-oob="true"{% endif %}>{{ text }}<span class="ex-dl" aria-label="Download what is shown"><a href="{{ downloads.0 }}" hx-boost="false" title="Download these pages as CSV">CSV</a><a href="{{ downloads.1 }}" hx-boost="false" title="Download these pages as an Excel file">Excel</a></span></span>
