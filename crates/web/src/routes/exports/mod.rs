@@ -336,32 +336,31 @@ pub fn file_name(domain: &str, slug: &str, day: Date, ext: &str) -> String {
 
 /// Why the crawl has no data for `kind`, in words for the site owner; `None` when it has.
 async fn unavailable(pool: &PgPool, crawl: &Crawl, kind: Kind) -> Result<Option<String>, AppError> {
-    match kind {
-        Kind::Inlinks => {
-            if store::graph_edges(pool, crawl.id).await?.is_none() {
-                return Ok(Some(format!(
+    let message = match kind {
+        Kind::Inlinks => store::graph_edges(pool, crawl.id)
+            .await?
+            .is_none()
+            .then(|| {
+                format!(
                     "Crawl #{} was stored before CodoSEO kept every link between your pages, so \
-                     this file can't be made from it. Run a new crawl and it will be here.",
+                 this file can't be made from it. Run a new crawl and it will be here.",
                     crawl.number
-                )));
-            }
-        }
+                )
+            }),
         Kind::BrokenExternal
         | Kind::Issue(
             CheckId::LinksToBrokenExternal | CheckId::BrokenImages | CheckId::BrokenResources,
-        ) => {
-            if before_broken_targets(pool, crawl).await? {
-                return Ok(Some(format!(
-                    "Crawl #{} ran before CodoSEO checked links to other sites, images, scripts \
-                     and stylesheets, so it has nothing to list. Run a new crawl and it will be \
-                     here.",
-                    crawl.number
-                )));
-            }
-        }
-        _ => {}
-    }
-    Ok(None)
+        ) => before_broken_targets(pool, crawl).await?.then(|| {
+            format!(
+                "Crawl #{} ran before CodoSEO checked links to other sites, images, scripts \
+                 and stylesheets, so it has nothing to list. Run a new crawl and it will be \
+                 here.",
+                crawl.number
+            )
+        }),
+        _ => None,
+    };
+    Ok(message)
 }
 
 /// Whether the crawl finished before broken links to other sites were kept.
