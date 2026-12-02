@@ -58,6 +58,8 @@ pub struct FixRow {
     /// Every page in the URL explorer; `None` on the demo, on the no-signup audit and for
     /// site-wide checks.
     pub all_href: Option<String>,
+    /// This issue's pages as a download, `(CSV, Excel)`; `None` where `all_href` is.
+    pub export: Option<(String, String)>,
 }
 
 impl FixRow {
@@ -382,6 +384,22 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 urls,
                 all_href: (!site_wide && !input.demo)
                     .then(|| format!("{}/explorer?filter=check:{}", input.base, id.slug())),
+                export: (!site_wide && !input.demo).then(|| {
+                    let kind = crate::routes::exports::Kind::Issue(id);
+                    let href = |f| {
+                        crate::routes::exports::href(
+                            input.base,
+                            kind,
+                            f,
+                            codoseo_store::explorer::PageFilter::All,
+                            "",
+                        )
+                    };
+                    (
+                        href(crate::routes::exports::Format::Csv),
+                        href(crate::routes::exports::Format::Xlsx),
+                    )
+                }),
             });
         }
     }
@@ -460,6 +478,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 more: total > urls.len(),
                 urls,
                 all_href: None,
+                export: None,
             });
         }
         let llms_incident = asking
@@ -506,6 +525,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 urls: Vec::new(),
                 more: false,
                 all_href: None,
+                export: None,
             });
         }
         intended = intended_blocks(ai.report, ai.intent);
@@ -537,6 +557,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 urls: Vec::new(),
                 more: false,
                 all_href: None,
+                export: None,
             });
         }
     }

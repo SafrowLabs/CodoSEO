@@ -5,6 +5,7 @@
   <h1>Links that lead nowhere, or the long way round</h1>
   <p>Every broken page with the pages that still link to it, and every redirect hop between a link and where it ends up.</p>
 </div>
+<p class="glk-dl">Download all of them: <a href="{{ base }}/exports/links-to-broken-pages.csv" hx-boost="false">links to broken pages</a> · <a href="{{ base }}/exports/links-to-redirects.csv" hx-boost="false">links to redirects</a> · <a href="{{ base }}/exports/redirect-chains.csv" hx-boost="false">redirect chains</a> (CSV) · <a href="{{ base }}/exports">all exports</a></p>
 <div class="tiles">
   {% for t in v.tiles %}<div class="tile{{ t.class }}"><div class="tile-label">{{ t.label }}</div><div class="tile-value{% if !t.tone.is_empty() %} {{ t.tone }}{% endif %}">{{ t.value }}</div><div class="gv-tile-sub">{{ t.sub }}</div></div>{% endfor %}
 </div>

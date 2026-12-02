@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="page exp-page">
+  <div class="page-head"><h1>Exports</h1></div>
+  <section class="card exp-card exp-notice" role="status">
+    <h2>{{ title }}</h2>
+    <p data-notice>{{ message }}</p>
+    <div class="exp-notice-actions">
+      {% for l in links %}<a class="btn btn-primary" href="{{ l.1 }}" hx-boost="false"><svg class="icon"><use href="#i-download"/></svg>{{ l.0 }}</a>{% endfor %}
+      <a class="btn" href="{{ base }}/exports">All exports</a>
+    </div>
+  </section>
+</div>
+{% endblock %}

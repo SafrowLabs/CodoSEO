@@ -43,11 +43,13 @@ futures-util.workspace = true
 tokio-util.workspace = true
 bytes.workspace = true
 csv.workspace = true
+rust_xlsxwriter = { version = "0.105.0", default-features = false, features = ["constant_memory"] }
 ring = "0.17"
 x509-cert = { version = "0.2", features = ["pem"] }
 
 [dev-dependencies]
 metrics-exporter-prometheus.workspace = true
+zip = { version = "9.7.3", default-features = false, features = ["deflate"] }
 codoseo-testkit.workspace = true
 tower.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
