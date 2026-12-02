@@ -811,21 +811,8 @@ impl Run {
         let skipped_by_settings = u32::try_from(skipped)
             .unwrap_or(u32::MAX)
             .saturating_add(self.skipped_untracked);
-        // Only when the site's own robots.txt was ignored (not when the start page moved to a host
-        // the settings don't cover), and only pages fetched past it (an obeyed host's blocked
-        // pages are already recorded as blocked).
-        let robots_ignored = self.rules.is_ignored().then(|| RobotsIgnored {
-            blocks_site: !self.rules.file_allows("/"),
-            pages: self
-                .pages
-                .iter()
-                .filter(|p| {
-                    p.indexability != Indexability::BlockedByRobots
-                        && !file_allows(&self.rules, &self.host_rules, &self.scope, &p.url)
-                })
-                .map(|p| p.url_hash)
-                .collect(),
-        });
+        let robots_ignored =
+            robots_ignored(&self.rules, &self.host_rules, &self.scope, &self.pages);
         CrawlOutput {
             origin,
             pages: self.pages,
@@ -858,6 +845,30 @@ fn allowed_by(
     rules.allowed(url.as_str())
 }
 
+/// What robots.txt would have blocked, when the crawl ignored the site's robots.txt or a
+/// subdomain's (not when the start page moved to a host the settings don't cover): the pages
+/// fetched past a file that disallows them (an obeyed host's blocked pages are already recorded
+/// as blocked), and whether the site's own file blocks its home page.
+fn robots_ignored(
+    rules: &RobotsRules,
+    host_rules: &HashMap<String, RobotsRules>,
+    scope: &SiteScope,
+    pages: &[PageRecord],
+) -> Option<RobotsIgnored> {
+    let any = rules.is_ignored() || host_rules.values().any(RobotsRules::is_ignored);
+    any.then(|| RobotsIgnored {
+        blocks_site: rules.is_ignored() && !rules.file_allows("/"),
+        pages: pages
+            .iter()
+            .filter(|p| {
+                p.indexability != Indexability::BlockedByRobots
+                    && !file_allows(rules, host_rules, scope, &p.url)
+            })
+            .map(|p| p.url_hash)
+            .collect(),
+    })
+}
+
 /// What robots.txt itself allows for `url`, whether or not the crawl ignores it: the file of
 /// the URL's own host for a subdomain whose file was read, else the site's.
 fn file_allows(
@@ -879,4 +890,42 @@ fn host_of(url: &Url) -> String {
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     format!("{host}:{}", url.port_or_known_default().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(url: &str) -> PageRecord {
+        let url = Url::parse(url).unwrap();
+        let mut p = record::robots_blocked(&url, Some(1), false);
+        p.status = 200;
+        p.indexability = Indexability::Indexable;
+        p
+    }
+
+    #[test]
+    fn pages_fetched_past_a_subdomains_robots_txt_are_still_reported() {
+        let scope =
+            SiteScope::new(&Url::parse("https://example.com/").unwrap()).with_subdomains(true);
+        // The site's own robots.txt allows everything and was not ignored; a subdomain's, which
+        // disallows /private, was.
+        let main = RobotsRules::parse(b"User-agent: *\nAllow: /\n", "CodoSEObot");
+        let mut host_rules = HashMap::new();
+        host_rules.insert(
+            "blog.example.com:443".to_owned(),
+            RobotsRules::parse(b"User-agent: *\nDisallow: /private\n", "CodoSEObot").ignoring(true),
+        );
+        let pages = [
+            page("https://example.com/"),
+            page("https://blog.example.com/private/1"),
+            page("https://blog.example.com/open"),
+        ];
+        let got = robots_ignored(&main, &host_rules, &scope, &pages).expect("reported");
+        assert!(!got.blocks_site);
+        assert_eq!(got.pages, [pages[1].url_hash]);
+        // Nothing ignored anywhere: nothing to report.
+        let obeyed: HashMap<String, RobotsRules> = HashMap::new();
+        assert_eq!(robots_ignored(&main, &obeyed, &scope, &pages), None);
+    }
 }

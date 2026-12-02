@@ -30,10 +30,11 @@ CREATE TABLE site_access (
 );
 
 -- Every "Check now" an account starts, for the hourly cap across its sites. Rows older than a
--- day are dropped as new ones are written.
+-- day are dropped as new ones are written. The cap counts by account: deleting a site keeps its
+-- rows (site_id goes NULL), so deleting and adding a site again doesn't reset it.
 CREATE TABLE site_verify_checks (
   account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  site_id UUID NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  site_id UUID REFERENCES sites(id) ON DELETE SET NULL,
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX site_verify_checks_account_idx ON site_verify_checks (account_id, at);

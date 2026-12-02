@@ -299,3 +299,37 @@ async fn a_check_slot_is_claimed_once_per_ten_seconds_and_twenty_an_hour() {
         CheckClaim::AccountCap
     );
 }
+
+#[tokio::test]
+async fn deleting_and_adding_a_site_does_not_reset_the_hourly_cap() {
+    use codoseo_store::site_access::{CheckClaim, MAX_CHECKS_PER_HOUR, claim_check};
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana).await;
+    sqlx::query(
+        "INSERT INTO site_verify_checks (account_id, site_id) \
+         SELECT $1, $2 FROM generate_series(1, $3)",
+    )
+    .bind(ana)
+    .bind(s)
+    .bind((MAX_CHECKS_PER_HOUR - 1) as i32)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM sites WHERE id = $1")
+        .bind(s)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let again = site(&db, ana).await;
+    assert_eq!(
+        claim_check(&db.pool, ana, again).await.unwrap(),
+        CheckClaim::Claimed
+    );
+    let third = site(&db, ana).await;
+    assert_eq!(
+        claim_check(&db.pool, ana, third).await.unwrap(),
+        CheckClaim::AccountCap,
+        "the deleted site's checks still count"
+    );
+}

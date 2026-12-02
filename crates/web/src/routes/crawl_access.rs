@@ -31,6 +31,9 @@ use crate::render::{Hx, ToastKind, toast};
 use crate::routes::audit::site_id;
 use crate::state::AppState;
 
+/// What an unproven site's owner hears when the check found no code, whatever the reason.
+const NEUTRAL_MISS: &str = "We could not find your code. If the site asks for a password, check the username and password, and make sure the file or tag is in place.";
+
 /// The whole check, redirects included.
 const CHECK_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -476,18 +479,27 @@ pub(crate) async fn verify_now(
     let first = v.method.as_deref().and_then(Proof::from_slug);
     let outcome = tokio::time::timeout(
         CHECK_BUDGET,
-        // The custom headers only for a site that has proved itself before.
+        // The custom headers only for a site verified right now.
         verify(
             &start,
             &token,
             &wanted,
             state.verify_policy,
             first,
-            v.seen_at.is_some(),
+            v.is_verified(),
         ),
     )
     .await
     .unwrap_or_else(|_| VerifyOutcome::Unreachable("The check took too long.".to_owned()));
+    // Before the site is proven, a refused password and a missing proof read the same, so the
+    // check can't be used to try passwords against someone else's site.
+    let proven = v.is_verified();
+    let outcome = match outcome {
+        VerifyOutcome::Missing(_) | VerifyOutcome::AuthRejected if !proven => {
+            VerifyOutcome::Missing(NEUTRAL_MISS.to_owned())
+        }
+        other => other,
+    };
     let (record, kind, message) = match outcome {
         VerifyOutcome::Verified(proof) => (
             CheckResult::Proved(proof.slug()),

@@ -280,7 +280,10 @@ async fn the_check_reads_the_file_behind_the_saved_password_and_activates_the_se
         .await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.header("hx-trigger").unwrap().contains("couldn"));
-    assert!(access_part(&res.body).contains("asked for a password"));
+    assert!(
+        access_part(&res.body)
+            .contains("We could not find your code. If the site asks for a password")
+    );
 
     app.post(&format!("{base}/access"), &full_form(), Some(&cookie))
         .await;
@@ -512,4 +515,139 @@ async fn checks_at_once_make_one_fetch_and_an_account_has_an_hourly_cap() {
         res.header("hx-trigger")
     );
     assert_eq!(other.hits(), 0);
+}
+
+/// Lets the next "Check now" through the 10-second gap.
+async fn age_last_check(app: &TestApp, site: &Site) {
+    sqlx::query("UPDATE sites SET verify_checked_at = now() - interval '1 minute' WHERE id = $1")
+        .bind(site.id)
+        .execute(app.pool())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn once_the_proof_is_gone_the_headers_are_withheld_again() {
+    let app = TestApp::with_private_checks(cloud_config()).await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    // The file is there once, then gone.
+    let fake = SiteBuilder::new()
+        .basic_auth("preview", PASSWORD)
+        .page(
+            "/.well-known/codoseo-verify.txt",
+            Page::sequence(vec![
+                Page::status(200, TOKEN).header("content-type", "text/plain"),
+                Page::status(404, "gone"),
+            ]),
+        )
+        .html("/", "Staging", &[])
+        .start()
+        .await;
+    let site = site_at(&app, &account, fake.url("/").as_str()).await;
+    codoseo_store::site_access::ensure_token(app.pool(), account.id, site.id, TOKEN)
+        .await
+        .unwrap();
+    let base = format!("/s/{}/crawl-settings", site.id);
+    app.post(&format!("{base}/access"), &full_form(), Some(&cookie))
+        .await;
+    let header =
+        |r: &codoseo_testkit::LoggedRequest| r.header("x-vercel-protection-bypass").is_some();
+
+    // Proved, without the headers.
+    let res = app
+        .post_hx(&format!("{base}/verify"), "", Some(&cookie))
+        .await;
+    assert!(res.header("hx-trigger").unwrap().contains("Site verified"));
+    assert!(!fake.logged().iter().any(header));
+    // Verified now, so the next check carries them; it finds the proof gone and drops the site.
+    age_last_check(&app, &site).await;
+    app.post_hx(&format!("{base}/verify"), "", Some(&cookie))
+        .await;
+    assert!(fake.logged().iter().any(header));
+    let verified: bool =
+        sqlx::query_scalar("SELECT verified_at IS NOT NULL FROM sites WHERE id = $1")
+            .bind(site.id)
+            .fetch_one(app.pool())
+            .await
+            .unwrap();
+    assert!(!verified);
+    // Unverified again: no headers, although the site was seen once.
+    let before = fake.logged().len();
+    age_last_check(&app, &site).await;
+    app.post_hx(&format!("{base}/verify"), "", Some(&cookie))
+        .await;
+    let after = fake.logged();
+    assert!(after.len() > before);
+    assert!(
+        !after[before..].iter().any(header),
+        "{:?}",
+        &after[before..]
+    );
+}
+
+#[tokio::test]
+async fn an_unproven_site_never_learns_whether_a_password_was_right() {
+    let app = TestApp::with_private_checks(cloud_config()).await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let fake = SiteBuilder::new()
+        .basic_auth("preview", "the-real-one")
+        .start()
+        .await;
+    let site = site_at(&app, &account, fake.url("/").as_str()).await;
+    codoseo_store::site_access::ensure_token(app.pool(), account.id, site.id, TOKEN)
+        .await
+        .unwrap();
+    let base = format!("/s/{}/crawl-settings", site.id);
+    let error = || async {
+        sqlx::query_scalar::<_, Option<String>>("SELECT verify_error FROM sites WHERE id = $1")
+            .bind(site.id)
+            .fetch_one(app.pool())
+            .await
+            .unwrap()
+            .unwrap_or_default()
+    };
+    // A wrong password (every request 401) and a right one (the file simply missing) read the
+    // same on the screen and in the stored note.
+    app.post(&format!("{base}/access"), &full_form(), Some(&cookie))
+        .await;
+    let wrong = app
+        .post_hx(&format!("{base}/verify"), "", Some(&cookie))
+        .await;
+    let wrong_note = error().await;
+    let form = encode(&[("auth_user", "preview"), ("auth_pass", "the-real-one")]);
+    app.post(&format!("{base}/access"), &form, Some(&cookie))
+        .await;
+    age_last_check(&app, &site).await;
+    let right = app
+        .post_hx(&format!("{base}/verify"), "", Some(&cookie))
+        .await;
+    let right_note = error().await;
+    assert_eq!(wrong_note, right_note);
+    assert!(
+        wrong_note.starts_with("We could not find your code."),
+        "{wrong_note}"
+    );
+    assert_eq!(wrong.header("hx-trigger"), right.header("hx-trigger"));
+    assert!(!access_part(&wrong.body).contains("rejected"));
+
+    // A site that has proved itself hears it plainly.
+    sqlx::query("UPDATE sites SET verified_at = now(), verify_method = 'file' WHERE id = $1")
+        .bind(site.id)
+        .execute(app.pool())
+        .await
+        .unwrap();
+    app.post(&format!("{base}/access"), &full_form(), Some(&cookie))
+        .await;
+    age_last_check(&app, &site).await;
+    let res = app
+        .post_hx(&format!("{base}/verify"), "", Some(&cookie))
+        .await;
+    assert!(
+        res.header("hx-trigger")
+            .unwrap()
+            .contains("rejected the saved username or password"),
+        "{:?}",
+        res.header("hx-trigger")
+    );
+    assert!(error().await.contains("rejected the username or password"));
 }
