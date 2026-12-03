@@ -667,35 +667,30 @@ fn recycles(chrome: &FakeChrome) -> usize {
         .count()
 }
 
-/// The worker asks for a fresh browser before a page of another account than the last one
-/// rendered (and on its first page, not knowing what the browser saw), not between pages of
-/// one account.
+/// The worker asks for a fresh browser before every page: the browser is shared by every
+/// worker, so none of them knows what the last page in it was.
 #[tokio::test]
-async fn the_browser_is_recycled_between_accounts() {
+async fn the_browser_is_recycled_before_every_page() {
     let db = TestDb::new().await;
     let chrome = FakeChrome::start(FakePage::default()).await;
     let s = settings_for(&format!("ws://{}", chrome.addr));
     let stop = CancellationToken::new();
     crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
     let mut state = RenderState::default();
-    for _ in 0..5 {
-        assert_eq!(turn(&mut state, &db, &s, &stop).await, Step::Rendered);
-    }
-    assert_eq!(
-        recycles(&chrome),
-        1,
-        "one account: only before the first page"
-    );
-    // Two more accounts' samples at once: accounts take turns page by page, so every page
-    // follows another account's, and each gets a fresh browser.
-    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
-    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
     let mut rendered = 0;
     while turn(&mut state, &db, &s, &stop).await == Step::Rendered {
         rendered += 1;
+        assert_eq!(recycles(&chrome), rendered);
     }
     assert_eq!(rendered, 10);
-    assert_eq!(recycles(&chrome), 1 + 10);
+    // A second worker (its own state) still asks before its page.
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    assert_eq!(
+        turn(&mut RenderState::default(), &db, &s, &stop).await,
+        Step::Rendered
+    );
+    assert_eq!(recycles(&chrome), 11);
 }
 
 #[tokio::test]
@@ -727,4 +722,20 @@ async fn no_fresh_browser_gives_the_page_back_uncounted() {
     assert_eq!(unavailable_counts(&db, sample.id).await[0], 0);
     // Nothing was rendered in the browser that could not be made fresh.
     assert!(chrome.calls_to("Target.createBrowserContext").is_empty());
+}
+
+/// The gateway's resolver failing (its known-good name too) while the page's names were looked
+/// up: the page goes back, counted, but the loop does not back off for everyone, and it counts
+/// toward the sample's breaker, so a hostile sample can't pause rendering again and again.
+#[tokio::test]
+async fn a_lookup_failure_the_gateway_reports_does_not_pause_everyone() {
+    let (db, sample, step) = tunnel_failed(Some(
+        serde_json::json!({ "refused": 0, "unreachable": 0, "timed_out": 0, "busy": 0, "lookup_failed": 1 }),
+    ))
+    .await;
+    assert_eq!(step, Step::Rendered);
+    let pages = store::pages(&db.pool, sample).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Queued);
+    assert_eq!(unavailable_counts(&db, sample).await[0], 1);
+    assert_eq!(lockups(&db, sample).await, 1);
 }

@@ -112,6 +112,8 @@ pub struct Logged {
 /// The fake browser.
 pub struct FakeChrome {
     pub addr: SocketAddr,
+    /// Which browser process the fake plays: its id in `/json/version` changes with it.
+    generation: Arc<std::sync::atomic::AtomicU64>,
     log: Arc<Mutex<Vec<Logged>>>,
     heads: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
@@ -138,22 +140,32 @@ impl FakeChrome {
         let heads = Arc::new(Mutex::new(Vec::new()));
         let task_log = Arc::clone(&log);
         let task_heads = Arc::clone(&heads);
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let task_generation = Arc::clone(&generation);
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let page = page.clone();
                 let log = Arc::clone(&task_log);
                 let heads = Arc::clone(&task_heads);
+                let generation = task_generation.load(std::sync::atomic::Ordering::SeqCst);
                 tokio::spawn(async move {
-                    let _ = serve(stream, addr, page, log, heads).await;
+                    let _ = serve(stream, addr, page, log, heads, generation).await;
                 });
             }
         });
         FakeChrome {
             addr,
+            generation,
             log,
             heads,
             task,
         }
+    }
+
+    /// Plays a restarted browser from now on: a new id in `/json/version`.
+    pub fn restart(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Every command received so far.
@@ -182,6 +194,7 @@ async fn serve(
     page: FakePage,
     log: Arc<Mutex<Vec<Logged>>>,
     heads: Arc<Mutex<Vec<String>>>,
+    generation: u64,
 ) -> std::io::Result<()> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
@@ -221,7 +234,7 @@ async fn serve(
     if first.starts_with("GET /json/version ") {
         let body = json!({
             "Browser": "FakeChrome/1.0",
-            "webSocketDebuggerUrl": format!("ws://{addr}/devtools/browser/fake-1"),
+            "webSocketDebuggerUrl": format!("ws://{addr}/devtools/browser/fake-{generation}"),
         })
         .to_string();
         let answer = format!(

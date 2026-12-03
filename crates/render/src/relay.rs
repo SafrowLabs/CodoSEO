@@ -9,8 +9,9 @@
 //!   at most 64), passed on to the browser, and `GET /render/pages/<key>`, answered by the relay
 //!   itself with what the proxy saw of that page ([`crate::report`]), and `POST /render/recycle`,
 //!   which asks the browser's watchdog for a fresh browser on its control port and answers once
-//!   that browser answers (the worker asks before a page of another account and after a page
-//!   that carried a site's credentials): anything else is 404;
+//!   that browser answers (the worker asks before every page). The relay checks the browser it
+//!   then reaches is another one: the id in `/json/version` must have changed. Anything else is
+//!   404;
 //! - only with `Authorization: Bearer <relay token>` ([`Keys::verify_relay`], constant time):
 //!   otherwise 401;
 //!
@@ -182,9 +183,30 @@ impl Relay {
         self
     }
 
-    /// Asks the watchdog for a fresh browser and waits for its answer: `true` once the fresh
-    /// browser answers.
+    /// The id of the browser answering now (from its `/json/version`), if it answers.
+    async fn browser_id(&self) -> Option<String> {
+        let base = url::Url::parse(&format!("ws://{}", self.browser)).ok()?;
+        crate::cdp::browser_path(&base, "", self.limits.connect_timeout)
+            .await
+            .ok()
+    }
+
+    /// Asks the watchdog for a fresh browser and waits for its answer: `true` once the watchdog
+    /// says a fresh browser answers and the browser the relay reaches is indeed another one (its
+    /// id changed), so the watchdog's word alone is not enough.
     async fn recycle(&self) -> bool {
+        let before = self.browser_id().await;
+        if !self.ask_watchdog().await {
+            return false;
+        }
+        match self.browser_id().await {
+            Some(after) => before.as_deref() != Some(after.as_str()),
+            None => false,
+        }
+    }
+
+    /// The watchdog's answer to one recycle request: `true` for "ok".
+    async fn ask_watchdog(&self) -> bool {
         use tokio::io::AsyncReadExt;
         let Some(addr) = &self.control else {
             return false;

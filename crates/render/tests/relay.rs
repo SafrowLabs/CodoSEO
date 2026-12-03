@@ -236,13 +236,17 @@ async fn past_several_sessions_a_new_one_is_refused() {
 /// only once the watchdog says "ok"; without the token, or without a control port, nothing.
 #[tokio::test]
 async fn a_recycle_goes_to_the_watchdog_and_waits_for_it() {
-    let chrome = FakeChrome::start(FakePage::default()).await;
+    let chrome = Arc::new(FakeChrome::start(FakePage::default()).await);
     let keys = Keys::from_secret(SECRET).unwrap();
     // The watchdog: reads one line, takes a moment, answers ok.
     let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_addr = control.local_addr().unwrap();
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = Arc::clone(&asked);
+    // Whether the watchdog really restarts the browser (or only says it did).
+    let honest = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let is_honest = Arc::clone(&honest);
+    let browser = Arc::clone(&chrome);
     tokio::spawn(async move {
         while let Ok((mut s, _)) = control.accept().await {
             let mut buf = [0u8; 64];
@@ -251,6 +255,9 @@ async fn a_recycle_goes_to_the_watchdog_and_waits_for_it() {
                 .unwrap()
                 .push(String::from_utf8_lossy(&buf[..n]).into_owned());
             tokio::time::sleep(Duration::from_millis(300)).await;
+            if is_honest.load(std::sync::atomic::Ordering::SeqCst) {
+                browser.restart();
+            }
             let _ = s.write_all(b"ok\n").await;
         }
     });
@@ -285,6 +292,14 @@ async fn a_recycle_goes_to_the_watchdog_and_waits_for_it() {
         "waited for the watchdog"
     );
     assert_eq!(asked.lock().unwrap().as_slice(), ["recycle\n"]);
+    // A watchdog that says ok while the same browser still answers is not believed.
+    honest.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        codoseo_render::cdp::recycle(&base, &keys.relay_token(), Duration::from_secs(5))
+            .await
+            .is_err()
+    );
+    honest.store(true, std::sync::atomic::Ordering::SeqCst);
     // A GET is not a recycle.
     let get = ask(
         addr,

@@ -1,25 +1,27 @@
 #!/bin/bash
 # Runs headless Chromium for the rendered sample and keeps it answering.
 #
+# Two users. The container starts as root with only CAP_SETUID, CAP_SETGID and CAP_KILL; this
+# script at once drops to the supervisor's user (SUPERVISOR_UID), keeping just those three, and
+# runs the browser as another user (BROWSER_UID) with no capabilities at all. So code that
+# escapes the browser can't signal, trace or replace the supervisor or its socat listeners,
+# can't write the supervisor's state, and can't take over their ports.
+#
 # A page can lock the whole browser up (one that changes its title as fast as it can keeps the
 # browser process too busy to answer anything, for every client). The gateway can't fix that and
-# the worker can only give up on the page, so this script watches the browser from inside its own
-# container: every WATCHDOG_INTERVAL seconds it asks the DevTools endpoint for /json/version,
-# and after WATCHDOG_FAILURES answers in a row that don't come within WATCHDOG_TIMEOUT seconds it
-# kills the browser and starts a fresh one with an empty profile. No Docker socket and no restart
-# policy are involved, so it works the same under plain Docker Compose and Coolify.
+# the worker can only give up on the page, so the supervisor watches the browser from inside its
+# own container: every WATCHDOG_INTERVAL seconds it asks the DevTools endpoint for
+# /json/version, and after WATCHDOG_FAILURES answers in a row that don't come within
+# WATCHDOG_TIMEOUT seconds it kills every process of the browser's user (freezing them first, so
+# none can fork its way out) and starts a fresh browser with an empty profile. The worker also
+# asks for a fresh browser (through the gateway, on the control port) before every page. No Docker
+# socket and no restart policy are involved, so it works the same under plain Docker Compose and
+# Coolify.
 #
-# A restart kills every process in the container except this script, PID 1 and the two socat
-# listeners (with their own children), not only the browser's process group, so nothing a page
-# started can outlive the browser it came from. The worker also asks for a fresh browser (through
-# the gateway, on the control port) before a page of another account and after a page that
-# carried a site's credentials.
-#
-#   watchdog.sh            run the browser under the watchdog (the image's entrypoint)
+#   watchdog.sh            the image's entrypoint (as root: drops to the two users)
 #   watchdog.sh probe      one probe, exit 0 when the browser answered (the image's healthcheck)
-#   watchdog.sh recycle    ask the running watchdog for a fresh browser and wait until it
-#                          answers (what the control port runs for each connection; prints "ok"
-#                          or "failed")
+#   watchdog.sh recycle    one request from the control port: wait for a fresh browser and print
+#                          "ok" once it answered, or "failed"
 #
 # Settings (environment):
 #   RENDER_PROXY         the gateway's proxy the browser sends everything through, as
@@ -28,7 +30,8 @@
 #                        address may connect to DevTools and the control port
 #   RENDER_SANDBOX       on (default): Chromium's own sandbox, which needs the container's
 #                        seccomp profile to allow user namespaces (chrome-sandbox.json); off:
-#                        --no-sandbox (see docs/rendering.md)
+#                        --no-sandbox, with no isolation between accounts if a page exploits the
+#                        browser (not for a hosted multi-customer deployment)
 #   WATCHDOG_INTERVAL    seconds between probes (default 5)
 #   WATCHDOG_TIMEOUT     seconds a probe may take (default 5)
 #   WATCHDOG_FAILURES    failed probes in a row before a restart (default 3)
@@ -37,11 +40,14 @@
 
 set -u
 
+SUPERVISOR_UID=10001
+BROWSER_UID=10002
 DEVTOOLS_PORT=9223   # the browser's own, on loopback only
 PUBLIC_PORT=9222     # DevTools, forwarded by socat for the gateway
 CONTROL_PORT=9224    # recycle requests, from the gateway
-PROFILE=/tmp/profile
-REQUESTS=/tmp/recycle
+STATE=/tmp/supervisor        # the supervisor's own (mode 0700): recycle requests and answers
+BROWSER_HOME=/tmp/browser    # the browser's own (mode 0700): its profile
+PROFILE=$BROWSER_HOME/profile
 
 log() { echo "render-browser: $*" >&2; }
 
@@ -62,6 +68,16 @@ digits WATCHDOG_FAILURES "$FAILURES"
 digits RENDER_BROWSER_MAX_AGE_DAYS "$MAX_AGE"
 INTERVAL=$((10#$INTERVAL)) TIMEOUT=$((10#$TIMEOUT)) FAILURES=$((10#$FAILURES)) MAX_AGE=$((10#$MAX_AGE))
 
+# Runs a command as the browser's user with no capabilities at all.
+as_browser() {
+    setpriv --reuid="$BROWSER_UID" --regid="$BROWSER_UID" --clear-groups \
+        --inh-caps=-all --ambient-caps=-all "$@"
+}
+# Runs a command as the supervisor's user (unchanged) without its capabilities.
+uncapped() {
+    setpriv --inh-caps=-all --ambient-caps=-all "$@"
+}
+
 # One probe: GET /json/version on the browser's own port, answered 200 within TIMEOUT.
 probe() {
     timeout "$((TIMEOUT + 1))" bash -c '
@@ -78,14 +94,16 @@ probe)
     exit $?
     ;;
 recycle)
-    # One request from the control port: leave it for the supervisor and wait until a fresh
-    # browser answers (the supervisor removes the request then), at most 60 s.
+    # One request from the control port (run by socat as the supervisor's user, without its
+    # capabilities): leave it in the supervisor's own directory, where the browser's user can't
+    # write, and print the supervisor's answer once it has one (at most 60 s).
     IFS= read -r -t 5 _line || true
-    req="$REQUESTS/req.$$"
+    req="$STATE/req.$$"
     : > "$req" || { echo failed; exit 1; }
     for _ in $(seq 1 240); do
-        if [[ ! -e $req ]]; then
-            echo ok
+        if [[ -e $req.answer ]]; then
+            cat "$req.answer"
+            rm -f "$req.answer"
             exit 0
         fi
         sleep 0.25
@@ -94,8 +112,39 @@ recycle)
     echo failed
     exit 1
     ;;
+supervise)
+    ;;
+"")
+    # The entrypoint, as root: make each user's directory, then become the supervisor.
+    if [[ $(id -u) != 0 ]]; then
+        log "start the container as root with cap_add SETUID, SETGID and KILL (and every other capability dropped): this script drops to two unprivileged users at once"
+        exit 1
+    fi
+    uncapped_dir() {
+        setpriv --reuid="$1" --regid="$1" --clear-groups --inh-caps=-all --ambient-caps=-all \
+            mkdir -p -m 0700 "$2"
+    }
+    uncapped_dir "$SUPERVISOR_UID" "$STATE" || exit 1
+    uncapped_dir "$BROWSER_UID" "$BROWSER_HOME" || exit 1
+    # The three capabilities are made ambient, so the supervisor (a script) keeps them across the
+    # change of user. Everything it starts drops them (as_browser, uncapped). The bounding set
+    # is already just these three (cap_drop ALL, cap_add the three): changing it would need
+    # CAP_SETPCAP.
+    exec setpriv --reuid="$SUPERVISOR_UID" --regid="$SUPERVISOR_UID" --clear-groups \
+        --inh-caps=-all,+setuid,+setgid,+kill --ambient-caps=-all,+setuid,+setgid,+kill \
+        /watchdog.sh supervise
+    ;;
+*)
+    log "unknown command $1"
+    exit 1
+    ;;
 esac
 
+# The supervisor, as SUPERVISOR_UID with CAP_SETUID, CAP_SETGID and CAP_KILL.
+if [[ $(id -u) != "$SUPERVISOR_UID" ]]; then
+    log "the supervisor must run as $SUPERVISOR_UID"
+    exit 1
+fi
 if [[ -z ${RENDER_PROXY:-} ]]; then
     log "RENDER_PROXY is not set (http://host:port of the render gateway's proxy)"
     exit 1
@@ -119,7 +168,7 @@ fi
 # The browser's version and age, at start and once a day.
 PINNED=${RENDER_BROWSER_PINNED:-}
 BUILT=$(cat /etc/render-browser-built 2>/dev/null || echo unknown)
-VERSION=$(/headless-shell/headless-shell --version 2>/dev/null | head -1)
+VERSION=$(as_browser /headless-shell/headless-shell --version 2>/dev/null | head -1)
 age_check() {
     local days=""
     if [[ $PINNED =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
@@ -163,7 +212,6 @@ FLAGS=(
 case ${RENDER_SANDBOX:-on} in
 on) ;;
 off)
-    log "RENDER_SANDBOX=off: running without Chromium's sandbox"
     FLAGS+=(--no-sandbox)
     ;;
 *)
@@ -171,6 +219,11 @@ off)
     exit 1
     ;;
 esac
+sandbox_warning() {
+    if [[ ${RENDER_SANDBOX:-on} == off ]]; then
+        log "WARNING: RENDER_SANDBOX=off: Chromium runs without its sandbox. A page that exploits the browser is not kept from the next account's pages. Not for a hosted multi-customer deployment."
+    fi
+}
 EXTRA=()
 if [[ -n ${RENDER_BROWSER_FLAGS:-} ]]; then
     read -r -a EXTRA <<< "$RENDER_BROWSER_FLAGS"
@@ -179,9 +232,9 @@ fi
 SOCAT_PIDS=()
 start_listeners() {
     local range="range=$GATEWAY_IP/32"
-    socat "TCP4-LISTEN:$PUBLIC_PORT,fork,reuseaddr,$range" "TCP4:127.0.0.1:$DEVTOOLS_PORT" &
+    uncapped socat "TCP4-LISTEN:$PUBLIC_PORT,fork,reuseaddr,$range" "TCP4:127.0.0.1:$DEVTOOLS_PORT" &
     SOCAT_PIDS=($!)
-    socat "TCP4-LISTEN:$CONTROL_PORT,fork,reuseaddr,$range" "EXEC:/watchdog.sh recycle" &
+    uncapped socat "TCP4-LISTEN:$CONTROL_PORT,fork,reuseaddr,$range" "EXEC:/watchdog.sh recycle" &
     SOCAT_PIDS+=($!)
     log "DevTools (:$PUBLIC_PORT) and control (:$CONTROL_PORT) open to $GATEWAY_IP only"
 }
@@ -190,56 +243,66 @@ stop_listeners() {
     wait "${SOCAT_PIDS[@]}" 2>/dev/null
     SOCAT_PIDS=()
 }
-
-# The parent of a process, from /proc (the image has no ps).
-parent_of() {
-    local stat
-    stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
-    stat=${stat##*) }
-    read -r _state ppid _rest <<< "$stat"
-    echo "$ppid"
+# Both listeners alive, the supervisor's own children, running as the supervisor's user.
+listeners_ok() {
+    local p ppid uid
+    (( ${#SOCAT_PIDS[@]} == 2 )) || return 1
+    for p in "${SOCAT_PIDS[@]}"; do
+        ppid=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null) || return 1
+        uid=$(awk '/^Uid:/ { print $2 }' "/proc/$p/status" 2>/dev/null) || return 1
+        [[ $ppid == "$$" && $uid == "$SUPERVISOR_UID" ]] || return 1
+    done
 }
 
-# Kills every process but this script, PID 1 (the init Docker adds) and the socat listeners
-# with their descendants (a DevTools forward or a recycle request in progress). A process that
-# left the browser's process group, or became a child of PID 1, goes too.
-kill_others() {
-    local keep=" 1 $$ $BASHPID ${SOCAT_PIDS[*]} " roots=" ${SOCAT_PIDS[*]} " changed=1 p pp
-    while (( changed )); do
-        changed=0
-        for p in /proc/[0-9]*; do
-            p=${p#/proc/}
-            [[ $keep == *" $p "* ]] && continue
-            pp=$(parent_of "$p") || continue
-            if [[ $roots == *" $pp "* ]]; then
-                keep+="$p "
-                roots+="$p "
-                changed=1
-            fi
-        done
+# The processes of the browser's user (any of their real, effective or saved ids).
+browser_pids() {
+    local f
+    for f in /proc/[0-9]*/status; do
+        awk -v u="$BROWSER_UID" '/^Uid:/ { if ($2 == u || $3 == u || $4 == u) found = 1 } END { exit !found }' "$f" 2>/dev/null &&
+            { f=${f#/proc/}; echo "${f%/status}"; }
     done
-    for p in /proc/[0-9]*; do
-        p=${p#/proc/}
-        [[ $keep == *" $p "* ]] || kill -KILL "$p" 2>/dev/null
+}
+
+# Kills every process of the browser's user: freezes them all, again and again until a pass
+# finds none still running (so none can fork its way out between passes), then kills them.
+kill_browser_user() {
+    local pass p found stopped=()
+    for pass in $(seq 1 50); do
+        found=0
+        for p in $(browser_pids); do
+            if [[ $(awk '/^State:/ { print $2 }' "/proc/$p/status" 2>/dev/null) != T ]]; then
+                kill -STOP "$p" 2>/dev/null && found=1
+            fi
+            stopped+=("$p")
+        done
+        (( found == 0 )) && break
+    done
+    for p in $(browser_pids) "${stopped[@]}"; do
+        kill -KILL "$p" 2>/dev/null
     done
 }
 
 stop() {
     log "stopping"
     stop_listeners
-    kill_others
+    kill_browser_user
     exit 0
 }
 trap stop TERM INT
 
 child=0
+started=0
+# Starts a fresh browser (as the browser's user, with an empty profile) and waits up to 30 s
+# for it to answer: 0 once it answers.
 start_browser() {
-    rm -rf "$PROFILE"
+    sandbox_warning
     started=$(date +%s)
-    setsid /headless-shell/headless-shell "${FLAGS[@]}" "${EXTRA[@]}" about:blank &
+    setsid setpriv --reuid="$BROWSER_UID" --regid="$BROWSER_UID" --clear-groups \
+        --inh-caps=-all --ambient-caps=-all \
+        env HOME="$BROWSER_HOME" bash -c 'rm -rf "$1"; shift; exec "$@"' _ "$PROFILE" \
+        /headless-shell/headless-shell "${FLAGS[@]}" "${EXTRA[@]}" about:blank &
     child=$!
     log "browser started (pid $child, restarts so far $restarts)"
-    # Up to 30 s to come up.
     for _ in $(seq 1 120); do
         probe && return 0
         kill -0 "$child" 2>/dev/null || return 1
@@ -248,8 +311,7 @@ start_browser() {
     return 1
 }
 
-mkdir -p "$REQUESTS"
-rm -f "$REQUESTS"/req.*
+rm -f "$STATE"/req.*
 start_listeners
 
 restarts=0
@@ -262,7 +324,10 @@ while true; do
     while kill -0 "$child" 2>/dev/null; do
         sleep 0.25
         shopt -s nullglob
-        pending=("$REQUESTS"/req.*)
+        pending=()
+        for f in "$STATE"/req.*; do
+            [[ $f == *.answer* ]] || pending+=("$f")
+        done
         shopt -u nullglob
         if (( ${#pending[@]} > 0 )); then
             log "fresh browser requested"
@@ -281,10 +346,11 @@ while true; do
                 break
             fi
         fi
-        # The gateway's address can change when it restarts: listen for its new one.
+        # The gateway's address can change when it restarts, and a listener can die: listen
+        # again, for the gateway's current address.
         ip=$(gateway_ip)
-        if [[ -n $ip && $ip != "$GATEWAY_IP" ]]; then
-            GATEWAY_IP=$ip
+        if [[ -n $ip && $ip != "$GATEWAY_IP" ]] || ! listeners_ok; then
+            [[ -n $ip ]] && GATEWAY_IP=$ip
             stop_listeners
             start_listeners
         fi
@@ -302,12 +368,15 @@ while true; do
     else
         quick_exits=0
     fi
-    kill_others
+    kill_browser_user
     wait "$child" 2>/dev/null
     restarts=$((restarts + 1))
-    start_browser
-    # A recycle is answered once the fresh browser answers.
-    if (( ${#pending[@]} > 0 )); then
-        rm -f "${pending[@]}"
-    fi
+    if start_browser; then answer=ok; else answer=failed; fi
+    # Each request gets the answer: "ok" only when the fresh browser answered.
+    for f in "${pending[@]}"; do
+        if [[ -e $f ]]; then
+            echo "$answer" > "$f.answer.tmp" && mv "$f.answer.tmp" "$f.answer"
+            rm -f "$f"
+        fi
+    done
 done

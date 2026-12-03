@@ -246,6 +246,11 @@ struct PageEnd {
     /// The renderer itself was unavailable (the browser or its proxy): no fault of the page,
     /// which goes back to the queue.
     unavailable: bool,
+    /// The gateway explained the trouble as its own resolver failing while this page's names
+    /// were looked up: the page goes back, but the loop does not back off for everyone, and the
+    /// page counts toward its sample's breaker (a hostile page could otherwise pause rendering
+    /// for every account).
+    explained: bool,
 }
 
 fn failed(reason: impl Into<String>) -> PageEnd {
@@ -255,6 +260,7 @@ fn failed(reason: impl Into<String>) -> PageEnd {
         },
         lockup: false,
         unavailable: false,
+        explained: false,
     }
 }
 
@@ -379,11 +385,6 @@ pub enum Step {
 /// workers and restarts (the breaker, a page's unavailable count) is kept in the database.
 pub struct RenderState {
     access: AccessCache,
-    /// The account of the page the browser rendered last, and whether that page carried the
-    /// site's credentials. `None`: unknown (the worker just started, or the page was dropped).
-    last: Option<(Uuid, bool)>,
-    /// Whether the page being rendered carried its site's credentials (set by `render_one`).
-    carried: bool,
 }
 
 impl Default for RenderState {
@@ -392,8 +393,6 @@ impl Default for RenderState {
             access: AccessCache {
                 entries: HashMap::new(),
             },
-            last: None,
-            carried: false,
         }
     }
 }
@@ -433,10 +432,10 @@ pub async fn render_once(
         store::stop_at(pool, page.sample_id, page.n, worker_id, store::PLAN_REASON).await?;
         return Ok(Step::Rendered);
     }
-    // A fresh browser (a new process, an empty profile) before a page of another account than
-    // the last one rendered, and after a page that carried a site's credentials: nothing one
-    // account's page left in the browser meets another's.
-    if needs_fresh_browser(state.last.take(), page.account_id) {
+    // A fresh browser (a new process, an empty profile) before every page: the browser is shared
+    // by every worker, so no worker knows what the last page in it was, and nothing one page
+    // (or account) left in it may meet the next. No fresh browser, no render.
+    {
         let asked = Instant::now();
         let recycled = tokio::select! {
             r = codoseo_render::cdp::recycle(&settings.cdp, &settings.relay_token, RECYCLE_TIMEOUT) => r,
@@ -473,7 +472,6 @@ pub async fn render_once(
         }
     };
     let started = Instant::now();
-    state.carried = false;
     // The page in its own bounded, panic-proof turn: a page that takes too long, or makes the
     // extractor or the comparison panic, ends as a failed page and the loop goes on.
     let work = async {
@@ -504,16 +502,23 @@ pub async fn render_once(
             return Ok(Step::Dropped);
         }
     };
-    state.last = Some((page.account_id, state.carried));
     if end.unavailable {
-        return Ok(
-            match store::give_back(pool, page.sample_id, page.n, worker_id).await? {
-                // Back in the queue: the loop backs off before the browser is tried again.
-                store::GiveBack::Queued => Step::Unavailable,
-                // Failed for good, or no longer ours: no reason to wait longer next time.
-                store::GiveBack::Failed | store::GiveBack::Gone => Step::Rendered,
-            },
-        );
+        let given = store::give_back(pool, page.sample_id, page.n, worker_id).await?;
+        if end.explained {
+            // Explained by the page's own report: no backoff for everyone, and it counts toward
+            // the sample's breaker.
+            if store::add_lockup(pool, page.sample_id).await? >= BREAKER_LOCKUPS {
+                tracing::warn!(sample = %page.sample_id, "render: stopping the sample after repeated lockups");
+                store::stop(pool, page.sample_id, store::STOPPED_REASON).await?;
+            }
+            return Ok(Step::Rendered);
+        }
+        return Ok(match given {
+            // Back in the queue: the loop backs off before the browser is tried again.
+            store::GiveBack::Queued => Step::Unavailable,
+            // Failed for good, or no longer ours: no reason to wait longer next time.
+            store::GiveBack::Failed | store::GiveBack::Gone => Step::Rendered,
+        });
     }
     tracing::info!(
         sample = %page.sample_id,
@@ -537,12 +542,6 @@ pub async fn render_once(
         return Ok(Step::Unavailable);
     }
     Ok(Step::Rendered)
-}
-
-/// Whether the browser must be recycled before a page of `account`, given the last page it
-/// rendered (its account, and whether it carried a site's credentials).
-fn needs_fresh_browser(last: Option<(Uuid, bool)>, account: Uuid) -> bool {
-    !matches!(last, Some((a, false)) if a == account)
 }
 
 /// Keeps the claimed page's heartbeat going; returns once the page is no longer this worker's
@@ -727,8 +726,6 @@ async fn render_one(
     let (user, pass) = settings.keys.sign(&claims);
     let mut opts = RenderOptions::new(url.clone(), settings.proxy.clone(), user, pass);
     opts.site = SiteRequests::new(&site_access, scope, robots(site_access.ignore_robots));
-    // The browser is recycled after a page that carried the site's credentials.
-    state.carried = !site_access.credentials.is_empty();
     let rendered = match render(cdp, &opts).await {
         Ok(r) => r,
         Err(e) => {
@@ -777,6 +774,7 @@ async fn render_one(
         },
         lockup: false,
         unavailable: false,
+        explained: false,
     }
 }
 
@@ -816,6 +814,10 @@ fn proxy_outcome(
         Ok(r) if r.timed_out > 0 => lockup("The page's server did not answer in time"),
         Ok(r) if r.unreachable > 0 => lockup("The page's server could not be reached"),
         Ok(r) if r.refused > 0 => failed("The page leads to an address the renderer doesn't reach"),
+        Ok(r) if r.lookup_failed > 0 => PageEnd {
+            explained: true,
+            ..unavailable(format!("{e}; the gateway's resolver failed"))
+        },
         Ok(_) => unavailable(e),
     }
 }
@@ -978,26 +980,18 @@ mod tests {
                 busy: 1,
                 ..PageReport::default()
             },
-            // The gateway's resolver failing is not the page's doing.
-            PageReport {
-                lookup_failed: 2,
-                ..PageReport::default()
-            },
         ] {
             assert!(end(r).unavailable, "{r:?}");
+            assert!(!end(r).explained, "{r:?}");
         }
         assert!(proxy_outcome(Err(CdpError::Connect("refused".into())), &e).unavailable);
-    }
-
-    #[test]
-    fn the_browser_is_fresh_for_each_account_and_after_credentials() {
-        let a = Uuid::new_v4();
-        let b = Uuid::new_v4();
-        // Unknown (just started, or the last page was dropped): fresh.
-        assert!(needs_fresh_browser(None, a));
-        assert!(!needs_fresh_browser(Some((a, false)), a));
-        assert!(needs_fresh_browser(Some((b, false)), a));
-        assert!(needs_fresh_browser(Some((a, true)), a));
+        // The gateway's resolver failing (its known-good name too): given back, explained, so
+        // no backoff for everyone and counted toward the breaker.
+        let x = end(PageReport {
+            lookup_failed: 2,
+            ..PageReport::default()
+        });
+        assert!(x.unavailable && x.explained);
     }
 
     #[test]

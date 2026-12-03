@@ -145,6 +145,16 @@ pub struct Guard<L: Lookup + Clone> {
 }
 
 impl<L: Lookup + Clone> Guard<L> {
+    /// Whether the gateway's own resolver answers for `name` (a name known to resolve) within
+    /// [`LOOKUP_TIMEOUT`]: a failed lookup of a page's name is the gateway's trouble only if this
+    /// fails too.
+    pub async fn resolver_answers(&self, name: &str) -> bool {
+        matches!(
+            tokio::time::timeout(LOOKUP_TIMEOUT, self.lookup.lookup(name)).await,
+            Ok(Ok(addrs)) if !addrs.is_empty()
+        )
+    }
+
     pub fn new(cfg: GuardConfig, lookup: L) -> Guard<L> {
         Guard {
             lookup,

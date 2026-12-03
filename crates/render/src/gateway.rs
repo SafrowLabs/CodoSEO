@@ -16,6 +16,9 @@
 //!   there; anything else, unset included, is the strict cloud policy. (The worker reads unset
 //!   as self-hosted; the gateway errs the other way, since it exists for the hosted app.)
 //! - `BASE_URL`: its host is never reached by name.
+//! - `CODOSEO_RENDER_PROBE_NAME`: a name known to resolve (default: `BASE_URL`'s host; `none`:
+//!   no probe). When a page's name can't be looked up, the gateway looks this one up: if it
+//!   resolves, the failure is the page's, otherwise the gateway's resolver is in trouble.
 //! - `CODOSEO_RENDER_DENY`: more addresses or ranges never reached, comma-separated (the origin
 //!   server's public address); a denied IPv4 address is denied in its IPv6 spellings too.
 //!   Required in the cloud policy, where `none` says there is nothing to list.
@@ -98,6 +101,8 @@ pub struct GatewayConfig {
     pub keys: Keys,
     pub browser: String,
     pub control: String,
+    /// A name known to resolve, for telling the gateway's resolver trouble from a page's.
+    pub probe_name: Option<String>,
     pub proxy_bind: Bind,
     pub relay_bind: Bind,
     pub policy: AddressPolicy,
@@ -145,14 +150,24 @@ impl GatewayConfig {
                     .map_or(browser.as_str(), |(h, _)| h)
             ),
         };
+        let base_url = var("BASE_URL");
+        let probe_name = match var("CODOSEO_RENDER_PROBE_NAME") {
+            Some(n) if n.eq_ignore_ascii_case("none") => None,
+            Some(n) => Some(n),
+            None => base_url
+                .as_deref()
+                .and_then(|b| url::Url::parse(b).ok())
+                .and_then(|u| u.host_str().map(str::to_owned)),
+        };
         Ok(GatewayConfig {
             keys,
             browser,
             control,
+            probe_name,
             proxy_bind: bind("CODOSEO_RENDER_PROXY_BIND", "0.0.0.0:3128")?,
             relay_bind: bind("CODOSEO_RENDER_RELAY_BIND", "127.0.0.1:9223")?,
             policy,
-            base_url: var("BASE_URL"),
+            base_url,
             cdp_sessions: match var("CODOSEO_RENDER_CDP_SESSIONS") {
                 None => 1,
                 Some(n) => n
@@ -275,6 +290,12 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
         browser,
         own,
     };
+    if cfg.policy == AddressPolicy::Public && cfg.deny.is_empty() {
+        tracing::warn!(
+            "render gateway: CODOSEO_RENDER_DENY is none in the cloud policy: pages can reach this \
+             server's own public addresses; list them unless the server truly has none"
+        );
+    }
     let guard_cfg = GuardConfig::new(cfg.policy, cfg.base_url.as_deref(), never.all());
     tracing::info!(never = ?never.all(), "render gateway: addresses never reached");
     let refresher = {
@@ -302,12 +323,10 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
         })
     };
     let guard = Guard::new(guard_cfg, SystemLookup);
-    let proxy = Arc::new(Proxy::new(
-        guard,
-        cfg.keys.clone(),
-        TcpConnect,
-        ProxyLimits::default(),
-    ));
+    let proxy = Arc::new(
+        Proxy::new(guard, cfg.keys.clone(), TcpConnect, ProxyLimits::default())
+            .with_probe_name(cfg.probe_name.clone()),
+    );
     let relay = Arc::new(
         Relay::new(
             cfg.keys,
@@ -378,6 +397,15 @@ mod tests {
         assert!(cfg.deny.is_empty());
         assert_eq!(cfg.cdp_sessions, 1);
         assert_eq!(cfg.control, "chrome:9224");
+        assert_eq!(cfg.probe_name, None);
+        let probed = GatewayConfig::from_vars(vars(&[
+            ("CODOSEO_RENDER_TOKEN", &secret),
+            ("CODOSEO_RENDER_CHROME", "chrome:9222"),
+            ("CODOSEO_RENDER_DENY", "none"),
+            ("BASE_URL", "https://app.example.com/"),
+        ]))
+        .unwrap();
+        assert_eq!(probed.probe_name.as_deref(), Some("app.example.com"));
         let selfhost = GatewayConfig::from_vars(vars(&[
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),

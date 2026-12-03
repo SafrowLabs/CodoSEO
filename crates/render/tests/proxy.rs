@@ -1011,3 +1011,82 @@ async fn a_page_can_not_make_a_name_fail_for_other_pages() {
         "looked up anew for another page"
     );
 }
+
+/// `servfail.test` fails the way a resolver answering SERVFAIL does; `probe.test` (the gateway's
+/// known-good name) resolves unless the resolver is down.
+#[derive(Clone)]
+struct ServfailLookup {
+    resolver_down: bool,
+}
+
+impl Lookup for ServfailLookup {
+    fn lookup(
+        &self,
+        host: &str,
+    ) -> impl std::future::Future<Output = io::Result<Vec<IpAddr>>> + Send {
+        let r = if host == "probe.test" && !self.resolver_down {
+            Ok(vec![PUBLIC.parse().unwrap()])
+        } else {
+            Err(io::Error::other(
+                "failed to lookup address information: Temporary failure in name resolution",
+            ))
+        };
+        async move { r }
+    }
+}
+
+/// A page's name that can't be looked up is the page's doing when the gateway's own resolver
+/// answers for a known-good name, and the gateway's trouble only when it doesn't.
+#[tokio::test]
+async fn a_failed_lookup_is_the_pages_unless_the_gateways_resolver_fails_too() {
+    for resolver_down in [false, true] {
+        let (server, _heads) = upstream().await;
+        let keys = Keys::from_secret(SECRET).unwrap();
+        let guard = Guard::new(
+            GuardConfig::new(AddressPolicy::Public, None, Vec::new()),
+            ServfailLookup { resolver_down },
+        );
+        let proxy = Arc::new(
+            Proxy::new(
+                guard,
+                keys.clone(),
+                FakeConnect {
+                    server,
+                    asked: Arc::new(Mutex::new(Vec::new())),
+                },
+                limits(),
+            )
+            .with_probe_name(Some("probe.test".into())),
+        );
+        let reports = proxy.reports();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        tokio::spawn(proxy.serve(listener, stop.clone()));
+        let c = claims("servfail");
+        let (u, p) = keys.sign(&c);
+        let auth = format!(
+            "Proxy-Authorization: Basic {}\r\n",
+            base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                format!("{u}:{p}")
+            )
+        );
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            format!("CONNECT servfail.test:443 HTTP/1.1\r\nHost: servfail.test:443\r\n{auth}\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let answer = read_all(&mut s).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        let r = reports.get(&codoseo_render::report::key(&c.page, c.expires));
+        if resolver_down {
+            assert_eq!((r.lookup_failed, r.refused), (1, 0), "{r:?}");
+        } else {
+            assert_eq!((r.lookup_failed, r.refused), (0, 1), "{r:?}");
+        }
+        stop.cancel();
+    }
+}

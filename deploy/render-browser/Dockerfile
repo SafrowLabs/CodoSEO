@@ -18,8 +18,10 @@ COPY --chmod=0755 watchdog.sh /watchdog.sh
 COPY --chmod=0755 render-isolation-check /usr/local/bin/render-isolation-check
 RUN date -u +%Y-%m-%d > /etc/render-browser-built
 
-# No account of its own: the browser runs as nobody, with HOME on the tmpfs at /tmp.
-USER 65534:65534
+# Starts as root with only CAP_SETUID, CAP_SETGID and CAP_KILL (compose.render.yml): the
+# entrypoint drops at once to the supervisor's user (10001) and runs the browser as another
+# (10002) with no capabilities at all. Neither has an account; their homes are on the tmpfs.
+USER 0:0
 ENV HOME=/tmp
 
 # DevTools and the recycle control port, for the gateway only (the browser listens on loopback;

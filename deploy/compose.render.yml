@@ -13,7 +13,8 @@
 #             `render` network only, which is internal: no route out, no route to the app or
 #             Postgres. Its one way out is the gateway's proxy. DevTools and the control port
 #             accept the gateway's address only. After deploying, run
-#             `docker compose exec browser render-isolation-check <server's public IPs>`.
+#             `docker compose exec browser render-isolation-check --public <server's public IPs>
+#             --services <app containers' IPs>`.
 #   gateway   the app image in the `render-gateway` role. On both networks: its proxy listens
 #             on the render network only (alias `render-proxy`), its CDP relay on the app's
 #             network only (alias `render-relay`), so the worker reaches the browser through the
@@ -49,8 +50,9 @@ services:
     restart: unless-stopped
     environment:
       RENDER_PROXY: http://render-proxy:3128
-      # on: Chromium's sandbox (needs the seccomp profile below). off: --no-sandbox, only if
-      # the profile can't be applied (docs/rendering.md).
+      # on: Chromium's sandbox (needs the seccomp profile below). off: --no-sandbox. With it off
+      # there is no isolation between accounts if a page exploits the browser: not for a
+      # hosted multi-customer deployment (docs/rendering.md).
       RENDER_SANDBOX: ${RENDER_SANDBOX:-on}
     # Reaps the browser's orphans; the watchdog kills every process but itself on a restart.
     init: true
@@ -63,8 +65,13 @@ services:
     tmpfs:
       - /tmp:size=512m,mode=1777
     shm_size: 64m
-    user: "65534:65534"
+    # Starts as root with only these three capabilities: the entrypoint drops at once to the
+    # supervisor's user (10001, keeping them to start, watch and kill the browser) and runs
+    # the browser as another user (10002) with none, so escaped code can't touch the
+    # supervisor or its listeners.
+    user: "0:0"
     cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
     security_opt:
       - no-new-privileges:true
       # Docker's default profile (moby/profiles) plus clone, unshare, setns and chroot, which
