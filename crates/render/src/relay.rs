@@ -10,6 +10,7 @@
 //! - only with `Authorization: Bearer <relay token>` ([`Keys::verify_relay`], constant time):
 //!   otherwise 401;
 //!
+//! and at most [`RelayLimits::max_cdp_sessions`] DevTools sessions at once (409 past that);
 //! then the head goes on to the browser without the `Authorization` header and with
 //! `Host: localhost` (the DevTools server refuses other host names), and bytes flow both ways
 //! until either side closes or the connection idles for [`RelayLimits::idle`].
@@ -32,6 +33,11 @@ use crate::token::Keys;
 pub struct RelayLimits {
     /// Authenticated sessions.
     pub max_clients: usize,
+    /// DevTools websocket sessions at once (`/devtools/browser/...`): one by default, since
+    /// renders sharing a browser share its process too (a page that floods it, by changing its
+    /// title as fast as it can, slows every render in that browser). Run more browsers for more
+    /// renders at once.
+    pub max_cdp_sessions: usize,
     /// Connections still showing the token, overall and per peer address.
     pub max_pre_auth: usize,
     pub max_pre_auth_per_peer: u32,
@@ -46,6 +52,7 @@ impl Default for RelayLimits {
     fn default() -> RelayLimits {
         RelayLimits {
             max_clients: 16,
+            max_cdp_sessions: 1,
             max_pre_auth: 32,
             max_pre_auth_per_peer: 4,
             max_head: 8 * 1024,
@@ -63,6 +70,7 @@ pub struct Relay {
     browser: String,
     limits: RelayLimits,
     admission: Arc<Admission>,
+    cdp_sessions: Arc<tokio::sync::Semaphore>,
 }
 
 fn answer(code: u16, reason: &str) -> Vec<u8> {
@@ -106,6 +114,7 @@ impl Relay {
         Relay {
             keys,
             browser,
+            cdp_sessions: Arc::new(tokio::sync::Semaphore::new(limits.max_cdp_sessions)),
             admission: Admission::new(Slots {
                 pre_auth: limits.max_pre_auth,
                 pre_auth_per_peer: limits.max_pre_auth_per_peer,
@@ -161,6 +170,19 @@ impl Relay {
             let _ = client.write_all(&answer(404, "Not Found")).await;
             return;
         }
+        // A DevTools session holds one of the few CDP slots for as long as it lasts.
+        let _cdp = if head.target.starts_with("/devtools/browser/") {
+            match Arc::clone(&self.cdp_sessions).try_acquire_owned() {
+                Ok(p) => Some(p),
+                Err(_) => {
+                    tracing::warn!(%peer, "render relay: the browser already has its session");
+                    let _ = client.write_all(&answer(409, "Conflict")).await;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let upstream = tokio::time::timeout(
             self.limits.connect_timeout,
             TcpStream::connect(self.browser.as_str()),

@@ -170,3 +170,25 @@ async fn clients_that_never_send_a_head_cannot_lock_the_worker_out() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn one_devtools_session_at_a_time_by_default() {
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let (addr, keys, _stop) = relay(&chrome).await;
+    let base = Url::parse(&format!("ws://{addr}")).unwrap();
+    let first = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    let second = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5)).await;
+    assert!(
+        second.is_err(),
+        "a second session is refused while the first lasts"
+    );
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
+            .await
+            .is_ok()
+    );
+}

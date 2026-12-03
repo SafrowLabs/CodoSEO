@@ -1,10 +1,15 @@
 //! A small Chrome DevTools Protocol client over one websocket (through the gateway's relay).
 //!
 //! - Messages are capped at [`MAX_MESSAGE`] bytes: a larger one ends the connection. Only a
-//!   reply to a command we sent may be that large (the snapshot); an event larger than
-//!   [`MAX_EVENT_BYTES`] is never parsed into a value: a paused request or a challenge that big
-//!   reaches its queue as [`OVERSIZED_REQUEST`] or [`OVERSIZED_AUTH`] with its request ID only
-//!   (so the renderer can fail it), and any other is dropped.
+//!   reply to a command we sent may be that large (the snapshot). An event is queued as text
+//!   and parsed only when taken. One larger than [`MAX_EVENT_BYTES`] is never queued as it is:
+//!   a paused request with a large body is queued without the body (see
+//!   [`MAX_LARGE_EVENT_BYTES`]); one that is still too large, or a challenge that big, reaches
+//!   its queue as [`OVERSIZED_REQUEST`] or [`OVERSIZED_AUTH`] with its request ID only (so the
+//!   renderer can fail it); any other is dropped.
+//! - A target attached paused (`Target.attachedToTarget` with `waitingForDebugger`) whose
+//!   session no queue takes is let run and detached by the reader itself, so a connection that
+//!   is not rendering never holds a target paused.
 //! - Every command has a timeout ([`Cdp::call_timeout`]); its reply is matched by ID, and a reply
 //!   nobody waits for is not parsed.
 //! - Events go to the queue their session is routed to (`None` for the browser's own; several
@@ -33,8 +38,14 @@ use url::Url;
 
 /// Largest message accepted from the browser (a command's reply: the snapshot).
 pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
-/// Largest event parsed.
+/// Largest event queued as received. A larger `Fetch.requestPaused` (a request with a large
+/// body: Chrome sends the body with the event) is queued without its body, so long as its URL
+/// and headers are small (see [`MAX_LARGE_EVENT_BYTES`]).
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+/// Largest `Fetch.requestPaused` read at all (to take its URL and headers out of it); past
+/// this, or with a URL past `MAX_URL_LEN` or headers past [`MAX_EVENT_BYTES`], it becomes an
+/// [`OVERSIZED_REQUEST`] and is failed.
+pub const MAX_LARGE_EVENT_BYTES: usize = 4 * 1024 * 1024;
 /// Events queued per queue.
 pub const EVENT_QUEUE: usize = 1024;
 /// Bytes of events (as received) queued per queue.
@@ -69,14 +80,20 @@ pub struct Event {
     pub params: Value,
     /// The session it came from (`None`: the browser's own).
     pub session: Option<String>,
-    /// Its size as received, given back to its queue's byte count when it is taken.
-    size: usize,
+}
+
+/// An event as queued: its text, parsed only when it is taken (so the queue's byte count is
+/// what it really holds).
+struct Queued {
+    method: String,
+    session: Option<String>,
+    raw: String,
 }
 
 /// A queue's sending side and its counters, shared by every session routed to it.
 #[derive(Clone)]
 struct Route {
-    tx: mpsc::Sender<Event>,
+    tx: mpsc::Sender<Queued>,
     overflowed: Arc<AtomicBool>,
     bytes: Arc<AtomicUsize>,
 }
@@ -107,16 +124,24 @@ impl Drop for Cdp {
 
 /// An event queue.
 pub struct Events {
-    rx: mpsc::Receiver<Event>,
+    rx: mpsc::Receiver<Queued>,
     route: Route,
 }
 
 impl Events {
     /// The next event; `None` once the connection closed.
     pub async fn recv(&mut self) -> Option<Event> {
-        let ev = self.rx.recv().await?;
-        self.route.bytes.fetch_sub(ev.size, Ordering::Relaxed);
-        Some(ev)
+        let q = self.rx.recv().await?;
+        self.route.bytes.fetch_sub(q.raw.len(), Ordering::Relaxed);
+        let params = serde_json::from_str::<Value>(&q.raw)
+            .ok()
+            .and_then(|mut v| v.get_mut("params").map(Value::take))
+            .unwrap_or(Value::Null);
+        Some(Event {
+            method: q.method,
+            params,
+            session: q.session,
+        })
     }
 
     /// The browser sent more events than the queue holds: some were lost.
@@ -271,7 +296,10 @@ impl Cdp {
             }
         });
         let reader_shared = Arc::clone(&shared);
+        let reader_out = out.clone();
         let reader = tokio::spawn(async move {
+            // IDs for the reader's own commands (never waited for), apart from `call`'s.
+            let mut own_id = u64::MAX / 2;
             while let Some(msg) = stream.next().await {
                 let Ok(msg) = msg else { break };
                 let text = match &msg {
@@ -279,7 +307,34 @@ impl Cdp {
                     Message::Close(_) => break,
                     _ => continue,
                 };
-                dispatch(&reader_shared, text);
+                if let Some(child) = dispatch(&reader_shared, text) {
+                    // A target attached paused that no render takes: let it run and let go.
+                    for (method, params, session) in [
+                        (
+                            "Runtime.runIfWaitingForDebugger",
+                            json!({}),
+                            Some(child.clone()),
+                        ),
+                        (
+                            "Target.detachFromTarget",
+                            json!({ "sessionId": child }),
+                            None,
+                        ),
+                    ] {
+                        own_id += 1;
+                        let mut msg = json!({ "id": own_id, "method": method, "params": params });
+                        if let Some(s) = session {
+                            msg["sessionId"] = Value::String(s);
+                        }
+                        if reader_out
+                            .send(Message::text(msg.to_string()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
             }
             close(&reader_shared);
         });
@@ -339,15 +394,47 @@ impl Cdp {
         lock(&self.shared.routes).remove(&session_key(session));
     }
 
-    /// Sends a command without waiting for (or reading) its reply: for clean-up where nobody
-    /// can wait, such as a render dropped half-way.
-    pub fn send_nowait(&self, session: Option<&str>, method: &str, params: Value) {
+    /// Sends a command without waiting for (or reading) its reply. Waits for room to send it, so
+    /// it is never silently lost.
+    pub async fn send(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<(), CdpError> {
+        self.out
+            .send(self.command(session, method, params))
+            .await
+            .map_err(|_| CdpError::Closed)
+    }
+
+    /// [`Cdp::send`] from where nothing can wait (a render dropped half-way): if the command
+    /// can't be queued at once, the whole connection is closed instead, which disposes of every
+    /// browser context it created.
+    pub fn send_or_close(&self, session: Option<&str>, method: &str, params: Value) {
+        if self
+            .out
+            .try_send(self.command(session, method, params))
+            .is_err()
+        {
+            self.close();
+        }
+    }
+
+    /// Ends the connection.
+    pub fn close(&self) {
+        self.writer.abort();
+        self.reader.abort();
+        close(&self.shared);
+    }
+
+    fn command(&self, session: Option<&str>, method: &str, params: Value) -> Message {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut msg = json!({ "id": id, "method": method, "params": params });
         if let Some(s) = session {
             msg["sessionId"] = Value::String(s.to_owned());
         }
-        let _ = self.out.try_send(Message::text(msg.to_string()));
+        Message::text(msg.to_string())
     }
 
     /// Sends `method` and waits for its result, at most [`Cdp::call_timeout`].
@@ -435,14 +522,81 @@ struct RequestIdOnly<'a> {
     request_id: Option<Cow<'a, str>>,
 }
 
-fn dispatch(shared: &Shared, text: &str) {
-    let Ok(env) = serde_json::from_str::<Envelope<'_>>(text) else {
-        return;
-    };
+/// What the renderer reads of a large `Fetch.requestPaused`: everything but the request body,
+/// which is skipped unread.
+#[derive(Deserialize)]
+struct LargePaused<'a> {
+    #[serde(borrow)]
+    params: LargePausedParams<'a>,
+}
+
+#[derive(Deserialize)]
+struct LargePausedParams<'a> {
+    #[serde(borrow, rename = "requestId")]
+    request_id: Cow<'a, str>,
+    #[serde(borrow)]
+    request: LargeRequest<'a>,
+    #[serde(borrow, rename = "resourceType", default)]
+    resource_type: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "frameId", default)]
+    frame_id: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "redirectedRequestId", default)]
+    redirected_request_id: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct LargeRequest<'a> {
+    #[serde(borrow)]
+    url: Cow<'a, str>,
+    #[serde(borrow, default)]
+    method: Option<Cow<'a, str>>,
+    #[serde(default)]
+    headers: serde_json::Map<String, Value>,
+}
+
+/// An unrouted `Target.attachedToTarget`: the child's session, and whether it waits.
+#[derive(Deserialize)]
+struct Attached<'a> {
+    #[serde(borrow)]
+    params: AttachedParams<'a>,
+}
+
+#[derive(Deserialize)]
+struct AttachedParams<'a> {
+    #[serde(borrow, rename = "sessionId")]
+    session_id: Cow<'a, str>,
+    #[serde(rename = "waitingForDebugger", default)]
+    waiting: bool,
+}
+
+/// A large `Fetch.requestPaused` without its body, or `None` when even that is too large.
+fn without_body(text: &str) -> Option<String> {
+    if text.len() > MAX_LARGE_EVENT_BYTES {
+        return None;
+    }
+    let p = serde_json::from_str::<LargePaused<'_>>(text).ok()?.params;
+    if p.request.url.len() > codoseo_core::url::MAX_URL_LEN {
+        return None;
+    }
+    let lite = json!({
+        "params": {
+            "requestId": p.request_id,
+            "request": { "url": p.request.url, "method": p.request.method, "headers": p.request.headers },
+            "resourceType": p.resource_type,
+            "frameId": p.frame_id,
+            "redirectedRequestId": p.redirected_request_id,
+        }
+    })
+    .to_string();
+    (lite.len() <= MAX_EVENT_BYTES).then_some(lite)
+}
+
+/// Queues one message's event, or hands a reply to its caller. Returns the session of a target
+/// that was attached paused but that no queue takes (to be let run).
+fn dispatch(shared: &Shared, text: &str) -> Option<String> {
+    let env = serde_json::from_str::<Envelope<'_>>(text).ok()?;
     if let Some(id) = env.id {
-        let Some(tx) = lock(&shared.pending).remove(&id) else {
-            return;
-        };
+        let tx = lock(&shared.pending).remove(&id)?;
         let r = match serde_json::from_str::<Value>(text) {
             Ok(v) => match v.get("error") {
                 Some(e) => Err(CdpError::Protocol {
@@ -459,60 +613,78 @@ fn dispatch(shared: &Shared, text: &str) {
             Err(_) => Err(CdpError::Closed),
         };
         let _ = tx.send(r);
-        return;
+        return None;
     }
-    let Some(method) = env.method else { return };
+    let method = env.method?;
     let session = env.session_id.map(Cow::into_owned);
-    let route = {
-        let routes = lock(&shared.routes);
-        match routes.get(session.as_deref().unwrap_or("")) {
-            Some(r) => r.clone(),
-            None => return,
+    let route = lock(&shared.routes)
+        .get(session.as_deref().unwrap_or(""))
+        .cloned();
+    let Some(route) = route else {
+        if method == "Target.attachedToTarget" && text.len() <= MAX_EVENT_BYTES {
+            let a = serde_json::from_str::<Attached<'_>>(text).ok()?.params;
+            return a.waiting.then(|| a.session_id.into_owned());
         }
+        return None;
     };
     if route.overflowed.load(Ordering::Relaxed) {
-        return;
+        return None;
     }
-    let size = text.len();
-    let event = if size > MAX_EVENT_BYTES {
-        let stand_in = match method.as_ref() {
-            "Fetch.requestPaused" => OVERSIZED_REQUEST,
-            "Fetch.authRequired" => OVERSIZED_AUTH,
-            _ => return,
-        };
-        let id = serde_json::from_str::<OversizedParams<'_>>(text)
-            .ok()
-            .and_then(|o| o.params)
-            .and_then(|p| p.request_id)
-            .map(|id| id.chars().take(128).collect::<String>())
-            .unwrap_or_default();
-        Event {
-            method: stand_in.to_owned(),
-            params: json!({ "requestId": id }),
-            session,
-            size: 0,
-        }
+    let raw = if text.len() <= MAX_EVENT_BYTES {
+        text.to_owned()
     } else {
-        let Ok(v) = serde_json::from_str::<Value>(text) else {
-            return;
+        let lite = match method.as_ref() {
+            "Fetch.requestPaused" => without_body(text),
+            "Fetch.authRequired" => None,
+            _ => return None,
         };
-        Event {
-            method: method.into_owned(),
-            params: v.get("params").cloned().unwrap_or(Value::Null),
-            session,
-            size,
+        match lite {
+            Some(l) => l,
+            None => {
+                let stand_in = if method == "Fetch.authRequired" {
+                    OVERSIZED_AUTH
+                } else {
+                    OVERSIZED_REQUEST
+                };
+                let id = serde_json::from_str::<OversizedParams<'_>>(text)
+                    .ok()
+                    .and_then(|o| o.params)
+                    .and_then(|p| p.request_id)
+                    .map(|id| id.chars().take(128).collect::<String>())
+                    .unwrap_or_default();
+                return queue(
+                    &route,
+                    Queued {
+                        method: stand_in.to_owned(),
+                        session,
+                        raw: json!({ "params": { "requestId": id } }).to_string(),
+                    },
+                );
+            }
         }
     };
-    let size = event.size;
+    queue(
+        &route,
+        Queued {
+            method: method.into_owned(),
+            session,
+            raw,
+        },
+    )
+}
+
+fn queue(route: &Route, q: Queued) -> Option<String> {
+    let size = q.raw.len();
     if route.bytes.load(Ordering::Relaxed) + size > MAX_QUEUE_BYTES {
         route.overflowed.store(true, Ordering::Relaxed);
-        return;
+        return None;
     }
     route.bytes.fetch_add(size, Ordering::Relaxed);
-    if route.tx.try_send(event).is_err() {
+    if route.tx.try_send(q).is_err() {
         route.bytes.fetch_sub(size, Ordering::Relaxed);
         route.overflowed.store(true, Ordering::Relaxed);
     }
+    None
 }
 
 fn close(shared: &Shared) {

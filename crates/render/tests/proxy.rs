@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use codoseo_core::crawl::AddressPolicy;
 use codoseo_crawler::guard::Lookup;
-use codoseo_render::guard::{Guard, GuardConfig};
+use codoseo_render::guard::{Cidr, Guard, GuardConfig};
 use codoseo_render::proxy::{Connect, Proxy, ProxyLimits};
 use codoseo_render::token::{Claims, ExtraPort, Keys};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -105,6 +105,12 @@ async fn upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\nKeep-Alive: timeout=60\r\nProxy-Connection: keep-alive\r\n\r\nok"
                     } else if first.contains(" /407 ") {
                         b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"evil\"\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                    } else if first.contains(" /many ") {
+                        let many: String = (0..100).map(|i| format!("X-H{i}: v\r\n")).collect();
+                        let answer =
+                            format!("HTTP/1.1 200 OK\r\n{many}Content-Length: 2\r\n\r\nok");
+                        let _ = s.write_all(answer.as_bytes()).await;
+                        return;
                     } else if first.contains(" /100 ") {
                         b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
                     } else {
@@ -173,7 +179,11 @@ async fn harness_with(
     let connected = Arc::new(Mutex::new(Vec::new()));
     let keys = Keys::from_secret(SECRET).unwrap();
     let guard = Guard::new(
-        GuardConfig::new(policy, Some("https://codoseo.com/"), never),
+        GuardConfig::new(
+            policy,
+            Some("https://codoseo.com/"),
+            never.into_iter().map(Cidr::host).collect(),
+        ),
         lookup.clone(),
     );
     let proxy = Arc::new(Proxy::new(
@@ -813,16 +823,18 @@ impl Lookup for HangingLookup {
 }
 
 #[tokio::test]
-async fn hanging_lookups_hold_their_slot_until_done() {
+async fn hanging_lookups_are_capped_per_page_and_not_repeated() {
     let lookup = HangingLookup::default();
     let guard = Arc::new(Guard::new(
         GuardConfig::new(AddressPolicy::Public, None, Vec::new()),
         lookup.clone(),
     ));
-    let tries: Vec<_> = (0..40)
+    // One page asks for ten names that never resolve, another page for two.
+    let tries: Vec<_> = (0..12)
         .map(|i| {
             let g = Arc::clone(&guard);
-            tokio::spawn(async move { g.admit(&format!("slow{i}.test:443"), None).await })
+            let page = if i < 10 { "hostile" } else { "other" };
+            tokio::spawn(async move { g.admit_for(page, &format!("slow{i}.test:443"), None).await })
         })
         .collect();
     for t in tries {
@@ -831,11 +843,21 @@ async fn hanging_lookups_hold_their_slot_until_done() {
             Err(codoseo_render::guard::Refusal::Lookup)
         );
     }
-    // Only as many lookups ever started as there are slots: the timed-out ones still hold
-    // theirs, so the rest waited and gave up without starting another.
+    // The hostile page started only its own few lookups; the other page still got its two.
     assert_eq!(
         *lookup.0.lock().unwrap(),
-        codoseo_render::guard::MAX_LOOKUPS as u32
+        codoseo_render::guard::MAX_LOOKUPS_PER_PAGE as u32 + 2
+    );
+    // A name that timed out is refused at once for a while, without another lookup.
+    let started = std::time::Instant::now();
+    assert_eq!(
+        guard.admit_for("third", "slow10.test:443", None).await,
+        Err(codoseo_render::guard::Refusal::Lookup)
+    );
+    assert!(started.elapsed() < Duration::from_millis(100));
+    assert_eq!(
+        *lookup.0.lock().unwrap(),
+        codoseo_render::guard::MAX_LOOKUPS_PER_PAGE as u32 + 2
     );
 }
 
@@ -844,7 +866,7 @@ async fn the_never_list_can_change_while_the_gateway_runs() {
     let cfg = GuardConfig::new(AddressPolicy::AllowPrivate, None, Vec::new());
     let guard = Guard::new(cfg.clone(), FakeLookup::default());
     assert!(guard.admit("10.0.0.5:443", None).await.is_ok());
-    cfg.set_never(vec!["10.0.0.5".parse().unwrap()]);
+    cfg.set_never(vec![Cidr::parse("10.0.0.0/29").unwrap()]);
     assert_eq!(
         guard.admit("10.0.0.5:443", None).await,
         Err(codoseo_render::guard::Refusal::Blocked)
@@ -865,4 +887,46 @@ async fn a_page_signed_again_starts_its_own_counts() {
     // The same page ID with a new credential (a retry) has its own count.
     c.expires += 1;
     assert_eq!(h.connect("site.test:443", &c).await.1, 200);
+}
+
+#[tokio::test]
+async fn a_page_can_not_hold_more_than_its_share_of_connections_at_once() {
+    let l = ProxyLimits {
+        max_open_per_page: 2,
+        ..limits()
+    };
+    let h = harness_with(
+        FakeLookup::default().with("site.test", &[&[PUBLIC]]),
+        AddressPolicy::Public,
+        Vec::new(),
+        l,
+    )
+    .await;
+    let c = claims("busy");
+    let (a, one) = h.connect("site.test:443", &c).await;
+    let (_b, two) = h.connect("site.test:443", &c).await;
+    assert_eq!((one, two), (200, 200));
+    assert_eq!(h.connect("site.test:443", &c).await.1, 429);
+    // Another page is not held up.
+    assert_eq!(h.connect("site.test:443", &claims("calm")).await.1, 200);
+    // Once one closes, the page may open another.
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.connect("site.test:443", &c).await.1, 200);
+}
+
+#[tokio::test]
+async fn an_answer_with_many_headers_comes_through() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let mut s = TcpStream::connect(h.proxy).await.unwrap();
+    s.write_all(get(&h, "http://site.test/many").as_bytes())
+        .await
+        .unwrap();
+    let answer = read_all(&mut s).await;
+    assert!(
+        answer.starts_with("HTTP/1.1 200"),
+        "{}",
+        &answer[..answer.len().min(200)]
+    );
+    assert!(answer.contains("X-H99: v"));
 }

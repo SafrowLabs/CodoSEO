@@ -12,7 +12,7 @@
 //! | 3. Our own host | the host (lowercase, trailing dot and leading `www.` aside) is one of ours (`BASE_URL`'s) | `OwnHost` |
 //! | 4. Name | `localhost` or a name under `.localhost` | `Blocked` |
 //! | 5. IP literal | see step 7, for the literal itself (the URL parser reads `127.1`, `0x7f.0.0.1`, `2130706433` and `[::ffff:127.0.0.1]` as the addresses they are) | `Blocked` |
-//! | 6. Resolve | the lookup fails, takes longer than [`LOOKUP_TIMEOUT`], or waits that long for one of [`MAX_LOOKUPS`] slots | `Lookup` |
+//! | 6. Resolve | the lookup fails or takes longer than [`LOOKUP_TIMEOUT`] (the name is then refused for [`NEGATIVE_TTL`]), or waits that long for one of the page's [`MAX_LOOKUPS_PER_PAGE`] or all pages' [`MAX_LOOKUPS`] slots | `Lookup` |
 //! | 7. Every resolved address | in the cloud ([`AddressPolicy::Public`]): `codoseo_crawler::guard::is_blocked` (private, loopback, link-local and cloud metadata, CGNAT, documentation, multicast, reserved, and the IPv4 embedded in mapped, compatible, NAT64 and 6to4 IPv6); always: loopback, unspecified, and the addresses in `never` (the browser's, the gateway's own, and `CODOSEO_RENDER_DENY`, kept fresh by the gateway) | dropped from the answer |
 //! | 8. | no address is left | `Blocked` |
 //!
@@ -26,8 +26,9 @@
 //! those are shared with many other sites, which would then never render; the origin server's
 //! own public address belongs in `CODOSEO_RENDER_DENY` instead.
 
-use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, RwLock};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use codoseo_core::crawl::AddressPolicy;
@@ -41,9 +42,15 @@ use crate::token::ExtraPort;
 pub const MAX_AUTHORITY_LEN: usize = 300;
 /// Longest a name lookup may take.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
-/// Name lookups running at once. A lookup that times out keeps its slot until the resolver
-/// thread it runs on is done, so slow lookups can't pile up threads.
-pub const MAX_LOOKUPS: usize = 32;
+/// Name lookups running at once, all pages together. A lookup that times out keeps its slot
+/// until the resolver thread it runs on is done, so slow lookups can't pile up threads.
+pub const MAX_LOOKUPS: usize = 128;
+/// Name lookups one page (one credential) may have running at once.
+pub const MAX_LOOKUPS_PER_PAGE: usize = 4;
+/// How long a name whose lookup timed out is refused without being looked up again.
+pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
+/// Names remembered as timed out, at most.
+const MAX_NEGATIVE: usize = 4096;
 
 /// Why a connection was refused. The proxy answers 403 for each and logs the reason.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -68,14 +75,14 @@ pub struct GuardConfig {
     /// `www.`.
     pub own_hosts: Vec<String>,
     /// Addresses never reached whatever the policy: the browser's own address, the gateway's
-    /// own, and any the operator lists (`CODOSEO_RENDER_DENY`). Shared, so the gateway can
-    /// refresh it while it runs.
-    never: Arc<RwLock<Vec<IpAddr>>>,
+    /// own, and any the operator lists (`CODOSEO_RENDER_DENY`, ranges allowed). Shared, so the
+    /// gateway can refresh it while it runs.
+    never: Arc<RwLock<Vec<Cidr>>>,
 }
 
 impl GuardConfig {
     /// The config for `policy`, refusing the host of `base_url` (if it parses) and `never`.
-    pub fn new(policy: AddressPolicy, base_url: Option<&str>, never: Vec<IpAddr>) -> GuardConfig {
+    pub fn new(policy: AddressPolicy, base_url: Option<&str>, never: Vec<Cidr>) -> GuardConfig {
         let own_hosts = base_url
             .and_then(|b| Url::parse(b).ok())
             .and_then(|u| u.host_str().map(name_key))
@@ -90,12 +97,12 @@ impl GuardConfig {
     }
 
     /// Replaces the never-reached addresses.
-    pub fn set_never(&self, never: Vec<IpAddr>) {
+    pub fn set_never(&self, never: Vec<Cidr>) {
         *self.never.write().unwrap_or_else(|p| p.into_inner()) = never;
     }
 
     /// The never-reached addresses now.
-    pub fn never(&self) -> Vec<IpAddr> {
+    pub fn never(&self) -> Vec<Cidr> {
         self.never.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
@@ -105,6 +112,8 @@ pub struct Guard<L: Lookup + Clone> {
     cfg: GuardConfig,
     lookup: L,
     lookups: Arc<Semaphore>,
+    per_page: Mutex<HashMap<String, Arc<Semaphore>>>,
+    timed_out: Arc<Mutex<HashMap<String, tokio::time::Instant>>>,
 }
 
 impl<L: Lookup + Clone> Guard<L> {
@@ -113,6 +122,8 @@ impl<L: Lookup + Clone> Guard<L> {
             lookup,
             cfg,
             lookups: Arc::new(Semaphore::new(MAX_LOOKUPS)),
+            per_page: Mutex::new(HashMap::new()),
+            timed_out: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -127,13 +138,35 @@ impl<L: Lookup + Clone> Guard<L> {
         authority: &str,
         extra: Option<&ExtraPort>,
     ) -> Result<SocketAddr, Refusal> {
+        self.admit_for("", authority, extra).await
+    }
+
+    /// [`Guard::admit`] for one page (its credential), whose lookups count against its own
+    /// [`MAX_LOOKUPS_PER_PAGE`].
+    pub async fn admit_for(
+        &self,
+        page: &str,
+        authority: &str,
+        extra: Option<&ExtraPort>,
+    ) -> Result<SocketAddr, Refusal> {
         let (host, port) = parse_authority(authority)?;
-        self.admit_host(host, port, extra).await
+        self.admit_host_for(page, host, port, extra).await
     }
 
     /// [`Guard::admit`] for a host already read (from a plain `http://` request URL).
     pub async fn admit_host(
         &self,
+        host: Host<String>,
+        port: u16,
+        extra: Option<&ExtraPort>,
+    ) -> Result<SocketAddr, Refusal> {
+        self.admit_host_for("", host, port, extra).await
+    }
+
+    /// [`Guard::admit_host`] for one page.
+    pub async fn admit_host_for(
+        &self,
+        page: &str,
         host: Host<String>,
         port: u16,
         extra: Option<&ExtraPort>,
@@ -144,7 +177,7 @@ impl<L: Lookup + Clone> Guard<L> {
         let ip = match host {
             Host::Ipv4(v4) => IpAddr::V4(v4),
             Host::Ipv6(v6) => IpAddr::V6(v6),
-            Host::Domain(name) => return self.admit_name(&name, port).await,
+            Host::Domain(name) => return self.admit_name(page, &name, port).await,
         };
         if self.ip_allowed(ip) {
             Ok(SocketAddr::new(ip, port))
@@ -153,7 +186,7 @@ impl<L: Lookup + Clone> Guard<L> {
         }
     }
 
-    async fn admit_name(&self, name: &str, port: u16) -> Result<SocketAddr, Refusal> {
+    async fn admit_name(&self, page: &str, name: &str, port: u16) -> Result<SocketAddr, Refusal> {
         let key = name_key(name);
         if self.cfg.own_hosts.contains(&key) {
             return Err(Refusal::OwnHost);
@@ -162,7 +195,7 @@ impl<L: Lookup + Clone> Guard<L> {
         if bare == "localhost" || bare.ends_with(".localhost") {
             return Err(Refusal::Blocked);
         }
-        let addrs = self.resolve(name).await?;
+        let addrs = self.resolve(page, name).await?;
         addrs
             .into_iter()
             .find(|ip| self.ip_allowed(*ip))
@@ -171,36 +204,79 @@ impl<L: Lookup + Clone> Guard<L> {
     }
 
     /// Step 6: the name's addresses (in the cloud, through the crawler's `GuardedResolver`,
-    /// which already drops blocked ones). The lookup runs in a task of its own that holds one
-    /// of [`MAX_LOOKUPS`] slots until it is done, even after [`LOOKUP_TIMEOUT`] gave up on it.
-    async fn resolve(&self, name: &str) -> Result<Vec<IpAddr>, Refusal> {
-        let wait = tokio::time::Instant::now() + LOOKUP_TIMEOUT;
+    /// which already drops blocked ones).
+    ///
+    /// The lookup runs in a task of its own that holds a slot of the page's
+    /// ([`MAX_LOOKUPS_PER_PAGE`]) and one of all pages' ([`MAX_LOOKUPS`]) until it is done, even
+    /// after [`LOOKUP_TIMEOUT`] gave up on it; a name that timed out is refused for
+    /// [`NEGATIVE_TTL`] without a new lookup. So a page that asks for many names in a zone whose
+    /// servers never answer holds at most its own few slots, and only fresh names cost anything.
+    async fn resolve(&self, page: &str, name: &str) -> Result<Vec<IpAddr>, Refusal> {
+        let key = name.trim_end_matches('.').to_ascii_lowercase();
+        let now = tokio::time::Instant::now();
+        if lock(&self.timed_out)
+            .get(&key)
+            .is_some_and(|until| *until > now)
+        {
+            return Err(Refusal::Lookup);
+        }
+        let wait = now + LOOKUP_TIMEOUT;
+        let page_slots = {
+            let mut map = lock(&self.per_page);
+            if map.len() >= 4096 {
+                // Pages with no lookup running are forgotten.
+                map.retain(|_, s| s.available_permits() < MAX_LOOKUPS_PER_PAGE);
+            }
+            Arc::clone(
+                map.entry(page.to_owned())
+                    .or_insert_with(|| Arc::new(Semaphore::new(MAX_LOOKUPS_PER_PAGE))),
+            )
+        };
+        let page_permit = tokio::time::timeout_at(wait, page_slots.acquire_owned())
+            .await
+            .map_err(|_| Refusal::Lookup)?
+            .map_err(|_| Refusal::Lookup)?;
         let permit = tokio::time::timeout_at(wait, Arc::clone(&self.lookups).acquire_owned())
             .await
             .map_err(|_| Refusal::Lookup)?
             .map_err(|_| Refusal::Lookup)?;
         let lookup = self.lookup.clone();
         let policy = self.cfg.policy;
-        let name = name.to_owned();
+        let task_name = name.to_owned();
         let task = tokio::spawn(async move {
             let r = match policy {
                 AddressPolicy::Public => {
-                    match GuardedResolver::new(lookup).lookup_checked(&name).await {
+                    match GuardedResolver::new(lookup)
+                        .lookup_checked(&task_name)
+                        .await
+                    {
                         Ok(a) => Ok(a.into_iter().map(|a| a.ip()).collect()),
                         Err(GuardError::Lookup { .. }) => Err(Refusal::Lookup),
                         Err(_) => Err(Refusal::Blocked),
                     }
                 }
                 AddressPolicy::AllowPrivate => {
-                    lookup.lookup(&name).await.map_err(|_| Refusal::Lookup)
+                    lookup.lookup(&task_name).await.map_err(|_| Refusal::Lookup)
                 }
             };
             drop(permit);
+            drop(page_permit);
             r
         });
         match tokio::time::timeout_at(wait, task).await {
             Ok(Ok(r)) => r,
-            _ => Err(Refusal::Lookup),
+            Ok(Err(_)) => Err(Refusal::Lookup),
+            Err(_) => {
+                let mut cache = lock(&self.timed_out);
+                if cache.len() >= MAX_NEGATIVE {
+                    let now = tokio::time::Instant::now();
+                    cache.retain(|_, until| *until > now);
+                }
+                if cache.len() < MAX_NEGATIVE {
+                    cache.insert(key, tokio::time::Instant::now() + NEGATIVE_TTL);
+                }
+                Err(Refusal::Lookup)
+            }
         }
     }
 
@@ -210,13 +286,10 @@ impl<L: Lookup + Clone> Guard<L> {
         if canonical.is_loopback() || canonical.is_unspecified() {
             return false;
         }
-        if self
-            .cfg
-            .never
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
+        let never = self.cfg.never.read().unwrap_or_else(|p| p.into_inner());
+        if forms(ip)
             .iter()
-            .any(|n| canonical == self::canonical(*n))
+            .any(|f| never.iter().any(|n| n.contains(*f)))
         {
             return false;
         }
@@ -225,6 +298,113 @@ impl<L: Lookup + Clone> Guard<L> {
             AddressPolicy::AllowPrivate => true,
         }
     }
+}
+
+/// An address, or a range of them, never reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    net: IpAddr,
+    prefix: u8,
+}
+
+impl From<IpAddr> for Cidr {
+    fn from(ip: IpAddr) -> Cidr {
+        Cidr::host(ip)
+    }
+}
+
+impl Cidr {
+    /// One address.
+    pub fn host(ip: IpAddr) -> Cidr {
+        Cidr {
+            net: ip,
+            prefix: if ip.is_ipv4() { 32 } else { 128 },
+        }
+    }
+
+    /// `a.b.c.d`, `a.b.c.d/n`, an IPv6 address, or `x::/n`.
+    pub fn parse(s: &str) -> Option<Cidr> {
+        let s = s.trim();
+        let (ip, prefix) = match s.split_once('/') {
+            Some((ip, p)) => (ip.parse::<IpAddr>().ok()?, Some(p.parse::<u8>().ok()?)),
+            None => (s.parse::<IpAddr>().ok()?, None),
+        };
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(max);
+        if prefix > max {
+            return None;
+        }
+        Some(Cidr {
+            net: mask(ip, prefix),
+            prefix,
+        })
+    }
+
+    /// Whether `ip` is in the range (same family only).
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.net, ip) {
+            (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_)) => {
+                mask(ip, self.prefix) == self.net
+            }
+            _ => false,
+        }
+    }
+}
+
+fn mask(ip: IpAddr, prefix: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => {
+            let bits = u32::from(v4);
+            let m = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(prefix))
+            };
+            IpAddr::V4(Ipv4Addr::from(bits & m))
+        }
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6);
+            let m = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            IpAddr::V6(Ipv6Addr::from(bits & m))
+        }
+    }
+}
+
+/// Every address `ip` reaches as: itself, and the IPv4 address inside an IPv6 one (mapped,
+/// compatible, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`), so a denied IPv4 address is denied
+/// in each of those spellings too.
+pub fn forms(ip: IpAddr) -> Vec<IpAddr> {
+    let mut out = vec![ip];
+    if let IpAddr::V6(v6) = ip {
+        let s = v6.segments();
+        let tail = |hi: u16, lo: u16| {
+            IpAddr::V4(Ipv4Addr::new(
+                (hi >> 8) as u8,
+                hi as u8,
+                (lo >> 8) as u8,
+                lo as u8,
+            ))
+        };
+        if let Some(v4) = v6.to_ipv4_mapped() {
+            out.push(IpAddr::V4(v4));
+        } else if (s[..6].iter().all(|&x| x == 0) && !(s[6] == 0 && s[7] <= 1))
+            || (s[0] == 0x0064 && s[1] == 0xff9b && s[2..6].iter().all(|&x| x == 0))
+        {
+            // Compatible (`::a.b.c.d`) and NAT64 (`64:ff9b::/96`): the last 32 bits.
+            out.push(tail(s[6], s[7]));
+        } else if s[0] == 0x2002 {
+            out.push(tail(s[1], s[2]));
+        }
+    }
+    out
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// An IPv4-mapped IPv6 address as its IPv4 address; anything else as it is.
@@ -384,6 +564,33 @@ mod tests {
             parse_authority(&format!("{}.com:443", "a".repeat(400))),
             Err(Refusal::BadTarget)
         );
+    }
+
+    #[test]
+    fn deny_ranges_cover_every_spelling_of_an_address() {
+        let c = |s: &str| Cidr::parse(s).unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(c("203.0.113.0/24").contains(ip("203.0.113.77")));
+        assert!(!c("203.0.113.0/24").contains(ip("203.0.114.1")));
+        assert!(c("203.0.113.7").contains(ip("203.0.113.7")));
+        assert!(c("2001:db8::/32").contains(ip("2001:db8:1::5")));
+        assert!(!c("203.0.113.0/24").contains(ip("::ffff:203.0.113.7")));
+        assert_eq!(Cidr::parse("1.2.3.4/33"), None);
+        assert_eq!(Cidr::parse("nope"), None);
+        assert_eq!(c("10.1.2.3/8"), c("10.0.0.0/8"));
+        let denied = c("203.0.113.0/24");
+        for spelling in [
+            "203.0.113.7",
+            "::ffff:203.0.113.7",
+            "::203.0.113.7",
+            "64:ff9b::cb00:7107",
+            "2002:cb00:7107::1",
+        ] {
+            assert!(
+                forms(ip(spelling)).iter().any(|f| denied.contains(*f)),
+                "{spelling}"
+            );
+        }
     }
 
     #[test]

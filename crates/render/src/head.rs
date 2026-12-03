@@ -9,6 +9,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Most headers a request head may have.
 pub const MAX_HEADERS: usize = 64;
+/// Most headers a response head may have.
+pub const MAX_RESPONSE_HEADERS: usize = 128;
 
 /// A request head as read.
 #[derive(Debug, Clone)]
@@ -142,7 +144,7 @@ pub async fn read_response_head<S: AsyncRead + Unpin>(
     let read = async {
         let mut buf = vec![0u8; max];
         let (len, end) = fill_head(stream, &mut buf).await?;
-        let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+        let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
         let mut res = httparse::Response::new(&mut headers);
         match res.parse(&buf[..end]) {
             Ok(httparse::Status::Complete(at)) if at == end => Ok(ResponseHead {

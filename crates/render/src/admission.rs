@@ -69,11 +69,11 @@ impl Admission {
     pub fn enter(self: &Arc<Self>, peer: IpAddr) -> Option<PreAuth> {
         let permit = Arc::clone(&self.pre_auth).try_acquire_owned().ok()?;
         let mut map = self.per_peer.lock().unwrap_or_else(|p| p.into_inner());
-        let n = map.entry(peer).or_insert(0);
-        if *n >= self.per_peer_max {
+        // Checked before any entry is made, so a refused peer leaves none behind.
+        if map.get(&peer).copied().unwrap_or(0) >= self.per_peer_max {
             return None;
         }
-        *n += 1;
+        *map.entry(peer).or_insert(0) += 1;
         Some(PreAuth {
             _permit: permit,
             peer,
@@ -115,5 +115,16 @@ mod tests {
         assert!(a.authenticate(y1).is_some());
         drop(y2);
         assert!(a.enter(p1).is_some());
+    }
+
+    #[test]
+    fn a_refused_peer_leaves_no_entry() {
+        let a = Admission::new(Slots {
+            pre_auth: 3,
+            pre_auth_per_peer: 0,
+            sessions: 1,
+        });
+        assert!(a.enter("10.0.0.9".parse().unwrap()).is_none());
+        assert!(a.per_peer.lock().unwrap().is_empty());
     }
 }

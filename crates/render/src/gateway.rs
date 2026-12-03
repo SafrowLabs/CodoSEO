@@ -10,8 +10,11 @@
 //!   there; anything else, unset included, is the strict cloud policy. (The worker reads unset
 //!   as self-hosted; the gateway errs the other way, since it exists for the hosted app.)
 //! - `BASE_URL`: its host is never reached by name.
-//! - `CODOSEO_RENDER_DENY`: more addresses never reached, comma-separated (the origin server's
-//!   public address).
+//! - `CODOSEO_RENDER_DENY`: more addresses or ranges never reached, comma-separated (the origin
+//!   server's public address); a denied IPv4 address is denied in its IPv6 spellings too.
+//! - `CODOSEO_RENDER_CDP_SESSIONS`: DevTools sessions at once, 1 (the default) to 16. Renders
+//!   sharing a browser share its process, which a hostile page can load for all of them, so
+//!   more renders at once should mean more browsers, each with its own gateway.
 //!
 //! The browser's address (and this machine's own, from `/etc/hostname`) are resolved at start,
 //! which waits for the browser's name to resolve, and every 30 seconds after.
@@ -24,7 +27,7 @@ use codoseo_crawler::guard::SystemLookup;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::guard::{Guard, GuardConfig};
+use crate::guard::{Cidr, Guard, GuardConfig};
 use crate::proxy::{Proxy, ProxyLimits, TcpConnect};
 use crate::relay::{Relay, RelayLimits};
 use crate::token::Keys;
@@ -40,7 +43,10 @@ pub struct GatewayConfig {
     pub base_url: Option<String>,
     /// Addresses never reached besides the built-in ones (`CODOSEO_RENDER_DENY`): the origin
     /// server's own public address belongs here.
-    pub deny: Vec<IpAddr>,
+    pub deny: Vec<Cidr>,
+    /// DevTools sessions the relay lets in at once (`CODOSEO_RENDER_CDP_SESSIONS`, 1 to 16,
+    /// default 1): renders sharing a browser share its process.
+    pub cdp_sessions: usize,
 }
 
 impl GatewayConfig {
@@ -77,6 +83,14 @@ impl GatewayConfig {
             relay_bind: bind("CODOSEO_RENDER_RELAY_BIND", "127.0.0.1:9223")?,
             policy,
             base_url: var("BASE_URL"),
+            cdp_sessions: match var("CODOSEO_RENDER_CDP_SESSIONS") {
+                None => 1,
+                Some(n) => n
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=16).contains(n))
+                    .ok_or("CODOSEO_RENDER_CDP_SESSIONS must be a number from 1 to 16")?,
+            },
             deny: match var("CODOSEO_RENDER_DENY") {
                 None => Vec::new(),
                 Some(list) => list
@@ -84,8 +98,9 @@ impl GatewayConfig {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(|s| {
-                        s.parse::<IpAddr>()
-                            .map_err(|_| format!("CODOSEO_RENDER_DENY: {s} is not an IP address"))
+                        Cidr::parse(s).ok_or_else(|| {
+                            format!("CODOSEO_RENDER_DENY: {s} is not an IP address or range")
+                        })
                     })
                     .collect::<Result<_, _>>()?,
             },
@@ -127,22 +142,20 @@ fn own_hostname() -> Option<String> {
 /// addresses and this machine's own. The last two are resolved again on every refresh; a
 /// refresh that can't resolve keeps what it had.
 struct Never {
-    fixed: Vec<IpAddr>,
+    fixed: Vec<Cidr>,
     browser: Vec<IpAddr>,
     own: Vec<IpAddr>,
 }
 
 impl Never {
-    fn all(&self) -> Vec<IpAddr> {
-        let mut v: Vec<IpAddr> = self
-            .fixed
-            .iter()
-            .chain(&self.browser)
-            .chain(&self.own)
-            .copied()
-            .collect();
-        v.sort();
-        v.dedup();
+    fn all(&self) -> Vec<Cidr> {
+        let mut v: Vec<Cidr> = self.fixed.clone();
+        for ip in self.browser.iter().chain(&self.own) {
+            let c = Cidr::host(*ip);
+            if !v.contains(&c) {
+                v.push(c);
+            }
+        }
         v
     }
 }
@@ -167,7 +180,7 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
     let mut fixed = cfg.deny.clone();
     for bind in [cfg.proxy_bind, cfg.relay_bind] {
         if !bind.ip().is_unspecified() {
-            fixed.push(bind.ip());
+            fixed.push(Cidr::host(bind.ip()));
         }
     }
     let own = match own_hostname() {
@@ -212,7 +225,14 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
         TcpConnect,
         ProxyLimits::default(),
     ));
-    let relay = Arc::new(Relay::new(cfg.keys, cfg.browser, RelayLimits::default()));
+    let relay = Arc::new(Relay::new(
+        cfg.keys,
+        cfg.browser,
+        RelayLimits {
+            max_cdp_sessions: cfg.cdp_sessions,
+            ..RelayLimits::default()
+        },
+    ));
     let proxy_listener = TcpListener::bind(cfg.proxy_bind).await?;
     let relay_listener = TcpListener::bind(cfg.relay_bind).await?;
     tracing::info!(proxy = %cfg.proxy_bind, relay = %cfg.relay_bind, "render gateway listening");
@@ -257,15 +277,19 @@ mod tests {
         assert_eq!(cfg.proxy_bind, "0.0.0.0:3128".parse().unwrap());
         assert_eq!(cfg.relay_bind, "127.0.0.1:9223".parse().unwrap());
         assert!(cfg.deny.is_empty());
+        assert_eq!(cfg.cdp_sessions, 1);
         let selfhost = GatewayConfig::from_vars(vars(&[
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),
             ("CODOSEO_MODE", "selfhost"),
             ("CODOSEO_RENDER_PROXY_BIND", "127.0.0.1:1"),
-            ("CODOSEO_RENDER_DENY", "203.0.113.7, 2001:db8::1"),
+            (
+                "CODOSEO_RENDER_DENY",
+                "203.0.113.7, 2001:db8::/32, 198.51.100.0/24",
+            ),
         ]))
         .unwrap();
-        assert_eq!(selfhost.deny.len(), 2);
+        assert_eq!(selfhost.deny.len(), 3);
         assert_eq!(selfhost.policy, AddressPolicy::AllowPrivate);
         assert_eq!(selfhost.proxy_bind, "127.0.0.1:1".parse().unwrap());
         assert!(
@@ -284,5 +308,15 @@ mod tests {
             ]))
             .is_err()
         );
+        for bad in ["0", "17", "x"] {
+            assert!(
+                GatewayConfig::from_vars(vars(&[
+                    ("CODOSEO_RENDER_TOKEN", &secret),
+                    ("CODOSEO_RENDER_CHROME", "chrome:9222"),
+                    ("CODOSEO_RENDER_CDP_SESSIONS", bad),
+                ]))
+                .is_err()
+            );
+        }
     }
 }

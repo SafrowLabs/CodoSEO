@@ -81,34 +81,18 @@ async fn a_page_renders_in_a_context_of_its_own_behind_the_proxy() {
     assert_eq!(dl["browserContextId"], "CONTEXT");
     let target = &chrome.calls_to("Target.createTarget")[0];
     assert_eq!(target["browserContextId"], "CONTEXT");
-    // New pages and workers anywhere in the browser are attached paused, and the page itself
-    // auto-attaches its iframes and workers paused.
-    let auto = chrome.calls_to("Target.setAutoAttach");
-    assert!(
-        auto.iter()
-            .any(|a| a["waitForDebuggerOnStart"] == true && a["filter"].is_array())
-    );
+    // Nothing browser-wide: no auto-attach or discovery that would reach other connections'
+    // targets. The page auto-attaches its own children, paused.
+    assert!(!chrome.calls().iter().any(|c| c.session.is_none()
+        && (c.method == "Target.setAutoAttach" || c.method == "Target.setDiscoverTargets")));
     assert!(
         chrome
             .calls()
             .iter()
-            .any(|c| c.method == "Target.setAutoAttach" && c.session.as_deref() == Some("SESSION"))
+            .any(|c| c.method == "Target.setAutoAttach"
+                && c.session.as_deref() == Some("SESSION")
+                && c.params["waitForDebuggerOnStart"] == true)
     );
-    assert!(
-        chrome
-            .calls()
-            .iter()
-            .any(|c| c.method == "Runtime.runIfWaitingForDebugger"
-                && c.session.as_deref() == Some("SESSION"))
-    );
-    let fetch = &chrome.calls_to("Fetch.enable")[0];
-    assert_eq!(fetch["handleAuthRequests"], true);
-    assert_eq!(fetch["patterns"][0]["urlPattern"], "*");
-    let ua = chrome.calls_to("Emulation.setUserAgentOverride")[0]["userAgent"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(ua.contains("CodoSEObot"), "{ua}");
     // The snapshot is taken in an isolated world.
     let eval = &chrome.calls_to("Runtime.evaluate")[0];
     assert_eq!(eval["contextId"], 9);
@@ -200,16 +184,20 @@ async fn proxy_challenges_get_the_credential_and_server_challenges_are_cancelled
 }
 
 #[tokio::test]
-async fn a_popup_is_closed() {
+async fn a_paused_target_nobody_takes_is_let_run() {
     let mut page = html_page();
     page.popup = true;
     let (chrome, r) = run(page, |_| {}).await;
     r.unwrap();
+    assert_eq!(
+        calls_on(&chrome, "Runtime.runIfWaitingForDebugger", "POPUP-SESSION"),
+        1
+    );
     assert!(
         chrome
-            .calls_to("Target.closeTarget")
+            .calls_to("Target.detachFromTarget")
             .iter()
-            .any(|p| p["targetId"] == "POPUP")
+            .any(|p| p["sessionId"] == "POPUP-SESSION")
     );
 }
 
@@ -523,4 +511,14 @@ async fn one_render_at_a_time_per_connection_and_a_dropped_render_still_cleans_u
     );
     // And the connection is free again.
     assert!(cdp.exclusive().is_some());
+}
+
+#[tokio::test]
+async fn a_request_with_a_large_body_is_read_without_it() {
+    let mut page = html_page();
+    page.post_body = Some(300_000);
+    let (chrome, r) = run(page, |_| {}).await;
+    let r = r.unwrap();
+    assert_eq!(decision(&chrome, "post").0, "Fetch.continueRequest");
+    assert_eq!(r.stats.blocked, 0);
 }

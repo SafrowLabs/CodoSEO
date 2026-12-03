@@ -12,7 +12,8 @@
 //!    request line: 400, since the browser tunnels those).
 //! 4. A valid page credential in `Proxy-Authorization` ([`crate::token`]); none, forged or
 //!    expired: 407.
-//! 5. The page's connection cap and byte budget ([`crate::token::Claims`]); spent: 429.
+//! 5. The page's connection cap and byte budget ([`crate::token::Claims`]), and at most
+//!    [`ProxyLimits::max_open_per_page`] of its connections open at once; past either: 429.
 //! 6. [`Guard::admit`] (every address decision, see [`crate::guard`]); refused: 403.
 //! 7. A connection to exactly the address the guard returned, within
 //!    [`ProxyLimits::connect_timeout`]; failed: 502.
@@ -30,6 +31,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -44,6 +46,9 @@ use crate::guard::{Guard, Refusal};
 use crate::head::{HeadError, RequestHead, read_head, read_response_head};
 use crate::pipe::{Budget, PipeLimits, pipe};
 use crate::token::{Claims, Keys, basic_credentials};
+
+/// Largest response head read from an origin.
+pub const MAX_RESPONSE_HEAD: usize = 64 * 1024;
 
 /// The proxy's own limits.
 #[derive(Debug, Clone)]
@@ -65,6 +70,9 @@ pub struct ProxyLimits {
     pub idle: Duration,
     /// Pages tracked at once (their connection counts and budgets).
     pub max_pages: usize,
+    /// Connections one page (one credential) may have open at once, so a few pages can't take
+    /// every session slot.
+    pub max_open_per_page: u32,
 }
 
 impl Default for ProxyLimits {
@@ -78,6 +86,7 @@ impl Default for ProxyLimits {
             connect_timeout: Duration::from_secs(10),
             idle: Duration::from_secs(30),
             max_pages: 1024,
+            max_open_per_page: 32,
         }
     }
 }
@@ -101,7 +110,18 @@ impl Connect for TcpConnect {
 struct PageUse {
     budget: Arc<Budget>,
     opened: u32,
+    /// Connections open now.
+    open_now: Arc<AtomicU32>,
     expires: u64,
+}
+
+/// One open connection of a page; counted down when dropped.
+struct OpenConn(Arc<AtomicU32>);
+
+impl Drop for OpenConn {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// The proxy.
@@ -241,8 +261,9 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             return;
         };
 
-        let Some(budget) = self.open(&claims) else {
-            tracing::info!(page = %claims.page, "render proxy: page over its connection cap");
+        let page_key = format!("{}.{}", claims.page, claims.expires);
+        let Some((budget, _open)) = self.open(&claims) else {
+            tracing::info!(page = %claims.page, "render proxy: page over its connection caps");
             let _ = client
                 .write_all(&status(429, "Too Many Requests", ""))
                 .await;
@@ -250,11 +271,15 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
         };
 
         let admitted = match &kind {
-            Kind::Tunnel(authority) => self.guard.admit(authority, claims.port.as_ref()).await,
+            Kind::Tunnel(authority) => {
+                self.guard
+                    .admit_for(&page_key, authority, claims.port.as_ref())
+                    .await
+            }
             Kind::Plain(url) => match (url.host(), url.port_or_known_default()) {
                 (Some(host), Some(port)) => {
                     self.guard
-                        .admit_host(host.to_owned(), port, claims.port.as_ref())
+                        .admit_host_for(&page_key, host.to_owned(), port, claims.port.as_ref())
                         .await
                 }
                 _ => Err(Refusal::BadTarget),
@@ -359,7 +384,7 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             left -= n as u64;
         }
 
-        let answer = read_response_head(upstream, self.limits.max_head, self.limits.idle)
+        let answer = read_response_head(upstream, MAX_RESPONSE_HEAD, self.limits.idle)
             .await
             .map_err(|_| 502u16)?;
         // A proxy challenge from an origin must never reach the browser (it would answer with
@@ -445,7 +470,7 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
 
     /// Counts a new connection for the page; `None` when it is over its cap, or when too many
     /// pages are tracked to take a new one.
-    fn open(&self, claims: &Claims) -> Option<Arc<Budget>> {
+    fn open(&self, claims: &Claims) -> Option<(Arc<Budget>, OpenConn)> {
         let mut pages = self.pages.lock().unwrap_or_else(|p| p.into_inner());
         let now = now_secs();
         // Keyed by the page and its credential's expiry: a page ID signed again later (a retry)
@@ -461,13 +486,20 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
         let entry = pages.entry(key).or_insert_with(|| PageUse {
             budget: Budget::new(claims.max_bytes),
             opened: 0,
+            open_now: Arc::new(AtomicU32::new(0)),
             expires: claims.expires,
         });
-        if entry.opened >= claims.max_conns {
+        if entry.opened >= claims.max_conns
+            || entry.open_now.load(Ordering::Relaxed) >= self.limits.max_open_per_page
+        {
             return None;
         }
         entry.opened += 1;
-        Some(Arc::clone(&entry.budget))
+        entry.open_now.fetch_add(1, Ordering::Relaxed);
+        Some((
+            Arc::clone(&entry.budget),
+            OpenConn(Arc::clone(&entry.open_now)),
+        ))
     }
 }
 

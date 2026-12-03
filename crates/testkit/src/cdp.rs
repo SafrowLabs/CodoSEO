@@ -51,7 +51,8 @@ pub struct FakePage {
     pub challenges: Vec<String>,
     /// `Page.navigate` answers with this error text.
     pub nav_error: Option<String>,
-    /// Open a popup in the page's context.
+    /// Announce a paused target on the browser's own channel, as another client's browser-wide
+    /// auto-attach would (session `POPUP-SESSION`): nobody here takes it.
     pub popup: bool,
     /// Crash after the requests.
     pub crash: bool,
@@ -72,6 +73,8 @@ pub struct FakePage {
     pub child: Option<FakeChild>,
     /// A request with a URL of this many characters, after the requests.
     pub big_url: Option<usize>,
+    /// A POST with a body of this many bytes (Chrome sends the body in the event).
+    pub post_body: Option<usize>,
     /// A later navigation of the main frame to this URL, after the requests.
     pub later_navigation: Option<String>,
 }
@@ -252,11 +255,7 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
         let reply = |result: Value| json!({ "id": id, "result": result });
         match method.as_str() {
             "Target.createBrowserContext" => out.push(reply(json!({ "browserContextId": CONTEXT }))),
-            "Target.createTarget" => {
-                out.push(reply(json!({ "targetId": TARGET })));
-                // The browser-wide auto-attach hands the new page over, paused.
-                out.push(attached(None, SESSION, TARGET, "page", "about:blank"));
-            }
+            "Target.createTarget" => out.push(reply(json!({ "targetId": TARGET }))),
             "Target.attachToTarget" => out.push(reply(json!({ "sessionId": SESSION }))),
             "Page.getFrameTree" => out.push(reply(
                 json!({ "frameTree": { "frame": { "id": TARGET, "loaderId": "L0", "url": "about:blank" } } }),
@@ -441,6 +440,13 @@ impl Player {
         if let Some(n) = self.page.big_url {
             let url = format!("https://shop.test/{}", "a".repeat(n));
             out.push(paused("big", &url, "XHR", &[]));
+        }
+        if let Some(n) = self.page.post_body {
+            let mut ev = paused("post", "https://shop.test/api", "Fetch", &[]);
+            ev["params"]["request"]["method"] = Value::String("POST".into());
+            ev["params"]["request"]["postData"] = Value::String("x".repeat(n));
+            ev["params"]["request"]["hasPostData"] = Value::Bool(true);
+            out.push(ev);
         }
         if let Some(url) = &self.page.later_navigation {
             out.push(paused("nav2", url, "Document", &[]));

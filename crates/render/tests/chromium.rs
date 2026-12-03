@@ -23,7 +23,7 @@ use codoseo_render::guard::{Guard, GuardConfig};
 use codoseo_render::head::read_head;
 use codoseo_render::proxy::{Connect, Proxy, ProxyLimits};
 use codoseo_render::relay::{Relay, RelayLimits};
-use codoseo_render::renderer::{RenderOptions, SiteRequests, render};
+use codoseo_render::renderer::{RenderError, RenderOptions, SiteRequests, render};
 use codoseo_render::token::{Claims, Keys};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -176,6 +176,19 @@ window.open("http://site.test/popup");
     )
 }
 
+/// A page that changes its title as fast as it can, and opens frames: a flood of target
+/// changes for anyone discovering targets browser-wide.
+const TITLE_SPAM_PAGE: &str = r#"<!doctype html><html><head><title>spam</title></head><body><script>
+let n = 0;
+setInterval(() => { for (let i = 0; i < 500; i++) { document.title = "t" + (n++); } }, 1);
+for (let i = 0; i < 20; i++) { const f = document.createElement("iframe"); f.src = "about:blank"; document.body.appendChild(f); }
+</script></body></html>"#;
+
+/// A page that posts 100 KB (a legitimate form or API call).
+const POST_PAGE: &str = r#"<!doctype html><html><head><title>post</title></head><body><script>
+fetch("/echo", { method: "POST", body: "x".repeat(100000) }).catch(() => {});
+</script></body></html>"#;
+
 /// A page with every kind of child: a worker, a third-party iframe, a service worker, a popup,
 /// and a later navigation to a path robots.txt disallows.
 const CHILDREN_PAGE: &str = r#"<!doctype html><html><head><title>children</title></head><body>
@@ -250,6 +263,13 @@ async fn site(secret: u16) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
                         APP_JS.to_owned(),
                     ),
                     "/private/x.js" => ("200 OK", String::new(), "text/javascript", String::new()),
+                    "/titlespam" => (
+                        "200 OK",
+                        String::new(),
+                        "text/html",
+                        TITLE_SPAM_PAGE.to_owned(),
+                    ),
+                    "/post" => ("200 OK", String::new(), "text/html", POST_PAGE.to_owned()),
                     "/children" => (
                         "200 OK",
                         String::new(),
@@ -402,6 +422,8 @@ async fn browser(proxy: SocketAddr) -> Option<Browser> {
 }
 
 struct Rig {
+    /// The relay, for a second CDP connection.
+    base: Url,
     evil_log: Arc<Mutex<Vec<String>>>,
     secret_hits: Arc<Mutex<u32>>,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -459,7 +481,11 @@ async fn rig() -> Option<Rig> {
     let relay = Arc::new(Relay::new(
         keys.clone(),
         format!("127.0.0.1:{}", b.port),
-        RelayLimits::default(),
+        RelayLimits {
+            // Two, for the test that runs two connections to one browser.
+            max_cdp_sessions: 2,
+            ..RelayLimits::default()
+        },
     ));
     let rl = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay_addr = rl.local_addr().unwrap();
@@ -469,6 +495,7 @@ async fn rig() -> Option<Rig> {
         .await
         .expect("cdp through the relay");
     Some(Rig {
+        base: base.clone(),
         evil_log,
         secret_hits,
         seen,
@@ -762,4 +789,109 @@ async fn children_popups_and_later_navigations_get_the_pages_rules() {
     );
     assert!(r.stats.robots_blocked >= 1, "{:?}", r.stats);
     rig.only_the_site_was_reached();
+}
+
+impl Rig {
+    async fn second_connection(&self) -> Cdp {
+        Cdp::connect(
+            &self.base,
+            &self.keys.relay_token(),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("a second cdp connection")
+    }
+}
+
+/// Two CDP connections to one browser: one idle after a render, one rendering; then both
+/// rendering at once. Neither may hold the other's new targets paused.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn two_connections_never_hold_each_others_pages() {
+    let Some(rig) = rig().await else { return };
+    let a = &rig.cdp;
+    let b = rig.second_connection().await;
+    // A renders, then sits idle.
+    let r = render(a, &rig.options("http://site.test/", "a1")).await;
+    eprintln!("A first: {:?}", r.as_ref().map(|r| r.html.len()));
+    assert!(r.is_ok());
+    // B renders while A is idle.
+    let started = std::time::Instant::now();
+    let r = render(&b, &rig.options("http://site.test/children", "b1")).await;
+    eprintln!(
+        "B while A idle: {:?} in {:?}",
+        r.as_ref().map(|r| r.html.len()),
+        started.elapsed()
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // Both at once.
+    let started = std::time::Instant::now();
+    let oa = rig.options("http://site.test/r1", "a2");
+    let ob = rig.options("http://site.test/", "b2");
+    let (ra, rb) = tokio::join!(render(a, &oa), render(&b, &ob));
+    eprintln!(
+        "together: A {:?} B {:?} in {:?}",
+        ra.as_ref().map(|r| r.html.len()),
+        rb.as_ref().map(|r| r.html.len()),
+        started.elapsed()
+    );
+    assert!(ra.is_ok() && rb.is_ok(), "{ra:?} {rb:?}");
+    // And A again, after B.
+    let r = render(a, &rig.options("http://site.test/", "a3")).await;
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// A page changing its title as fast as it can, rendered on one connection while another
+/// renders: the other connection's queue is never flooded (nothing browser-wide is subscribed).
+/// The title changes still load the browser process every client shares, past the end of the
+/// render: this test records how (see the PR: one render per browser, and a browser watchdog
+/// for the deploy step).
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn a_title_flood_in_one_render_is_no_event_flood_in_another() {
+    let Some(rig) = rig().await else { return };
+    let b = rig.second_connection().await;
+    let oa = rig.options("http://site.test/titlespam", "a-spam");
+    let ob = rig.options("http://site.test/", "b-spam");
+    let (ra, rb) = tokio::join!(render(&rig.cdp, &oa), render(&b, &ob));
+    eprintln!(
+        "title flood on A: A {:?} B {:?}",
+        ra.as_ref().map(|r| r.html.len()),
+        rb.as_ref().map(|r| r.html.len())
+    );
+    assert!(!matches!(rb, Err(RenderError::Flooded)), "{rb:?}");
+    let waited = std::time::Instant::now();
+    let back = codoseo_render::cdp::browser_path(
+        &rig.base,
+        &rig.keys.relay_token(),
+        Duration::from_secs(10),
+    )
+    .await;
+    eprintln!(
+        "browser answering again within 10 s of the render's end: {:?} ({:?})",
+        back.as_ref().map(|_| ()).map_err(|e| e.to_string()),
+        waited.elapsed()
+    );
+}
+
+/// A page posting a 100 KB body: the paused request must not be failed for its size.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn a_large_post_body_goes_through() {
+    let Some(rig) = rig().await else { return };
+    let r = render(&rig.cdp, &rig.options("http://site.test/post", "post")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let paths: Vec<String> = rig
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.path.clone())
+        .collect();
+    eprintln!(
+        "post outcome {:?}; site saw {paths:?}",
+        r.as_ref().map(|r| r.stats)
+    );
+    assert!(paths.contains(&"/echo".to_owned()), "{paths:?}");
 }

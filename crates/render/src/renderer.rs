@@ -15,11 +15,15 @@
 //! | covered by the site's access scope, from the page or from a child target whose own address is in scope | passed on with the site's headers (basic auth, custom headers, user agent) |
 //! | anything else | passed on as it was sent |
 //!
-//! Every request of the page's children gets the same rules: out-of-process iframes and
-//! dedicated workers are auto-attached from the page (recursively), service and shared workers
-//! from the browser, all paused until their interception is on. A child whose own address is
-//! not in the site's access scope (a third-party iframe) never gets the site's headers, nor do
-//! its own children. New pages (popups) are closed while still paused, before any request.
+//! Every request of the page's children gets the same rules: out-of-process iframes, workers and
+//! the page's service workers are auto-attached from the page (recursively), paused until their
+//! interception is on; one that can't be intercepted, or past [`MAX_CHILDREN`], is left paused
+//! and never runs. A child whose own address is not in the site's access scope (a third-party
+//! iframe) never gets the site's headers, nor do its own children. Nothing reaches beyond the
+//! page: no browser-wide auto-attach or target discovery, so a render never holds or floods
+//! another connection's targets. Popups are not attached: headless Chromium's popup blocker
+//! stops script-opened windows (the real-browser test checks it), and any that opened would
+//! still be confined to the context's proxy and go with the context.
 //!
 //! Proxy challenges are answered with the page's proxy credential (a bounded number of times);
 //! server challenges are cancelled. Dialogs are dismissed, and a crash, a flood of events or the
@@ -317,22 +321,13 @@ impl RenderError {
 
 /// How many times a page may answer a proxy challenge.
 const MAX_PROXY_AUTH: u32 = 400;
-/// Child targets (iframes, workers) one page may have attached at once.
+/// Child targets (iframes, workers) one page may have running. Past this a new child is left
+/// paused: it never runs, so it makes no request, and it goes with the context.
 const MAX_CHILDREN: usize = 64;
 
-/// Target types the browser-wide auto-attach pauses before they run: popups (`page`) and the
-/// workers that belong to no page target.
-fn browser_filter() -> Value {
-    json!([
-        { "type": "page", "exclude": false },
-        { "type": "service_worker", "exclude": false },
-        { "type": "shared_worker", "exclude": false },
-        { "exclude": true },
-    ])
-}
-
 /// Disposes of the browser context if the render is dropped before it could (its caller gave
-/// up on it): the command is sent without waiting for its answer.
+/// up on it). If the command can't even be queued the connection is closed, which disposes of
+/// every context it created.
 struct DisposeOnDrop<'a> {
     cdp: &'a Cdp,
     ctx: Option<String>,
@@ -341,7 +336,7 @@ struct DisposeOnDrop<'a> {
 impl Drop for DisposeOnDrop<'_> {
     fn drop(&mut self) {
         if let Some(ctx) = self.ctx.take() {
-            self.cdp.send_nowait(
+            self.cdp.send_or_close(
                 None,
                 "Target.disposeBrowserContext",
                 json!({ "browserContextId": ctx }),
@@ -351,7 +346,9 @@ impl Drop for DisposeOnDrop<'_> {
 }
 
 /// Renders `opts.url` with `cdp`. A connection renders one page at a time: a second call while
-/// one runs fails with [`CdpError::Busy`].
+/// one runs fails with [`CdpError::Busy`]. Nothing the render turns on reaches beyond its own
+/// targets: there is no browser-wide auto-attach or target discovery, so renders on other
+/// connections to the same browser are neither held nor flooded by this one.
 pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderError> {
     if !matches!(opts.url.scheme(), "http" | "https") {
         return Err(RenderError::Navigation(
@@ -383,7 +380,7 @@ pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderE
     let result = tokio::time::timeout(opts.deadline, render_in(cdp, &ctx, opts)).await;
     // Whatever happened, the context goes, and every page and connection with it.
     guard.ctx = None;
-    let _ = cdp
+    let disposed = cdp
         .call_within(
             None,
             "Target.disposeBrowserContext",
@@ -391,7 +388,13 @@ pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderE
             Duration::from_secs(5),
         )
         .await;
-    cdp.forget(None);
+    if disposed.is_err() {
+        // The context may live on (a page that keeps the browser too busy to answer): closing
+        // the connection makes the browser dispose of every context it created. The caller
+        // connects again for the next page.
+        tracing::warn!("render: the browser context was not disposed; closing the connection");
+        cdp.close();
+    }
     match result {
         Ok(r) => r,
         Err(_) => Err(RenderError::Timeout),
@@ -403,15 +406,15 @@ struct Child {
     credentials: bool,
 }
 
-/// Sets up a target that was attached paused: the same request interception as the page,
-/// auto-attach for its own children when it can have any, then lets it run.
+/// Sets up a target that was attached paused: the same request interception as the page and
+/// auto-attach for its own children, then lets it run. `false` when it can't be watched: it is
+/// then left paused (never run, so it makes no request) until its context goes.
 ///
 /// A dedicated worker (`kind` `worker`) has no `Fetch` domain of its own: its requests go
-/// through its page's loader and pause in the page's (or its frame's) interception, which the
-/// real-browser test checks. Any other target that can't be intercepted is closed instead.
-async fn adopt(cdp: &Cdp, session: &str, target: &str, kind: &str) -> Result<(), CdpError> {
+/// through its page's loader and pause in the page's interception (the real-browser test
+/// checks this), so it runs.
+async fn adopt(cdp: &Cdp, session: &str, kind: &str) -> Result<bool, CdpError> {
     let s = Some(session);
-    let nests = matches!(kind, "iframe" | "worker");
     let fetch = cdp
         .call(
             s,
@@ -425,35 +428,23 @@ async fn adopt(cdp: &Cdp, session: &str, target: &str, kind: &str) -> Result<(),
     match fetch {
         Ok(_) => {}
         Err(CdpError::Protocol { .. }) if kind == "worker" => {}
-        Err(CdpError::Protocol { .. }) => {
-            cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": target }));
-            release(cdp, session);
-            return Ok(());
-        }
+        Err(CdpError::Protocol { .. }) => return Ok(false),
         Err(e) => return Err(e),
     }
-    if nests {
-        cdp.call(
+    // Its own children (an iframe's iframes, a worker's workers), paused the same way. A
+    // target without the domain simply has none.
+    let _ = cdp
+        .call(
             s,
             "Target.setAutoAttach",
             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
         )
-        .await?;
-    }
+        .await;
     // Not waited for: a child's answer can come only once the requests it makes on resuming
     // were decided, and those are read by the loop that called this.
-    cdp.send_nowait(s, "Runtime.runIfWaitingForDebugger", json!({}));
-    Ok(())
-}
-
-/// Lets a target paused by the browser-wide auto-attach run, and lets go of it.
-fn release(cdp: &Cdp, session: &str) {
-    cdp.send_nowait(Some(session), "Runtime.runIfWaitingForDebugger", json!({}));
-    cdp.send_nowait(
-        None,
-        "Target.detachFromTarget",
-        json!({ "sessionId": session }),
-    );
+    cdp.send(s, "Runtime.runIfWaitingForDebugger", json!({}))
+        .await?;
+    Ok(true)
 }
 
 async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendered, RenderError> {
@@ -464,27 +455,7 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         json!({ "behavior": "deny", "browserContextId": ctx }),
     )
     .await?;
-    let mut browser_events = cdp.events(None);
     let mut events = cdp.queue();
-    cdp.call(
-        None,
-        "Target.setDiscoverTargets",
-        json!({ "discover": true }),
-    )
-    .await?;
-    // Every new page, service worker and shared worker in the browser is attached paused: a
-    // popup is closed before its first request, a worker gets the page's rules before it runs.
-    cdp.call(
-        None,
-        "Target.setAutoAttach",
-        json!({
-            "autoAttach": true,
-            "waitForDebuggerOnStart": true,
-            "flatten": true,
-            "filter": browser_filter(),
-        }),
-    )
-    .await?;
     let target = cdp
         .call(
             None,
@@ -496,38 +467,22 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         .as_str()
         .ok_or_else(|| RenderError::Snapshot("no target".into()))?
         .to_owned();
-    // The page itself arrives through the auto-attach, paused; wait for its session (and let
-    // anything else that arrives meanwhile go).
-    let wait_until = tokio::time::Instant::now() + Duration::from_secs(5);
-    let session = loop {
-        let ev = tokio::time::timeout_at(wait_until, browser_events.recv())
-            .await
-            .map_err(|_| RenderError::Snapshot("the page was never attached".into()))?
-            .ok_or(CdpError::Closed)?;
-        if ev.method != "Target.attachedToTarget" {
-            continue;
-        }
-        let info = &ev.params["targetInfo"];
-        let Some(sid) = ev.params["sessionId"].as_str() else {
-            continue;
-        };
-        if info["targetId"].as_str() == Some(target.as_str()) {
-            break sid.to_owned();
-        }
-        if info["browserContextId"].as_str() == Some(ctx) {
-            cdp.send_nowait(
-                None,
-                "Target.closeTarget",
-                json!({ "targetId": info["targetId"] }),
-            );
-        }
-        release(cdp, sid);
-    };
+    let attached = cdp
+        .call(
+            None,
+            "Target.attachToTarget",
+            json!({ "targetId": target, "flatten": true }),
+        )
+        .await?;
+    let session = attached["sessionId"]
+        .as_str()
+        .ok_or_else(|| RenderError::Snapshot("no session".into()))?
+        .to_owned();
     let s = Some(session.as_str());
     cdp.route(s, &events);
     let mut children: std::collections::HashMap<String, Child> = Default::default();
-    // Targets already adopted: a service worker can be attached twice (from the browser and
-    // from the page); the second session is let go, so each request is decided once.
+    // Targets already adopted: a service worker can be attached through more than one session;
+    // the later one is let go, so each request is decided once.
     let mut adopted: std::collections::HashSet<String> = Default::default();
     let outcome = async {
         cdp.call(
@@ -588,51 +543,7 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
             if navigated && done("load") && done("networkIdle") {
                 break;
             }
-            // Biased: the browser's own events (popups, workers, crashes) first, then the
-            // page's, so a target announced before the page settled is always handled.
             tokio::select! {
-                biased;
-                ev = browser_events.recv() => {
-                    let Some(ev) = ev else { return Err(CdpError::Closed.into()) };
-                    let info = &ev.params["targetInfo"];
-                    let ours = info["browserContextId"].as_str() == Some(ctx);
-                    match ev.method.as_str() {
-                        "Target.attachedToTarget" => {
-                            let Some(sid) = ev.params["sessionId"].as_str() else { continue };
-                            match info["type"].as_str() {
-                                // A popup: closed while still paused, before any request.
-                                Some("page") if ours && info["targetId"].as_str() != Some(target.as_str()) => {
-                                    cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": info["targetId"] }));
-                                    release(cdp, sid);
-                                }
-                                Some("service_worker" | "shared_worker") if ours && adopted.contains(info["targetId"].as_str().unwrap_or("")) => {
-                                    release(cdp, sid);
-                                }
-                                Some("service_worker" | "shared_worker") if ours && children.len() < MAX_CHILDREN => {
-                                    adopted.insert(info["targetId"].as_str().unwrap_or("").to_owned());
-                                    let credentials = info["url"].as_str().is_some_and(|u| policy.in_scope(u));
-                                    cdp.route(Some(sid), &events);
-                                    children.insert(sid.to_owned(), Child { credentials });
-                                    let kind = info["type"].as_str().unwrap_or("");
-                                    adopt(cdp, sid, info["targetId"].as_str().unwrap_or(""), kind).await?;
-                                }
-                                Some("service_worker" | "shared_worker") if ours => {
-                                    // Over the cap: closed rather than let run unwatched.
-                                    cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": info["targetId"] }));
-                                    release(cdp, sid);
-                                }
-                                _ => release(cdp, sid),
-                            }
-                        }
-                        "Target.targetCrashed" if info["targetId"].as_str() == Some(target.as_str()) => {
-                            return Err(RenderError::Crashed);
-                        }
-                        _ => {}
-                    }
-                    if browser_events.overflowed() {
-                        return Err(RenderError::Flooded);
-                    }
-                }
                 r = &mut navigate, if !navigated => {
                     let r = r?;
                     if let Some(err) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
@@ -721,14 +632,14 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             let info = &ev.params["targetInfo"];
                             let tid = info["targetId"].as_str().unwrap_or("").to_owned();
                             if !adopted.insert(tid) {
-                                // Already adopted through another session.
-                                cdp.send_nowait(Some(sid), "Runtime.runIfWaitingForDebugger", json!({}));
-                                cdp.send_nowait(on, "Target.detachFromTarget", json!({ "sessionId": sid }));
+                                // Already adopted through another session: this one lets go.
+                                cdp.send(Some(sid), "Runtime.runIfWaitingForDebugger", json!({})).await?;
+                                cdp.send(on, "Target.detachFromTarget", json!({ "sessionId": sid })).await?;
                                 continue;
                             }
                             if children.len() >= MAX_CHILDREN {
-                                cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": info["targetId"] }));
-                                release(cdp, sid);
+                                // Left paused: it never runs, so it makes no request. (Closing
+                                // an iframe's target would close the page around it.)
                                 continue;
                             }
                             // A child of a child that may not carry the site's headers can't
@@ -739,13 +650,27 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             cdp.route(Some(sid), &events);
                             children.insert(sid.to_owned(), Child { credentials });
                             let kind = info["type"].as_str().unwrap_or("");
-                            adopt(cdp, sid, info["targetId"].as_str().unwrap_or(""), kind).await?;
+                            if !adopt(cdp, sid, kind).await? {
+                                // Can't be watched: left paused, never run.
+                                children.remove(sid);
+                                cdp.forget(Some(sid));
+                            }
                         }
                         "Target.detachedFromTarget" => {
                             if let Some(sid) = ev.params["sessionId"].as_str()
                                 && children.remove(sid).is_some()
                             {
                                 cdp.forget(Some(sid));
+                            }
+                        }
+                        // The main frame committed a new document (a later navigation the
+                        // rules let through): it is the one to wait for now.
+                        "Page.frameNavigated" if child.is_none()
+                            && navigated
+                            && ev.params["frame"]["id"].as_str() == Some(frame.as_str()) =>
+                        {
+                            if let Some(l) = ev.params["frame"]["loaderId"].as_str() {
+                                loader = Some(l.to_owned());
                             }
                         }
                         "Page.lifecycleEvent" if child.is_none() => {
