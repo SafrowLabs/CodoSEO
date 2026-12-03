@@ -84,6 +84,7 @@ fn sample_page(idx: u64) -> PageRecord {
             raw: Default::default(),
             flags: PageFlags::EMPTY,
             structured: Default::default(),
+            pagination: None,
         },
         inlinks: 0,
         outlinks_internal: 0,

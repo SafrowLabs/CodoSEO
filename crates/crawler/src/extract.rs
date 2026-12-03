@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 
 use codoseo_core::output::OutboundKind;
 use codoseo_core::page::{
-    AiMeta, JsonLdStatus, MountPoint, OgTags, PageFields, PageFlags, RawSignals,
+    AiMeta, JsonLdStatus, MountPoint, OgTags, PageFields, PageFlags, Pagination, RawSignals,
 };
 use codoseo_core::structured::ItemReport;
 use codoseo_core::url::{MAX_URL_LEN, normalize, too_long, url_hash};
@@ -116,6 +116,22 @@ pub struct Extracted {
     /// once per page): counted, never kept or queued.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub too_long: Vec<u64>,
+    /// What the crawler compares with the response headers before it drops them: never kept.
+    #[serde(skip)]
+    pub head: HeadExtras,
+}
+
+/// Facts from the page's markup that only matter next to its response headers (a `Link` header
+/// can set the canonical or the hreflang alternates). The crawler reads them into
+/// [`PageFlags`] and drops them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeadExtras {
+    /// `og:url`, resolved like the canonical.
+    pub og_url: Option<Url>,
+    /// The `<html lang>` value, trimmed and cut to [`MAX_HREFLANG_CODE`] characters.
+    pub html_lang: Option<String>,
+    /// The HTML had a `<link rel="canonical">` (even one whose address doesn't resolve).
+    pub html_canonical: bool,
 }
 
 /// Extracts everything from a complete body in one call.
@@ -322,6 +338,12 @@ fn build_rewriter(
                 && !HEAD_TAGS.contains(&tag.as_str())
             {
                 st.body_started = true;
+            }
+            if tag == "html" && st.html_lang.is_none() {
+                st.html_lang = el
+                    .get_attribute("lang")
+                    .map(|l| l.trim().chars().take(MAX_HREFLANG_CODE).collect::<String>())
+                    .filter(|l| !l.is_empty());
             }
             let Some(seq) = st.sd.element(el, &tag) else {
                 return Ok(());
@@ -775,7 +797,29 @@ struct State {
     seen_h1: bool,
     /// The markup problems found so far; `build` adds the ones it can only judge at the end.
     flags: PageFlags,
+    /// `<link rel="canonical">` addresses as written, the first [`MAX_REPEATED_LINKS`].
+    canonicals_raw: Vec<String>,
+    /// `<link rel="next">` and `<link rel="prev">` addresses, the first [`MAX_REPEATED_LINKS`]
+    /// of each.
+    next_raw: Vec<String>,
+    prev_raw: Vec<String>,
+    /// The `<html lang>` value.
+    html_lang: Option<String>,
+    /// `og:url` as written, the first one.
+    og_url_raw: Option<String>,
+    /// How many times each single-valued Open Graph property appears: title, description,
+    /// url, type.
+    og_counts: [u8; 4],
+    /// The first `twitter:card` value; `Some("")` for one with no content.
+    twitter_card: Option<String>,
+    /// The first `<meta http-equiv="refresh">`: the address it sends to, `None` for a reload.
+    refresh: Option<Option<String>>,
 }
+
+/// Canonical, next and prev links kept per page to compare: a page has one of each.
+const MAX_REPEATED_LINKS: usize = 8;
+/// The `twitter:card` values X reads.
+const TWITTER_CARDS: [&str; 4] = ["summary", "summary_large_image", "app", "player"];
 
 impl State {
     fn new(page_is_https: bool) -> State {
@@ -836,6 +880,14 @@ impl State {
             heading_before_h1: false,
             seen_h1: false,
             flags: PageFlags::EMPTY,
+            canonicals_raw: Vec::new(),
+            next_raw: Vec::new(),
+            prev_raw: Vec::new(),
+            html_lang: None,
+            og_url_raw: None,
+            og_counts: [0; 4],
+            twitter_card: None,
+            refresh: None,
         }
     }
 
@@ -916,6 +968,9 @@ impl State {
                     self.flags.insert(PageFlags::DESCRIPTION_OUTSIDE_HEAD);
                 }
             }
+            if name == "robots" && self.body_started {
+                self.flags.insert(PageFlags::ROBOTS_META_OUTSIDE_HEAD);
+            }
             match name.as_str() {
                 "description" if self.meta_description.is_none() => {
                     self.meta_description = content()
@@ -924,6 +979,7 @@ impl State {
                 "robots" if self.meta_robots.len() < MAX_BOT_META => {
                     self.meta_robots.extend(content())
                 }
+                "twitter:card" => self.on_twitter_card(content()),
                 "tdm-reservation" if self.tdm_reservation.is_none() => {
                     self.tdm_reservation = content().filter(|c| !c.is_empty())
                 }
@@ -944,16 +1000,71 @@ impl State {
         {
             self.csp_meta |= content().is_some_and(|c| !c.is_empty());
         }
+        if el
+            .get_attribute("http-equiv")
+            .is_some_and(|h| h.trim().eq_ignore_ascii_case("refresh"))
+            && self.refresh.is_none()
+            && let Some(c) = el.get_attribute("content")
+        {
+            self.refresh = Some(refresh_target(&c));
+        }
         if let Some(property) = el.get_attribute("property") {
-            let slot = match property.trim().to_ascii_lowercase().as_str() {
+            let property = property.trim().to_ascii_lowercase();
+            let counted = match property.as_str() {
+                "og:title" => Some(0),
+                "og:description" => Some(1),
+                "og:url" => Some(2),
+                "og:type" => Some(3),
+                _ => None,
+            };
+            if let Some(i) = counted {
+                self.og_counts[i] = self.og_counts[i].saturating_add(1);
+            }
+            let slot = match property.as_str() {
                 "og:title" => &mut self.og.title,
                 "og:description" => &mut self.og.description,
                 "og:image" => &mut self.og.image,
+                "og:url" => &mut self.og_url_raw,
+                "twitter:card" => {
+                    self.on_twitter_card(content());
+                    return;
+                }
                 _ => return,
             };
             if slot.is_none() {
                 *slot = content();
             }
+        }
+    }
+
+    fn on_twitter_card(&mut self, content: Option<String>) {
+        if self.twitter_card.is_none() {
+            self.twitter_card = Some(content.unwrap_or_default());
+        }
+    }
+
+    /// One `<link rel="canonical">`: the first is the page's canonical; the address as written
+    /// is checked for being relative, carrying a fragment or sitting outside the head.
+    fn on_canonical(&mut self, href: &str) {
+        if self.canonical_raw.is_none() {
+            self.canonical_raw = Some(href.to_owned());
+        }
+        if self.canonicals_raw.len() < MAX_REPEATED_LINKS {
+            self.canonicals_raw.push(href.to_owned());
+        }
+        let raw = unescape_attribute(href);
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return;
+        }
+        if !has_scheme(raw) && !raw.starts_with("//") {
+            self.flags.insert(PageFlags::CANONICAL_RELATIVE);
+        }
+        if raw.split_once('#').is_some_and(|(_, f)| !f.is_empty()) {
+            self.flags.insert(PageFlags::CANONICAL_FRAGMENT);
+        }
+        if self.body_started {
+            self.flags.insert(PageFlags::CANONICAL_OUTSIDE_HEAD);
         }
     }
 
@@ -971,8 +1082,12 @@ impl State {
         }
         for r in rel.split_ascii_whitespace() {
             match r {
-                "canonical" if self.canonical_raw.is_none() => {
-                    self.canonical_raw = Some(href.clone())
+                "canonical" => self.on_canonical(&href),
+                "next" if self.next_raw.len() < MAX_REPEATED_LINKS => {
+                    self.next_raw.push(href.clone())
+                }
+                "prev" | "previous" if self.prev_raw.len() < MAX_REPEATED_LINKS => {
+                    self.prev_raw.push(href.clone())
                 }
                 "alternate" if self.hreflang_raw.len() < MAX_HREFLANG => {
                     if let Some(lang) = el.get_attribute("hreflang") {
@@ -1171,6 +1286,95 @@ impl State {
         flags.set(PageFlags::NO_CSP, !self.csp_meta);
         flags.set(PageFlags::NO_REFERRER_POLICY, !self.referrer_meta);
 
+        // Several canonicals: the same address repeated, or different ones (then search engines
+        // may ignore them all). Addresses that don't resolve don't count.
+        let canonicals: HashSet<Url> = self
+            .canonicals_raw
+            .iter()
+            .filter_map(|raw| target(raw))
+            .collect();
+        if canonicals.len() > 1 {
+            flags.insert(PageFlags::CANONICAL_CONFLICTING);
+        } else if self.canonicals_raw.len() > 1 && canonicals.len() == 1 {
+            flags.insert(PageFlags::CANONICAL_MULTIPLE);
+        }
+
+        let mut first_and_distinct = |raw: &[String]| -> (Option<Url>, usize) {
+            let urls: Vec<Url> = raw.iter().filter_map(|r| target(r)).collect();
+            let distinct = urls.iter().collect::<HashSet<_>>().len();
+            (urls.into_iter().next(), distinct)
+        };
+        let (next, next_distinct) = first_and_distinct(&self.next_raw);
+        let (prev, prev_distinct) = first_and_distinct(&self.prev_raw);
+        flags.set(
+            PageFlags::PAGINATION_MULTIPLE,
+            next_distinct > 1 || prev_distinct > 1,
+        );
+        let pagination =
+            (next.is_some() || prev.is_some()).then(|| Box::new(Pagination { next, prev }));
+
+        // Open Graph: a page that has some tags but not the url, type and description; a
+        // single-valued property given twice; an image address a sharing site can't fetch as is.
+        let [_, og_description_n, og_url_n, og_type_n] = self.og_counts;
+        let any_og = self.og.title.is_some()
+            || self.og.image.is_some()
+            || og_description_n > 0
+            || og_url_n > 0
+            || og_type_n > 0;
+        let og_description_blank = self
+            .og
+            .description
+            .as_deref()
+            .is_none_or(|d| d.trim().is_empty());
+        flags.set(
+            PageFlags::OG_INCOMPLETE,
+            any_og && (og_url_n == 0 || og_type_n == 0 || og_description_blank),
+        );
+        flags.set(
+            PageFlags::OG_DUPLICATE,
+            self.og_counts.iter().any(|n| *n > 1),
+        );
+        if let Some(image) = self.og.image.as_deref().map(str::trim)
+            && !image.is_empty()
+        {
+            let lower = image.to_ascii_lowercase();
+            let insecure = if lower.starts_with("https://") {
+                false
+            } else if lower.starts_with("http://") {
+                self.page_is_https
+            } else {
+                // Relative (`/img.png`, `//cdn/img.png`); another scheme is left alone.
+                !has_scheme(image)
+            };
+            flags.set(PageFlags::OG_IMAGE_INSECURE, insecure);
+        }
+        match self.twitter_card.as_deref() {
+            None => flags.insert(PageFlags::NO_TWITTER_CARD),
+            Some(card) => flags.set(
+                PageFlags::TWITTER_CARD_INVALID,
+                !TWITTER_CARDS.contains(&card.trim().to_ascii_lowercase().as_str()),
+            ),
+        }
+        match self.refresh.take() {
+            None => {}
+            Some(to) => {
+                let elsewhere = to
+                    .as_deref()
+                    .and_then(resolve)
+                    .is_some_and(|u| u != *page_url);
+                flags.insert(if elsewhere {
+                    PageFlags::META_REFRESH_REDIRECT
+                } else {
+                    PageFlags::META_REFRESH
+                });
+            }
+        }
+        let head = HeadExtras {
+            og_url: self.og_url_raw.take().as_deref().and_then(&mut target),
+            html_lang: self.html_lang.take(),
+            html_canonical: self.canonical_raw.is_some(),
+        };
+
         let mut seen = HashSet::new();
         let resources = self
             .resources_raw
@@ -1240,6 +1444,7 @@ impl State {
             },
             flags,
             structured: structured.summary,
+            pagination,
         };
         Extracted {
             fields,
@@ -1247,8 +1452,39 @@ impl State {
             resources,
             structured: structured.items,
             too_long: too_long_seen.into_iter().collect(),
+            head,
         }
     }
+}
+
+/// Whether an address starts with a scheme (`https:`, `mailto:`), so it is not relative.
+pub(crate) fn has_scheme(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+/// Where a `<meta http-equiv="refresh">` content sends the visitor: `5` reloads (`None`),
+/// `0; url=/next`, `0,URL='/next'` and `0; /next` send to `/next`.
+fn refresh_target(content: &str) -> Option<String> {
+    let content = unescape_attribute(content);
+    let (_, rest) = content.split_once([';', ','])?;
+    let rest = rest.trim();
+    let rest = match rest.get(..3) {
+        Some(p) if p.eq_ignore_ascii_case("url") => {
+            let after = rest[3..].trim_start();
+            match after.strip_prefix('=') {
+                Some(v) => v.trim(),
+                None => rest,
+            }
+        }
+        _ => rest,
+    };
+    let url = rest.trim_matches(['"', '\'']).trim();
+    (!url.is_empty()).then(|| url.to_owned())
 }
 
 fn push_capped(buf: &mut String, text: &str, max_bytes: usize) {

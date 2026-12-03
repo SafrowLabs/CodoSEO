@@ -11,8 +11,12 @@
 //! - `security.rs`: security headers, insecure forms, unsafe and protocol-relative links
 //! - `social.rs`: Open Graph, plus the Schema checks (`jsonld_invalid`, `hreflang_missing_self`)
 //! - `structured.rs`: structured data against Schema.org and Google's rich result rules
+//! - `canonical.rs`: canonical and pagination markup (several, relative, outside the head)
+//! - `directives.rs`: robots directives beyond noindex, meta refresh, robots meta placement
 
+mod canonical;
 mod content;
+mod directives;
 mod onpage;
 mod response;
 mod security;
@@ -71,7 +75,7 @@ pub fn threshold_issues(page: &PageRecord, t: &Thresholds) -> IssueBits {
 }
 
 /// Every other Page-scope check, in `CheckId` order.
-const PAGE_CHECKS: [(CheckId, PageCheck); 56] = [
+const PAGE_CHECKS: [(CheckId, PageCheck); 81] = [
     (CheckId::Http4xx, response::http_4xx),
     (CheckId::Http5xx, response::http_5xx),
     (CheckId::FetchFailed, response::fetch_failed),
@@ -161,6 +165,55 @@ const PAGE_CHECKS: [(CheckId, PageCheck); 56] = [
         CheckId::StructuredDataUnreadable,
         structured::structured_data_unreadable,
     ),
+    (CheckId::CanonicalMultiple, canonical::canonical_multiple),
+    (
+        CheckId::CanonicalConflicting,
+        canonical::canonical_conflicting,
+    ),
+    (CheckId::CanonicalRelative, canonical::canonical_relative),
+    (CheckId::CanonicalFragment, canonical::canonical_fragment),
+    (
+        CheckId::CanonicalOutsideHead,
+        canonical::canonical_outside_head,
+    ),
+    (
+        CheckId::CanonicalHeaderMismatch,
+        canonical::canonical_header_mismatch,
+    ),
+    (
+        CheckId::HreflangXDefaultMissing,
+        social::hreflang_x_default_missing,
+    ),
+    (CheckId::HreflangDuplicate, social::hreflang_duplicate),
+    (
+        CheckId::HreflangLangMismatch,
+        social::hreflang_lang_mismatch,
+    ),
+    (CheckId::PaginationMultiple, canonical::pagination_multiple),
+    (CheckId::OgIncomplete, social::og_incomplete),
+    (CheckId::OgUrlMismatch, social::og_url_mismatch),
+    (CheckId::OgDuplicate, social::og_duplicate),
+    (CheckId::TwitterCardMissing, social::twitter_card_missing),
+    (CheckId::TwitterCardInvalid, social::twitter_card_invalid),
+    (CheckId::OgImageInsecure, social::og_image_insecure),
+    (CheckId::NofollowPage, directives::nofollow_page),
+    (CheckId::Noarchive, directives::noarchive),
+    (CheckId::Nosnippet, directives::nosnippet),
+    (CheckId::MaxSnippetZero, directives::max_snippet_zero),
+    (
+        CheckId::UnavailableAfterPast,
+        directives::unavailable_after_past,
+    ),
+    (CheckId::MetaRefresh, directives::meta_refresh),
+    (
+        CheckId::MetaRefreshRedirect,
+        directives::meta_refresh_redirect,
+    ),
+    (
+        CheckId::RobotsMetaOutsideHead,
+        directives::robots_meta_outside_head,
+    ),
+    (CheckId::RobotsConflict, directives::robots_conflict),
 ];
 
 /// The Page-scope checks that fail on this page, under the default thresholds.

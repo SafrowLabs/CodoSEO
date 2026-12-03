@@ -80,6 +80,22 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
 
     let by_url: HashMap<&Url, &PageRecord> = pages.iter().map(|p| (&p.url, p)).collect();
     let sitemap_has_urls = out.sitemap.url_count > 0;
+    // Each live, indexable page's own hreflang codes (lower-cased, `x-default` left out): the
+    // languages it says it is in.
+    let own_codes: HashMap<&Url, Vec<String>> = pages
+        .iter()
+        .filter(|p| p.is_html_ok() && p.indexability == Indexability::Indexable)
+        .filter_map(|p| {
+            let codes: Vec<String> = p
+                .fields
+                .hreflang
+                .iter()
+                .filter(|(code, u)| *u == p.url && !code.trim().eq_ignore_ascii_case("x-default"))
+                .map(|(code, _)| code.trim().to_ascii_lowercase())
+                .collect();
+            (!codes.is_empty()).then_some((&p.url, codes))
+        })
+        .collect();
 
     for (i, p) in pages.iter().enumerate() {
         let b = &mut bits[i];
@@ -112,6 +128,46 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
         {
             b.insert(CheckId::CanonicalToNon200);
         }
+        // The canonical names a page that names yet another canonical: search engines may not
+        // follow the chain to its end.
+        if let Some(target) = p.fields.canonical.as_ref().filter(|c| **c != p.url)
+            && by_url.get(target).is_some_and(|t| {
+                t.is_html_ok()
+                    && t.fields
+                        .canonical
+                        .as_ref()
+                        .is_some_and(|next| *next != t.url)
+            })
+        {
+            b.insert(CheckId::CanonicalChain);
+        }
+        if p.is_html_ok() {
+            hreflang_codes(p, &by_url, &own_codes, b);
+            if let Some(pages) = p.fields.pagination.as_deref() {
+                // A next or prev page of this crawl that is not a live, indexable page.
+                let bad = |u: &Url| {
+                    by_url
+                        .get(u)
+                        .is_some_and(|t| !t.is_html_ok() || t.fields.is_noindex())
+                };
+                if pages.next.iter().chain(&pages.prev).any(bad) {
+                    b.insert(CheckId::PaginationToBroken);
+                }
+                // A page after the first (it has a prev) canonicalised to the first page of
+                // the series: one with a next and no prev of its own.
+                if pages.prev.is_some()
+                    && let Some(c) = p.fields.canonical.as_ref().filter(|c| **c != p.url)
+                    && by_url.get(c).is_some_and(|t| {
+                        t.fields
+                            .pagination
+                            .as_deref()
+                            .is_some_and(|tp| tp.next.is_some() && tp.prev.is_none())
+                    })
+                {
+                    b.insert(CheckId::PaginationCanonicalToFirst);
+                }
+            }
+        }
         if p.in_sitemap {
             if !(200..300).contains(&p.status) {
                 b.insert(CheckId::SitemapNon200);
@@ -126,6 +182,29 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
         }
     }
     bits
+}
+
+/// Sets `hreflang_return_code_mismatch` on `p` when it names another page of the crawl under a
+/// code that page doesn't use for itself (it lists itself as `fr`, this page calls it `de`).
+/// Pages that list no code for themselves are left to `hreflang_missing_self`.
+fn hreflang_codes(
+    p: &PageRecord,
+    by_url: &HashMap<&Url, &PageRecord>,
+    own_codes: &HashMap<&Url, Vec<String>>,
+    b: &mut IssueBits,
+) {
+    let mismatch = p.fields.hreflang.iter().any(|(code, target)| {
+        let code = code.trim().to_ascii_lowercase();
+        *target != p.url
+            && code != "x-default"
+            && by_url.contains_key(target)
+            && own_codes
+                .get(target)
+                .is_some_and(|theirs| !theirs.contains(&code))
+    });
+    if mismatch {
+        b.insert(CheckId::HreflangReturnCodeMismatch);
+    }
 }
 
 /// The site-wide checks that fire; each counts as 1 and sets no page bit.

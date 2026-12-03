@@ -178,10 +178,28 @@ pub fn shape(check: CheckId) -> Shape {
         C::BrokenResources => return Shape::External(&["script", "stylesheet"]),
         C::Http4xx | C::Http5xx | C::FetchFailed | C::BlockedByRobots | C::MustWorkFailed => ERROR,
         C::RedirectLoop | C::Redirected | C::RedirectChain => REDIRECT,
-        C::Noindex | C::PolicyIndexMismatch => ROBOTS,
-        C::Canonicalised | C::CanonicalMissing | C::CanonicalToNon200 | C::PolicyParamCanonical => {
-            CANONICAL
-        }
+        C::Noindex
+        | C::PolicyIndexMismatch
+        | C::NofollowPage
+        | C::Noarchive
+        | C::Nosnippet
+        | C::MaxSnippetZero
+        | C::UnavailableAfterPast
+        | C::RobotsMetaOutsideHead
+        | C::RobotsConflict => ROBOTS,
+        C::Canonicalised
+        | C::CanonicalMissing
+        | C::CanonicalToNon200
+        | C::PolicyParamCanonical
+        | C::CanonicalMultiple
+        | C::CanonicalConflicting
+        | C::CanonicalRelative
+        | C::CanonicalFragment
+        | C::CanonicalOutsideHead
+        | C::CanonicalHeaderMismatch
+        | C::CanonicalChain
+        | C::OgUrlMismatch
+        | C::PaginationCanonicalToFirst => CANONICAL,
         C::TitleMissing
         | C::TitleTooLong
         | C::TitleTooShort
@@ -315,7 +333,11 @@ pub fn shape(check: CheckId) -> Shape {
         C::HreflangMissingSelf
         | C::HreflangInvalidCode
         | C::HreflangToBroken
-        | C::HreflangNoReturn => &[
+        | C::HreflangNoReturn
+        | C::HreflangXDefaultMissing
+        | C::HreflangDuplicate
+        | C::HreflangLangMismatch
+        | C::HreflangReturnCodeMismatch => &[
             Address,
             Status,
             Hreflang,

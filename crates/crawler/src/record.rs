@@ -11,7 +11,7 @@ use codoseo_core::url::{normalize, url_hash};
 use reqwest::header::HeaderMap;
 use url::Url;
 
-use crate::extract::{Link, Resource, extract};
+use crate::extract::{HeadExtras, Link, Resource, extract};
 use crate::fetch::{FetchError, FetchResult};
 use crate::scope::SiteScope;
 
@@ -100,11 +100,13 @@ fn page(
     record.size_bytes = res.size_bytes;
     record.content_type = res.content_type.clone();
 
+    let mut head = HeadExtras::default();
     let (mut links, resources, too_long, structured) = match &res.body {
         Some(body) => {
             let extracted = extract(url, res.content_type.as_deref(), body);
             record.fields = extracted.fields;
             apply_headers(&mut record.fields.flags, &res.headers);
+            head = extracted.head;
             (
                 extracted.links,
                 extracted.resources,
@@ -122,6 +124,8 @@ fn page(
         }
     }
     record.fields.x_robots_tag = res.x_robots_tag.clone();
+    // After the robots header, which an `unavailable_after` date may come from.
+    crate::head::apply(&mut record.fields, &head, &res.headers, url);
     record.indexability = indexability(url, record.status, &record.fields, false);
 
     let (mut internal, mut external, mut nofollow) =
@@ -679,6 +683,46 @@ mod tests {
         for flag in SECURITY {
             assert!(f.contains(flag), "{flag:?}");
         }
+    }
+
+    #[test]
+    fn a_link_header_canonical_counts_when_the_html_has_none() {
+        let mut res = fetch_result(200, "text/html", b"<title>T</title>");
+        res.headers = headers(&[("link", "<https://e.com/other>; rel=\"canonical\"")]);
+        let built = from_fetch(
+            &u("https://e.com/"),
+            Some(0),
+            |_| false,
+            &res,
+            &scope(),
+            |_| true,
+        );
+        let r = &built[0].record;
+        assert_eq!(r.fields.canonical, Some(u("https://e.com/other")));
+        assert_eq!(r.indexability, Indexability::Canonicalised);
+
+        let mut res = fetch_result(
+            200,
+            "text/html",
+            b"<link rel=canonical href=\"https://e.com/\"><title>T</title>",
+        );
+        res.headers = headers(&[("link", "<https://e.com/other>; rel=canonical")]);
+        let built = from_fetch(
+            &u("https://e.com/"),
+            Some(0),
+            |_| false,
+            &res,
+            &scope(),
+            |_| true,
+        );
+        let r = &built[0].record;
+        assert_eq!(r.fields.canonical, Some(u("https://e.com/")));
+        assert_eq!(r.indexability, Indexability::Indexable);
+        assert!(
+            r.fields
+                .flags
+                .contains(PageFlags::CANONICAL_HEADER_MISMATCH)
+        );
     }
 
     #[test]

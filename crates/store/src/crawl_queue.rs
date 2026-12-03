@@ -485,6 +485,8 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
                 row.get("rich_found"),
                 row.get("rich_eligible"),
             ),
+            // Pagination links are only read during the crawl; never stored.
+            pagination: None,
         },
         inlinks: row.get::<i32, _>("inlinks") as u32,
         outlinks_internal: row.get::<i32, _>("outlinks_internal") as u32,

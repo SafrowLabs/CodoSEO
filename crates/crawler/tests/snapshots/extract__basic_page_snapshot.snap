@@ -38,7 +38,7 @@ fields:
     mount: ~
     mount_empty: false
     noscript_js: false
-  flags: 18
+  flags: 8388626
 links:
   - url: "https://northwind.test/tents/ridgeline-2p"
     anchor: Ridgeline 2P

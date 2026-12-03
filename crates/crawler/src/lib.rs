@@ -7,6 +7,7 @@ pub mod extract;
 pub mod fetch;
 pub mod frontier;
 pub mod guard;
+pub(crate) mod head;
 pub mod icon;
 pub mod list;
 pub mod llms;
