@@ -209,6 +209,75 @@ async fn unclaimed_site_deleted_after_7_days_with_cascade() {
 }
 
 #[tokio::test]
+async fn deleted_unclaimed_site_leaves_an_audit_record() {
+    let db = TestDb::new().await;
+
+    let fresh = seed_site(&db.pool, None, 7.0 * DAY - 1.0).await;
+    let aged = seed_site(&db.pool, None, 7.0 * DAY + 1.0).await;
+    let never_crawled = seed_site(&db.pool, None, 8.0 * DAY).await;
+    let account = seed_account(&db.pool, "free").await;
+    let claimed = seed_site(&db.pool, Some(account), 8.0 * DAY).await;
+    sqlx::query(
+        "INSERT INTO crawls (site_id, domain, status, trigger, priority, source, created_at, \
+                             finished_at, health_score, checks_passed, checks_total, summary) \
+         VALUES ($1, 'kept.example', 'failed', 'quick', 0, 'web', now() - interval '8 days', \
+                 NULL, NULL, NULL, NULL, NULL), \
+                ($1, 'kept.example', 'done', 'quick', 0, 'agent', now() - interval '7 days', \
+                 now(), 82, 31, 40, '{\"report_summary\":{\"pages\":37}}'::jsonb)",
+    )
+    .bind(aged)
+    .execute(&db.pool)
+    .await
+    .expect("insert crawls");
+
+    retention::run(&db.pool, None).await.expect("run retention");
+
+    type Record = (
+        Option<String>,
+        Option<String>,
+        Option<i16>,
+        Option<i16>,
+        Option<i16>,
+        Option<i64>,
+    );
+    let record: Record = sqlx::query_as(
+        "SELECT r.source, r.status, r.health_score, r.checks_passed, r.checks_total, r.pages \
+         FROM audit_records r WHERE r.site_id = $1",
+    )
+    .bind(aged)
+    .fetch_one(&db.pool)
+    .await
+    .expect("the deleted audit's record");
+    assert_eq!(
+        record,
+        (
+            Some("agent".to_owned()),
+            Some("done".to_owned()),
+            Some(82),
+            Some(31),
+            Some(40),
+            Some(37)
+        ),
+        "the newest crawl's numbers"
+    );
+
+    let recorded: Vec<Uuid> =
+        sqlx::query_scalar("SELECT site_id FROM audit_records ORDER BY audited_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        recorded,
+        vec![never_crawled, aged],
+        "a site with no crawl is recorded too; {fresh} (not yet deleted) and {claimed} are not"
+    );
+
+    // A second run has nothing left to delete or record.
+    let report = retention::run(&db.pool, None).await.expect("run again");
+    assert_eq!(report.unclaimed_sites_deleted, 0);
+}
+
+#[tokio::test]
 async fn expired_tokens_and_sessions_are_deleted() {
     let db = TestDb::new().await;
     let account = seed_account(&db.pool, "free").await;
