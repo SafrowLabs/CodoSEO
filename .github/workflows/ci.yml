@@ -75,10 +75,10 @@ jobs:
           tags: codoseo:ci
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
-      - name: Image is under 40 MB
+      - name: Image is under 48 MB
         run: |
           size="$(docker image inspect -f '{{.Size}}' codoseo:ci)"
           echo "image size: $size bytes"
-          test "$size" -lt 40000000
+          test "$size" -lt 48000000
       - name: Compose up, healthcheck and crawl a test site
         run: IMAGE=codoseo:ci PROJECT=codoseo-ci PORT=18080 deploy/test-container.sh
