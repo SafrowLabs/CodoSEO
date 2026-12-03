@@ -382,6 +382,8 @@ pub struct RenderState {
     /// The account of the page the browser rendered last, and whether that page carried the
     /// site's credentials. `None`: unknown (the worker just started, or the page was dropped).
     last: Option<(Uuid, bool)>,
+    /// Whether the page being rendered carried its site's credentials (set by `render_one`).
+    carried: bool,
 }
 
 impl Default for RenderState {
@@ -391,6 +393,7 @@ impl Default for RenderState {
                 entries: HashMap::new(),
             },
             last: None,
+            carried: false,
         }
     }
 }
@@ -470,19 +473,12 @@ pub async fn render_once(
         }
     };
     let started = Instant::now();
-    let mut carried = false;
+    state.carried = false;
     // The page in its own bounded, panic-proof turn: a page that takes too long, or makes the
     // extractor or the comparison panic, ends as a failed page and the loop goes on.
     let work = async {
         let run = std::panic::AssertUnwindSafe(render_one(
-            pool,
-            settings,
-            &cdp,
-            &page,
-            &mut state.access,
-            access_key,
-            policy,
-            &mut carried,
+            pool, settings, &cdp, &page, state, access_key, policy,
         ));
         match tokio::time::timeout(
             settings.page_deadline,
@@ -508,7 +504,7 @@ pub async fn render_once(
             return Ok(Step::Dropped);
         }
     };
-    state.last = Some((page.account_id, carried));
+    state.last = Some((page.account_id, state.carried));
     if end.unavailable {
         return Ok(
             match store::give_back(pool, page.sample_id, page.n, worker_id).await? {
@@ -624,10 +620,9 @@ async fn render_one(
     settings: &RenderSettings,
     cdp: &Cdp,
     page: &ClaimedPage,
-    access: &mut AccessCache,
+    state: &mut RenderState,
     access_key: Option<&AccessKey>,
     policy: AddressPolicy,
-    carried: &mut bool,
 ) -> PageEnd {
     let Ok(url) = Url::parse(&page.url) else {
         return failed("The address could not be read");
@@ -647,7 +642,10 @@ async fn render_one(
     let Ok(start) = Url::parse(&start) else {
         return failed("The site's address could not be read");
     };
-    let site_access = access.get(pool, access_key, page, &start, policy).await;
+    let site_access = state
+        .access
+        .get(pool, access_key, page, &start, policy)
+        .await;
     let scope = AccessScope::new(
         &start,
         crate::worker::run::site_settings(&crawl_settings).subdomains,
@@ -730,7 +728,7 @@ async fn render_one(
     let mut opts = RenderOptions::new(url.clone(), settings.proxy.clone(), user, pass);
     opts.site = SiteRequests::new(&site_access, scope, robots(site_access.ignore_robots));
     // The browser is recycled after a page that carried the site's credentials.
-    *carried = !site_access.credentials.is_empty();
+    state.carried = !site_access.credentials.is_empty();
     let rendered = match render(cdp, &opts).await {
         Ok(r) => r,
         Err(e) => {
