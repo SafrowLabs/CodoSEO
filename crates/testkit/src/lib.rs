@@ -1,6 +1,7 @@
 //! Test-only helpers shared by the crawler and CLI tests: a local HTTP server and a
 //! builder for small generated sites. Not published.
 
+pub mod cdp;
 mod server;
 mod site;
 

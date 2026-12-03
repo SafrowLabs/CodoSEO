@@ -1,0 +1,624 @@
+//! The render gateway's proxy against hostile targets and hostile clients. A fake resolver
+//! answers names, and a fake connector records the exact address the proxy asked for and
+//! connects it to a local stand-in server instead.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use codoseo_core::crawl::AddressPolicy;
+use codoseo_crawler::guard::Lookup;
+use codoseo_render::guard::{Guard, GuardConfig};
+use codoseo_render::proxy::{Connect, Proxy, ProxyLimits};
+use codoseo_render::token::{Claims, Keys};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
+
+const SECRET: &str = "a-test-secret-that-is-long-enough-1234";
+const PUBLIC: &str = "93.184.215.14";
+
+/// Answers each name with its scripted answers in turn (the last one repeats) and logs lookups.
+#[derive(Clone, Default)]
+struct FakeLookup {
+    answers: Arc<Mutex<HashMap<String, Vec<Vec<IpAddr>>>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeLookup {
+    fn with(self, host: &str, answers: &[&[&str]]) -> FakeLookup {
+        self.answers.lock().unwrap().insert(
+            host.to_owned(),
+            answers
+                .iter()
+                .map(|a| a.iter().map(|ip| ip.parse().unwrap()).collect())
+                .collect(),
+        );
+        self
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Lookup for FakeLookup {
+    fn lookup(
+        &self,
+        host: &str,
+    ) -> impl std::future::Future<Output = io::Result<Vec<IpAddr>>> + Send {
+        self.asked.lock().unwrap().push(host.to_owned());
+        let mut answers = self.answers.lock().unwrap();
+        let r = match answers.get_mut(host) {
+            Some(list) if list.len() > 1 => Ok(list.remove(0)),
+            Some(list) if !list.is_empty() => Ok(list[0].clone()),
+            _ => Err(io::Error::new(io::ErrorKind::NotFound, "no such host")),
+        };
+        async move { r }
+    }
+}
+
+/// Connects every address to the local stand-in server and logs the address asked for.
+#[derive(Clone)]
+struct FakeConnect {
+    server: SocketAddr,
+    asked: Arc<Mutex<Vec<SocketAddr>>>,
+}
+
+impl Connect for FakeConnect {
+    fn connect(
+        &self,
+        addr: SocketAddr,
+    ) -> impl std::future::Future<Output = io::Result<TcpStream>> + Send {
+        self.asked.lock().unwrap().push(addr);
+        TcpStream::connect(self.server)
+    }
+}
+
+/// The stand-in upstream: a plain `GET` gets a small answer (and its head is kept); anything
+/// else is echoed back.
+async fn upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let h = Arc::clone(&heads);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let h = Arc::clone(&h);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                let Ok(n) = s.read(&mut buf).await else {
+                    return;
+                };
+                if buf[..n].starts_with(b"GET ") {
+                    h.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await;
+                    return;
+                }
+                if s.write_all(&buf[..n]).await.is_err() {
+                    return;
+                }
+                loop {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            if s.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (addr, heads)
+}
+
+struct Harness {
+    proxy: SocketAddr,
+    lookup: FakeLookup,
+    connected: Arc<Mutex<Vec<SocketAddr>>>,
+    heads: Arc<Mutex<Vec<String>>>,
+    keys: Keys,
+    _stop: tokio_util::sync::DropGuard,
+}
+
+fn limits() -> ProxyLimits {
+    ProxyLimits {
+        head_timeout: Duration::from_millis(400),
+        idle: Duration::from_secs(5),
+        ..ProxyLimits::default()
+    }
+}
+
+async fn harness_with(
+    lookup: FakeLookup,
+    policy: AddressPolicy,
+    never: Vec<IpAddr>,
+    limits: ProxyLimits,
+) -> Harness {
+    let (server, heads) = upstream().await;
+    let connected = Arc::new(Mutex::new(Vec::new()));
+    let keys = Keys::from_secret(SECRET).unwrap();
+    let guard = Guard::new(
+        GuardConfig::new(policy, Some("https://codoseo.com/"), never),
+        lookup.clone(),
+    );
+    let proxy = Arc::new(Proxy::new(
+        guard,
+        keys.clone(),
+        FakeConnect {
+            server,
+            asked: Arc::clone(&connected),
+        },
+        limits,
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    tokio::spawn(proxy.serve(listener, stop.clone()));
+    Harness {
+        proxy: addr,
+        lookup,
+        connected,
+        heads,
+        keys,
+        _stop: stop.drop_guard(),
+    }
+}
+
+async fn harness(lookup: FakeLookup) -> Harness {
+    harness_with(lookup, AddressPolicy::Public, Vec::new(), limits()).await
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn claims(page: &str) -> Claims {
+    Claims {
+        page: page.to_owned(),
+        expires: now() + 60,
+        max_bytes: 1_000_000,
+        max_conns: 150,
+        port: None,
+    }
+}
+
+impl Harness {
+    fn auth(&self, c: &Claims) -> String {
+        let (u, p) = self.keys.sign(c);
+        let b = base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"));
+        format!("Proxy-Authorization: Basic {b}\r\n")
+    }
+
+    /// Sends a request and returns the connection and the status code of the answer.
+    async fn send(&self, request: &str) -> (TcpStream, u16) {
+        let mut s = TcpStream::connect(self.proxy).await.unwrap();
+        s.write_all(request.as_bytes()).await.unwrap();
+        let code = read_status(&mut s).await;
+        (s, code)
+    }
+
+    async fn connect(&self, target: &str, c: &Claims) -> (TcpStream, u16) {
+        let req = format!(
+            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{}\r\n",
+            self.auth(c)
+        );
+        self.send(&req).await
+    }
+
+    async fn status(&self, target: &str) -> u16 {
+        self.connect(target, &claims("p1")).await.1
+    }
+
+    fn connected(&self) -> Vec<SocketAddr> {
+        self.connected.lock().unwrap().clone()
+    }
+}
+
+/// The status code of the answer's status line (0 when the connection closed first).
+async fn read_status(s: &mut TcpStream) -> u16 {
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match tokio::time::timeout(Duration::from_secs(5), s.read(&mut b)).await {
+            Ok(Ok(1)) => head.push(b[0]),
+            _ => return 0,
+        }
+    }
+    let line = String::from_utf8_lossy(&head);
+    line.split(' ')
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn no_forged_or_expired_credential_gets_through() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let (mut s, code) = h
+        .send("CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n")
+        .await;
+    assert_eq!(code, 407);
+    let _ = s.shutdown().await;
+
+    let other = Keys::from_secret("another-secret-that-is-long-enough-9876").unwrap();
+    let (u, p) = other.sign(&claims("p1"));
+    let b = base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"));
+    let forged =
+        format!("CONNECT site.test:443 HTTP/1.1\r\nProxy-Authorization: Basic {b}\r\n\r\n");
+    assert_eq!(h.send(&forged).await.1, 407);
+
+    let mut expired = claims("p1");
+    expired.expires = now() - 1;
+    assert_eq!(h.connect("site.test:443", &expired).await.1, 407);
+
+    // A credential for more bytes than signed.
+    let (u, p) = h.keys.sign(&claims("p1"));
+    let altered = u.replace(".1000000.", ".9000000.");
+    let b = base64::engine::general_purpose::STANDARD.encode(format!("{altered}:{p}"));
+    let tampered =
+        format!("CONNECT site.test:443 HTTP/1.1\r\nProxy-Authorization: Basic {b}\r\n\r\n");
+    assert_eq!(h.send(&tampered).await.1, 407);
+
+    assert!(h.connected().is_empty());
+    assert!(
+        h.lookup.asked().is_empty(),
+        "nothing is resolved before the credential holds"
+    );
+}
+
+#[tokio::test]
+async fn a_public_host_is_tunnelled_to_the_address_that_was_checked() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let (mut s, code) = h.connect("site.test:443", &claims("p1")).await;
+    assert_eq!(code, 200);
+    s.write_all(b"hello").await.unwrap();
+    let mut got = [0u8; 5];
+    s.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"hello");
+    assert_eq!(
+        h.connected(),
+        vec![format!("{PUBLIC}:443").parse().unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn a_name_that_rebinds_to_a_private_address_is_refused_the_second_time() {
+    let h = harness(
+        FakeLookup::default().with("rebind.test", &[&[PUBLIC], &["127.0.0.1"], &["10.0.0.7"]]),
+    )
+    .await;
+    assert_eq!(h.status("rebind.test:443").await, 200);
+    assert_eq!(h.status("rebind.test:443").await, 403);
+    assert_eq!(h.status("rebind.test:443").await, 403);
+    // One connection only, to the public address the first check saw.
+    assert_eq!(
+        h.connected(),
+        vec![format!("{PUBLIC}:443").parse().unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn a_mixed_answer_connects_only_to_its_public_address() {
+    let h = harness(
+        FakeLookup::default().with("mixed.test", &[&["10.0.0.1", "169.254.169.254", PUBLIC]]),
+    )
+    .await;
+    assert_eq!(h.status("mixed.test:443").await, 200);
+    assert_eq!(
+        h.connected(),
+        vec![format!("{PUBLIC}:443").parse().unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn internal_ip_literals_in_every_spelling_are_refused() {
+    let h = harness(FakeLookup::default()).await;
+    for target in [
+        "127.0.0.1:443",
+        "127.1:443",
+        "2130706433:443",
+        "0x7f.0.0.1:443",
+        "0177.0.0.1:443",
+        "0.0.0.0:80",
+        "10.1.2.3:443",
+        "172.16.0.1:443",
+        "192.168.1.1:443",
+        "100.100.100.200:80",
+        "169.254.169.254:80",
+        "[::1]:443",
+        "[::]:443",
+        "[::ffff:127.0.0.1]:443",
+        "[::ffff:169.254.169.254]:80",
+        "[::ffff:a9fe:a9fe]:80",
+        "[64:ff9b::a9fe:a9fe]:80",
+        "[2002:a9fe:a9fe::]:80",
+        "[fd00:ec2::254]:80",
+        "[fe80::1]:443",
+    ] {
+        assert_eq!(h.status(target).await, 403, "{target}");
+    }
+    assert!(h.connected().is_empty());
+    assert!(h.lookup.asked().is_empty());
+}
+
+#[tokio::test]
+async fn metadata_and_local_names_are_refused() {
+    let h = harness(
+        FakeLookup::default()
+            .with("metadata.google.internal", &[&["169.254.169.254"]])
+            .with("ipv6-meta.test", &[&["fd00:ec2::254"]])
+            .with("cgnat.test", &[&["100.64.1.1"]]),
+    )
+    .await;
+    for target in [
+        "metadata.google.internal:80",
+        "ipv6-meta.test:80",
+        "cgnat.test:443",
+        "localhost:443",
+        "LOCALHOST.:443",
+        "app.localhost:443",
+        "unknown.test:443",
+    ] {
+        assert_eq!(h.status(target).await, 403, "{target}");
+    }
+    assert!(h.connected().is_empty());
+    // `localhost` is refused by name, never looked up.
+    assert!(!h.lookup.asked().iter().any(|n| n.contains("localhost")));
+}
+
+#[tokio::test]
+async fn only_web_ports_and_the_credentials_own_port() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    for target in [
+        "site.test:22",
+        "site.test:5432",
+        "site.test:9222",
+        "site.test:8443",
+    ] {
+        assert_eq!(h.status(target).await, 403, "{target}");
+    }
+    let mut c = claims("p1");
+    c.port = Some(8443);
+    assert_eq!(h.connect("site.test:8443", &c).await.1, 200);
+    assert_eq!(h.connect("site.test:8444", &c).await.1, 403);
+    assert_eq!(
+        h.connected(),
+        vec![format!("{PUBLIC}:8443").parse().unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn our_own_host_is_refused_before_any_lookup() {
+    let h = harness(FakeLookup::default().with("codoseo.com", &[&[PUBLIC]])).await;
+    for target in ["codoseo.com:443", "www.codoseo.com:443", "CODOSEO.COM.:443"] {
+        assert_eq!(h.status(target).await, 403, "{target}");
+    }
+    assert!(h.lookup.asked().is_empty());
+    assert!(h.connected().is_empty());
+}
+
+#[tokio::test]
+async fn odd_targets_are_refused() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    for target in [
+        "site.test",
+        "site.test:",
+        "site.test:0",
+        "site.test:443x",
+        "site.test:+443",
+        "user@site.test:443",
+        "site.test/x:443",
+        "si%74e.test:443",
+        "site.test%3a443",
+        "[::1]443",
+        "a:b:443",
+        "site.test:99999",
+    ] {
+        assert_eq!(h.status(target).await, 403, "{target}");
+    }
+    assert!(h.connected().is_empty());
+    // A non-CONNECT request must be absolute http.
+    let auth = h.auth(&claims("p1"));
+    for line in [
+        "GET / HTTP/1.1",
+        "GET https://site.test/ HTTP/1.1",
+        "GET http://u:p@site.test/ HTTP/1.1",
+        "get http://site.test/ HTTP/1.1",
+        "GET ftp://site.test/ HTTP/1.1",
+    ] {
+        let (_, code) = h.send(&format!("{line}\r\n{auth}\r\n")).await;
+        assert_eq!(code, 400, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_plain_http_request_goes_on_in_origin_form_without_the_credential() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let req = format!(
+        "GET http://site.test/p?q=1 HTTP/1.1\r\nHost: evil.test\r\n{}Proxy-Connection: keep-alive\r\nAccept: text/html\r\n\r\n",
+        h.auth(&claims("p1"))
+    );
+    let (mut s, code) = h.send(&req).await;
+    assert_eq!(code, 200);
+    let mut body = [0u8; 2];
+    s.read_exact(&mut body).await.unwrap();
+    assert_eq!(&body, b"ok");
+    let heads = h.heads.lock().unwrap().clone();
+    assert_eq!(
+        heads,
+        vec!["GET /p?q=1 HTTP/1.1\r\nHost: site.test\r\nAccept: text/html\r\nConnection: close\r\n\r\n".to_owned()]
+    );
+    assert_eq!(h.connected(), vec![format!("{PUBLIC}:80").parse().unwrap()]);
+}
+
+#[tokio::test]
+async fn oversized_and_trickled_heads_are_cut_off() {
+    let h = harness(FakeLookup::default()).await;
+    let big = format!(
+        "CONNECT site.test:443 HTTP/1.1\r\nX-Pad: {}\r\n\r\n",
+        "a".repeat(20 * 1024)
+    );
+    assert_eq!(h.send(&big).await.1, 431);
+    let many: String = (0..80).map(|i| format!("X-{i}: 1\r\n")).collect();
+    assert_eq!(
+        h.send(&format!("CONNECT site.test:443 HTTP/1.1\r\n{many}\r\n"))
+            .await
+            .1,
+        431
+    );
+    // One byte at a time: cut off at the head deadline, not served.
+    let mut s = TcpStream::connect(h.proxy).await.unwrap();
+    let started = Instant::now();
+    let trickle = async {
+        for b in b"CONNECT site.test:443 HTTP/1.1\r\nHost: x\r\n" {
+            if s.write_all(&[*b]).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    trickle.await;
+    assert_eq!(read_status(&mut s).await, 408);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // A client that sends nothing at all is closed too.
+    let mut idle = TcpStream::connect(h.proxy).await.unwrap();
+    assert_eq!(read_status(&mut idle).await, 408);
+}
+
+#[tokio::test]
+async fn a_page_can_not_open_more_connections_than_its_credential_allows() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let mut c = claims("capped");
+    c.max_conns = 2;
+    let (_a, one) = h.connect("site.test:443", &c).await;
+    let (_b, two) = h.connect("site.test:443", &c).await;
+    let (_c, three) = h.connect("site.test:443", &c).await;
+    assert_eq!((one, two, three), (200, 200, 429));
+    // Another page has its own count.
+    assert_eq!(h.connect("site.test:443", &claims("other")).await.1, 200);
+}
+
+#[tokio::test]
+async fn a_pages_bytes_are_capped_across_its_connections() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let mut c = claims("bytes");
+    c.max_bytes = 6_000;
+    let (mut s, code) = h.connect("site.test:443", &c).await;
+    assert_eq!(code, 200);
+    // Each echoed byte counts twice (up and back): 2,000 bytes is 4,000 of the budget.
+    s.write_all(&[7u8; 2_000]).await.unwrap();
+    let mut back = vec![0u8; 2_000];
+    s.read_exact(&mut back).await.unwrap();
+    // A second connection of the same page shares what is left.
+    let (mut s2, code) = h.connect("site.test:443", &c).await;
+    assert_eq!(code, 200);
+    s2.write_all(&[7u8; 4_000]).await.unwrap();
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), s2.read_to_end(&mut rest)).await;
+    assert!(read.is_ok(), "the tunnel was closed");
+    assert!(rest.len() < 4_000, "got {} bytes back", rest.len());
+}
+
+#[tokio::test]
+async fn idle_tunnels_and_expired_credentials_end_the_connection() {
+    let l = ProxyLimits {
+        idle: Duration::from_millis(300),
+        ..limits()
+    };
+    let h = harness_with(
+        FakeLookup::default().with("site.test", &[&[PUBLIC]]),
+        AddressPolicy::Public,
+        Vec::new(),
+        l,
+    )
+    .await;
+    let (mut s, code) = h.connect("site.test:443", &claims("idle")).await;
+    assert_eq!(code, 200);
+    let started = Instant::now();
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf)).await;
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // A credential that expires in a second ends a busy tunnel then.
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let mut c = claims("soon");
+    c.expires = now() + 2;
+    let (mut s, code) = h.connect("site.test:443", &c).await;
+    assert_eq!(code, 200);
+    let started = Instant::now();
+    let mut ended = false;
+    for _ in 0..100 {
+        if s.write_all(b"x").await.is_err() {
+            ended = true;
+            break;
+        }
+        let mut one = [0u8; 1];
+        match tokio::time::timeout(Duration::from_millis(500), s.read(&mut one)).await {
+            Ok(Ok(1)) => {}
+            _ => {
+                ended = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ended);
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn clients_past_the_limit_are_closed_straight_away() {
+    let l = ProxyLimits {
+        max_clients: 1,
+        head_timeout: Duration::from_secs(5),
+        ..limits()
+    };
+    let h = harness_with(FakeLookup::default(), AddressPolicy::Public, Vec::new(), l).await;
+    let _holder = TcpStream::connect(h.proxy).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut second = TcpStream::connect(h.proxy).await.unwrap();
+    let mut buf = [0u8; 1];
+    let r = tokio::time::timeout(Duration::from_secs(2), second.read(&mut buf)).await;
+    assert!(matches!(r, Ok(Ok(0)) | Ok(Err(_))), "{r:?}");
+}
+
+#[tokio::test]
+async fn self_hosted_reaches_private_addresses_but_never_loopback_or_the_browser() {
+    let browser: IpAddr = "10.9.9.9".parse().unwrap();
+    let h = harness_with(
+        FakeLookup::default()
+            .with("intranet.test", &[&["10.0.0.5"]])
+            .with("chrome", &[&["10.9.9.9"]]),
+        AddressPolicy::AllowPrivate,
+        vec![browser],
+        limits(),
+    )
+    .await;
+    assert_eq!(h.status("intranet.test:443").await, 200);
+    assert_eq!(h.status("10.0.0.6:443").await, 200);
+    for target in [
+        "127.0.0.1:443",
+        "[::1]:443",
+        "[::ffff:127.0.0.1]:443",
+        "0.0.0.0:443",
+        "10.9.9.9:443",
+        "[::ffff:10.9.9.9]:443",
+        "chrome:443",
+        "localhost:443",
+    ] {
+        assert_eq!(h.status(target).await, 403, "{target}");
+    }
+}
