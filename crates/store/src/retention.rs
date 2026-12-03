@@ -1,5 +1,6 @@
 //! Daily cleanup: trims old crawl history (and site policy history) past each plan's retention
-//! window, deletes unclaimed no-signup audits after 7 days, and clears out expired
+//! window, deletes unclaimed no-signup audits after 7 days (leaving an `audit_records` row: the
+//! website and its headline numbers), and clears out expired
 //! tokens/sessions and old failed (30 days) and finished (14 days) jobs, API usage counters past
 //! 35 days and API keys
 //! revoked over 90 days ago, and prunes each AI access incident's finished rechecks to the newest
@@ -74,8 +75,24 @@ pub async fn run(
     .await?
     .rows_affected();
 
+    // One statement, so a site is never deleted without its record or recorded without being
+    // deleted (a sign-in can claim the site at any moment). The join reads the crawls as they
+    // were before the delete cascades to them.
     let unclaimed_sites_deleted = sqlx::query(
-        "DELETE FROM sites WHERE account_id IS NULL AND created_at < now() - interval '7 days'",
+        "WITH gone AS ( \
+           DELETE FROM sites \
+           WHERE account_id IS NULL AND created_at < now() - interval '7 days' \
+           RETURNING id, domain, start_url, created_at) \
+         INSERT INTO audit_records (site_id, domain, start_url, source, status, health_score, \
+                                    checks_passed, checks_total, pages, audited_at) \
+         SELECT g.id, g.domain, g.start_url, c.source, c.status::text, c.health_score, \
+                c.checks_passed, c.checks_total, \
+                (c.summary -> 'report_summary' ->> 'pages')::bigint, g.created_at \
+         FROM gone g \
+         LEFT JOIN LATERAL ( \
+           SELECT source, status, health_score, checks_passed, checks_total, summary \
+           FROM crawls WHERE site_id = g.id ORDER BY created_at DESC, id DESC LIMIT 1) c ON TRUE \
+         ON CONFLICT (site_id) DO NOTHING",
     )
     .execute(pool)
     .await?
