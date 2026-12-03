@@ -835,6 +835,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "codoseo-render"
+version = "0.1.0-rc.1"
+dependencies = [
+ "codoseo-core",
+ "codoseo-crawler",
+ "codoseo-geo",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "codoseo-store"
 version = "0.1.0-rc.1"
 dependencies = [

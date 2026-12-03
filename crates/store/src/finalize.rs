@@ -142,6 +142,8 @@ pub async fn finalize_with_policy(
         );
         sqlx::query(&sql).bind(site_id).execute(&mut *tx).await?;
     }
+    // The rendered sample's pages go with them; its summaries stay with the crawl history.
+    crate::render::prune_in(&mut tx, site_id).await?;
     // The site's icon as this crawl found it, or none.
     match &out.signals.icon {
         Some(icon) => {

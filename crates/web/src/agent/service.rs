@@ -1018,8 +1018,14 @@ fn next_offset(offset: u32, shown: u32, total: u32) -> Option<u32> {
 
 /// A check by slug.
 pub fn parse_check(slug: &str) -> Result<CheckId, AgentError> {
-    CheckId::from_slug(slug.trim()).ok_or_else(|| {
-        let valid: Vec<&str> = CheckId::ALL.iter().map(|c| c.slug()).collect();
+    // The rendered sample's checks are never set on a crawl's pages, so no page filter names them.
+    let known = CheckId::from_slug(slug.trim()).filter(|c| !c.is_render());
+    known.ok_or_else(|| {
+        let valid: Vec<&str> = CheckId::ALL
+            .iter()
+            .filter(|c| !c.is_render())
+            .map(|c| c.slug())
+            .collect();
         AgentError::BadRequest(format!(
             "Unknown check \"{slug}\". The check slugs are: {}.",
             valid.join(", ")

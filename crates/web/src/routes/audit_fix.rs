@@ -1132,6 +1132,38 @@ pub fn seo_hint(id: CheckId) -> (&'static str, &'static str) {
             "The robots meta tag and the X-Robots-Tag header say opposite things (index and noindex, or follow and nofollow). Search engines follow the stricter one.",
             "Decide what the page should say and make the meta tag and the header agree, or remove one of them. The header usually comes from the server, CDN or a plugin.",
         ),
+        CheckId::RenderTitleChanged => (
+            "The title in the HTML as served is not the one the page shows once its JavaScript runs. Crawlers that don't run scripts, and Google before it renders, see the first one.",
+            "Put the final title in the HTML the server sends (server-side rendering or prerendering), and keep scripts from replacing it.",
+        ),
+        CheckId::RenderH1Changed => (
+            "The H1 in the HTML as served differs from the one shown after JavaScript runs, or only exists after it.",
+            "Render the page's main heading on the server so the HTML as served already has it.",
+        ),
+        CheckId::RenderCanonicalChanged => (
+            "JavaScript adds, removes or changes the canonical. Search engines may use the one in the HTML as served, so the two can disagree about which address to index.",
+            "Set the canonical once, in the HTML the server sends, and don't change it from scripts.",
+        ),
+        CheckId::RenderRobotsChanged => (
+            "JavaScript adds, removes or changes the robots meta tag. A noindex in the HTML as served can keep the page out even if a script removes it later.",
+            "Set the robots meta tag on the server, with the value you want indexed, and don't change it from scripts.",
+        ),
+        CheckId::RenderContentJsOnly => (
+            "Most of the page's text appears only after JavaScript runs. AI crawlers and other bots that don't run scripts see a nearly empty page.",
+            "Server-side render or prerender the page's main content, so it is in the HTML as served.",
+        ),
+        CheckId::RenderLinksJsOnly => (
+            "Many internal links exist only after JavaScript runs, so crawlers that don't run scripts can't follow them to your other pages.",
+            "Render navigation and in-content links as plain <a href> elements in the HTML the server sends.",
+        ),
+        CheckId::RenderEmptyShell => (
+            "The HTML as served is an empty app shell: the page's content only exists once JavaScript runs, so bots that don't run scripts see nothing.",
+            "Use server-side rendering, static generation or prerendering for this page, so its content is in the HTML as served.",
+        ),
+        CheckId::RenderResourcesBlocked => (
+            "robots.txt blocks scripts or stylesheets on your own site that the page loads. Google doesn't fetch them either, so it may render the page without them.",
+            "Allow the script and stylesheet paths in robots.txt (for example Allow: /assets/), and keep blocking only what should not be crawled.",
+        ),
         CheckId::PolicyAddress => (
             "Your site policy names one preferred address; other forms split signals and cost a redirect hop.",
             "301-redirect every other host and trailing-slash form to the preferred one, and point canonicals and internal links straight at it.",

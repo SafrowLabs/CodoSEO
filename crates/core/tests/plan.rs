@@ -127,3 +127,12 @@ fn manual_ai_rechecks_per_day_follow_the_plan() {
     // A no-signup audit has no incidents to recheck.
     assert_eq!(PlanLimits::quick_audit().ai_rechecks_per_day, Some(0));
 }
+
+#[test]
+fn rendered_sample_pages_follow_the_plan() {
+    assert_eq!(PlanLimits::quick_audit().render_pages, 0);
+    assert_eq!(PlanLimits::for_plan(Plan::Free).render_pages, 0);
+    assert_eq!(PlanLimits::for_plan(Plan::Lite).render_pages, 10);
+    assert_eq!(PlanLimits::for_plan(Plan::Pro).render_pages, 20);
+    assert_eq!(PlanLimits::for_plan(Plan::SelfHosted).render_pages, 20);
+}

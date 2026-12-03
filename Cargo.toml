@@ -21,6 +21,7 @@ codoseo-mcp = { path = "crates/mcp", version = "0.1.0-rc.1" }
 codoseo-store = { path = "crates/store", version = "0.1.0-rc.1" }
 codoseo-web = { path = "crates/web", version = "0.1.0-rc.1" }
 codoseo-notify = { path = "crates/notify", version = "0.1.0-rc.1" }
+codoseo-render = { path = "crates/render", version = "0.1.0-rc.1" }
 codoseo-testkit = { path = "crates/testkit" }
 url = { version = "2.5.8", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }

@@ -57,6 +57,11 @@ pub struct PlanLimits {
     /// Pages a site policy may list as must-work (`seo.must_work`); `None` means unlimited. The
     /// home page and starred pages are checked on top of them.
     pub max_must_work: Option<u16>,
+    /// Key pages rendered in headless Chrome after each monitored crawl, to compare the HTML as
+    /// served with the page once its JavaScript ran (a sample, not a rendered crawl); 0 means
+    /// none. Only used when the install has a browser configured.
+    #[serde(default)]
+    pub render_pages: u8,
 }
 
 const HOUR: u64 = 3600;
@@ -80,6 +85,7 @@ impl PlanLimits {
                 outbound_checks: 300,
                 ai_rechecks_per_day: Some(3),
                 max_must_work: Some(5),
+                render_pages: 0,
             },
             Plan::Lite => PlanLimits {
                 max_sites: Some(5),
@@ -97,6 +103,7 @@ impl PlanLimits {
                 outbound_checks: 2000,
                 ai_rechecks_per_day: Some(20),
                 max_must_work: Some(20),
+                render_pages: 10,
             },
             Plan::Pro => PlanLimits {
                 max_sites: Some(10),
@@ -114,6 +121,7 @@ impl PlanLimits {
                 outbound_checks: 5000,
                 ai_rechecks_per_day: Some(60),
                 max_must_work: Some(50),
+                render_pages: 20,
             },
             // No plan caps, but finite defaults so a calendar or faceted search
             // can't crawl forever. Self-hosters can raise them in config.
@@ -134,6 +142,7 @@ impl PlanLimits {
                 outbound_checks: 5000,
                 ai_rechecks_per_day: None,
                 max_must_work: None,
+                render_pages: 20,
             },
         }
     }
@@ -159,6 +168,7 @@ impl PlanLimits {
             ai_rechecks_per_day: Some(0),
             // A no-signup audit is judged under the default policy, which lists none.
             max_must_work: Some(0),
+            render_pages: 0,
         }
     }
 }

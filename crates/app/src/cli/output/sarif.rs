@@ -53,6 +53,7 @@ fn category_label(c: Category) -> &'static str {
         Category::Social => "Social",
         Category::Schema => "Schema",
         Category::Policy => "Policy",
+        Category::Rendering => "Rendering",
     }
 }
 
@@ -284,9 +285,10 @@ pub fn document(audit: &Audit, verdict: &Verdict) -> Value {
     // keeps out of search as asked) are suppressions: reported, out of the health score.
     let policy = crate::cli::policy::of_audit(audit).unwrap_or_default();
     let thresholds = policy.thresholds();
-    let mut rules: Vec<Value> = CHECKS.iter().map(|d| seo_rule(d, &thresholds)).collect();
-    let mut index: BTreeMap<String, usize> = CHECKS
-        .iter()
+    // The rendered sample's checks are never drawn by an audit, so they are no rules of its.
+    let checks = || CHECKS.iter().filter(|d| !d.id.is_render());
+    let mut rules: Vec<Value> = checks().map(|d| seo_rule(d, &thresholds)).collect();
+    let mut index: BTreeMap<String, usize> = checks()
         .enumerate()
         .map(|(i, d)| (seo_rule_id(d.id), i))
         .collect();

@@ -16,6 +16,9 @@ pub enum Category {
     /// The site policy's SEO rules: set by the policy pass, and only when the policy has the
     /// rule behind them.
     Policy,
+    /// The rendered JavaScript sample's comparisons ([`CheckId::RENDER`]): kept with the sample,
+    /// never set on a page by a crawl and never counted in the health score.
+    Rendering,
 }
 
 /// What a check needs in order to run.
@@ -55,13 +58,14 @@ const fn d(
 }
 
 use Category::{
-    Content, Indexability, Links, OnPage, Policy, Response, Schema, Sitemap, Social, Technical,
+    Content, Indexability, Links, OnPage, Policy, Rendering, Response, Schema, Sitemap, Social,
+    Technical,
 };
 use Scope::{Page, Site, SiteWide};
 use Severity::{Critical as C, Notice as N, Warning as W};
 
 /// Every check, in `CheckId` order.
-pub static CHECKS: [CheckDef; 119] = [
+pub static CHECKS: [CheckDef; 127] = [
     d(
         CheckId::Http4xx,
         C,
@@ -871,11 +875,68 @@ pub static CHECKS: [CheckDef; 119] = [
         Page,
         "Robots meta tag and X-Robots-Tag header disagree",
     ),
+    d(
+        CheckId::RenderTitleChanged,
+        N,
+        Rendering,
+        Page,
+        "Title changes once JavaScript runs",
+    ),
+    d(
+        CheckId::RenderH1Changed,
+        N,
+        Rendering,
+        Page,
+        "H1 changes once JavaScript runs",
+    ),
+    d(
+        CheckId::RenderCanonicalChanged,
+        N,
+        Rendering,
+        Page,
+        "Canonical changes once JavaScript runs",
+    ),
+    d(
+        CheckId::RenderRobotsChanged,
+        N,
+        Rendering,
+        Page,
+        "Robots meta tag changes once JavaScript runs",
+    ),
+    d(
+        CheckId::RenderContentJsOnly,
+        N,
+        Rendering,
+        Page,
+        "Most of the text appears only after JavaScript runs",
+    ),
+    d(
+        CheckId::RenderLinksJsOnly,
+        N,
+        Rendering,
+        Page,
+        "Internal links appear only after JavaScript runs",
+    ),
+    d(
+        CheckId::RenderEmptyShell,
+        N,
+        Rendering,
+        Page,
+        "Page is an empty app shell until JavaScript runs",
+    ),
+    d(
+        CheckId::RenderResourcesBlocked,
+        N,
+        Rendering,
+        Page,
+        "robots.txt blocks scripts or styles the page needs",
+    ),
 ];
 
 /// Checks every crawl runs: all but the [`Category::Policy`] ones, which count only when the
-/// site policy declares their rule.
-pub const BASE_CHECKS: usize = CHECKS.len() - CheckId::POLICY.len();
+/// site policy declares their rule, and the [`Category::Rendering`] ones, which only the
+/// rendered sample draws and which never count.
+pub const BASE_CHECKS: usize = CHECKS.len() - CheckId::POLICY.len() - CheckId::RENDER.len();
 
 /// The metadata for one check.
 pub fn def(id: CheckId) -> &'static CheckDef {
@@ -888,6 +949,24 @@ mod tests {
 
     /// The health score reads only check counts, so a check named for AI access would be a way
     /// for those findings to move it. They live in `ai_incidents` and change rows instead.
+    #[test]
+    fn the_render_checks_are_notices_in_their_own_category() {
+        for d in CHECKS {
+            assert_eq!(
+                d.category == Category::Rendering,
+                d.id.is_render(),
+                "{:?}",
+                d.id
+            );
+        }
+        for id in CheckId::RENDER {
+            assert_eq!(def(id).severity, Severity::Notice, "{id:?}");
+            assert_eq!(def(id).scope, Scope::Page, "{id:?}");
+        }
+        // The count every page states (114 SEO checks) leaves them out.
+        assert_eq!(BASE_CHECKS, 114);
+    }
+
     #[test]
     fn no_check_is_an_ai_access_or_llms_check() {
         for id in CheckId::ALL {
