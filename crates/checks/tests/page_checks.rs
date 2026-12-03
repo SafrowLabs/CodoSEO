@@ -33,7 +33,7 @@ fn clean() -> PageRecord {
             title_count: 1,
             meta_description: Some("d".repeat(120)),
             canonical: Some(url.clone()),
-            hreflang: vec![("en".into(), url)],
+            hreflang: vec![("en".into(), url.clone()), ("x-default".into(), url)],
             h1: vec!["Heading".into()],
             h2: vec!["Section".into()],
             word_count: 400,
@@ -247,6 +247,84 @@ fn each_page_check_triggers_on_its_fixture() {
         }),
         (CheckId::StructuredDataUnreadable, |p| {
             p.fields.structured.flags = StructuredFlags::UNREADABLE
+        }),
+        (CheckId::CanonicalMultiple, |p| {
+            p.fields.flags = PageFlags::CANONICAL_MULTIPLE
+        }),
+        (CheckId::CanonicalConflicting, |p| {
+            p.fields.flags = PageFlags::CANONICAL_CONFLICTING
+        }),
+        (CheckId::CanonicalRelative, |p| {
+            p.fields.flags = PageFlags::CANONICAL_RELATIVE
+        }),
+        (CheckId::CanonicalFragment, |p| {
+            p.fields.flags = PageFlags::CANONICAL_FRAGMENT
+        }),
+        (CheckId::CanonicalOutsideHead, |p| {
+            p.fields.flags = PageFlags::CANONICAL_OUTSIDE_HEAD
+        }),
+        (CheckId::CanonicalHeaderMismatch, |p| {
+            p.fields.flags = PageFlags::CANONICAL_HEADER_MISMATCH
+        }),
+        (CheckId::HreflangXDefaultMissing, |p| {
+            p.fields.hreflang.retain(|(c, _)| c != "x-default")
+        }),
+        (CheckId::HreflangDuplicate, |p| {
+            p.fields
+                .hreflang
+                .push(("EN".into(), u("https://e.com/en/a")))
+        }),
+        (CheckId::HreflangLangMismatch, |p| {
+            p.fields.flags = PageFlags::HREFLANG_LANG_MISMATCH
+        }),
+        (CheckId::PaginationMultiple, |p| {
+            p.fields.flags = PageFlags::PAGINATION_MULTIPLE
+        }),
+        (CheckId::OgIncomplete, |p| {
+            p.fields.flags = PageFlags::OG_INCOMPLETE
+        }),
+        (CheckId::OgUrlMismatch, |p| {
+            p.fields.flags = PageFlags::OG_URL_MISMATCH
+        }),
+        (CheckId::OgDuplicate, |p| {
+            p.fields.flags = PageFlags::OG_DUPLICATE
+        }),
+        (CheckId::TwitterCardMissing, |p| {
+            p.fields.flags = PageFlags::NO_TWITTER_CARD
+        }),
+        (CheckId::TwitterCardInvalid, |p| {
+            p.fields.flags = PageFlags::TWITTER_CARD_INVALID
+        }),
+        (CheckId::OgImageInsecure, |p| {
+            p.fields.flags = PageFlags::OG_IMAGE_INSECURE
+        }),
+        (CheckId::NofollowPage, |p| {
+            p.fields.meta_robots = Some("index, nofollow".into())
+        }),
+        (CheckId::Noarchive, |p| {
+            p.fields.x_robots_tag = Some("noarchive".into())
+        }),
+        (CheckId::Nosnippet, |p| {
+            p.fields.meta_robots = Some("googlebot: nosnippet".into())
+        }),
+        (CheckId::MaxSnippetZero, |p| {
+            p.fields.meta_robots = Some("max-snippet: 0".into())
+        }),
+        (CheckId::UnavailableAfterPast, |p| {
+            p.fields.flags = PageFlags::UNAVAILABLE_AFTER_PAST
+        }),
+        (CheckId::MetaRefresh, |p| {
+            p.fields.flags = PageFlags::META_REFRESH
+        }),
+        (CheckId::MetaRefreshRedirect, |p| {
+            p.fields.flags = PageFlags::META_REFRESH_REDIRECT
+        }),
+        (CheckId::RobotsMetaOutsideHead, |p| {
+            p.fields.flags = PageFlags::ROBOTS_META_OUTSIDE_HEAD
+        }),
+        (CheckId::RobotsConflict, |p| {
+            p.fields.meta_robots = Some("index, follow".into());
+            p.fields.x_robots_tag = Some("nofollow".into())
         }),
     ];
     for (id, mutate) in &cases {
@@ -629,4 +707,64 @@ fn rich_result_checks_judge_only_indexable_html_pages() {
     ] {
         assert!(!has(&p, id), "{id:?}");
     }
+}
+
+#[test]
+fn wave_three_checks_hold_back_where_they_should() {
+    // Snippet directives mean nothing on a page that is noindex anyway.
+    let mut p = clean();
+    p.fields.meta_robots = Some("noindex, nosnippet, noarchive, max-snippet:0".into());
+    p.fields.flags = PageFlags::UNAVAILABLE_AFTER_PAST;
+    p.indexability = Indexability::Noindex;
+    for id in [
+        CheckId::Nosnippet,
+        CheckId::Noarchive,
+        CheckId::MaxSnippetZero,
+        CheckId::UnavailableAfterPast,
+    ] {
+        assert!(!has(&p, id), "{id:?}");
+    }
+    // A snippet limit that isn't 0, and directives for another bot, are fine.
+    let mut p = clean();
+    p.fields.meta_robots = Some("max-snippet:50, bingbot: noarchive, nofollow".into());
+    assert!(!has(&p, CheckId::MaxSnippetZero) && !has(&p, CheckId::Noarchive));
+    assert!(
+        !has(&p, CheckId::NofollowPage),
+        "the nofollow is scoped to bingbot"
+    );
+    // `none` is noindex and nofollow; the page is reported as nofollow (noindex is its own check).
+    let mut p = clean();
+    p.fields.meta_robots = Some("none".into());
+    assert!(has(&p, CheckId::NofollowPage));
+    // The same word twice, or a header that only adds, is no conflict.
+    let mut p = clean();
+    p.fields.meta_robots = Some("noindex".into());
+    p.fields.x_robots_tag = Some("noindex, noarchive".into());
+    assert!(!has(&p, CheckId::RobotsConflict));
+    p.fields.x_robots_tag = Some("all".into());
+    assert!(has(&p, CheckId::RobotsConflict));
+
+    // The same code for the same URL twice is not a duplicate; x-default is enough once.
+    let mut p = clean();
+    p.fields.hreflang.push(("en".into(), p.url.clone()));
+    assert!(!has(&p, CheckId::HreflangDuplicate));
+    p.fields.hreflang = vec![
+        ("en".into(), p.url.clone()),
+        ("X-Default".into(), p.url.clone()),
+    ];
+    assert!(!has(&p, CheckId::HreflangXDefaultMissing));
+    // No hreflang at all asks for no x-default.
+    p.fields.hreflang.clear();
+    assert!(!has(&p, CheckId::HreflangXDefaultMissing));
+
+    // Social checks: indexable pages only, and og_incomplete leaves pages without a title or
+    // image to og_missing.
+    let mut p = clean();
+    p.fields.flags = PageFlags::OG_INCOMPLETE.union(PageFlags::NO_TWITTER_CARD);
+    p.indexability = Indexability::Canonicalised;
+    assert!(!has(&p, CheckId::OgIncomplete) && !has(&p, CheckId::TwitterCardMissing));
+    let mut p = clean();
+    p.fields.flags = PageFlags::OG_INCOMPLETE;
+    p.fields.og.image = None;
+    assert!(has(&p, CheckId::OgMissing) && !has(&p, CheckId::OgIncomplete));
 }

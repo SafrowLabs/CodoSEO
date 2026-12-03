@@ -141,7 +141,7 @@ async fn the_default_policy_changes_nothing() {
         );
     }
     let (summary, passed, total) = summary(&db, crawl).await;
-    assert_eq!(total, 85);
+    assert_eq!(total, 114);
     assert!(passed <= 78);
     let report = &summary["policy"];
     assert_eq!(report["seo_gaps"], 0);

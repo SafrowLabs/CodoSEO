@@ -7,7 +7,7 @@
 [![License: AGPL-3.0](https://img.shields.io/crates/l/codoseo)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![CI](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml/badge.svg)](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml)
 
-CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **90 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, structured data and rich results, and more (85 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (99 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
+CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **119 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, structured data and rich results, and more (85 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (99 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
 
 - **A CLI** for one-off audits and CI gates (`codoseo crawl`, `codoseo diff`).
 - **A local MCP server** (`codoseo mcp`) so an AI agent such as Claude Code can audit sites from your machine.
@@ -116,7 +116,7 @@ codoseo diff baseline.json audit.json
 
 | Command | Description |
 |---|---|
-| `codoseo crawl <URL>` | Crawl a site, run the 85 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
+| `codoseo crawl <URL>` | Crawl a site, run the 114 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
 | `codoseo check <URL>` | Inspect one page: fields, raw HTML content, redirect chain, page-level issues |
 | `codoseo robots <URL>` | Show the site's `robots.txt`, test whether CodoSEObot may fetch a path and what it says to each AI bot |
 | `codoseo bots` | List the AI crawlers, fetchers and control tokens CodoSEO knows (`--format json` prints the public registry file) |
@@ -217,9 +217,9 @@ Run `codoseo <command> --help` for the full flag list.
 
 ---
 
-## The 90 SEO checks
+## The 119 SEO checks
 
-Every crawl runs the 85 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
+Every crawl runs the 114 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
 
 ### Response
 
@@ -242,6 +242,25 @@ Every crawl runs the 85 standard checks below; the 5 [site policy checks](#site-
 | Page is set to noindex | N | `noindex` |
 | Page points to a different canonical URL | N | `canonicalised` |
 | Canonical URL is missing | N | `canonical_missing` |
+| Page has more than one canonical tag | N | `canonical_multiple` |
+| Page has canonical tags that point to different URLs | N | `canonical_conflicting` |
+| Canonical URL is relative | N | `canonical_relative` |
+| Canonical URL has a # fragment | N | `canonical_fragment` |
+| Canonical tag is outside the page head | N | `canonical_outside_head` |
+| HTTP header and HTML name different canonicals | N | `canonical_header_mismatch` |
+| Canonical points to a page with its own canonical elsewhere | N | `canonical_chain` |
+| Page has more than one rel next or rel prev | N | `pagination_multiple` |
+| Rel next or prev points to a broken or noindex page | N | `pagination_to_broken` |
+| Paginated page is canonicalised to the first page | N | `pagination_canonical_to_first` |
+| Page is set to nofollow | N | `nofollow_page` |
+| Page is set to noarchive | N | `noarchive` |
+| Page is set to nosnippet | N | `nosnippet` |
+| Page is set to max-snippet:0 | N | `max_snippet_zero` |
+| Page's unavailable_after date has passed | N | `unavailable_after_past` |
+| Page reloads itself with a meta refresh | N | `meta_refresh` |
+| Page redirects with a meta refresh | N | `meta_refresh_redirect` |
+| Robots meta tag is outside the page head | N | `robots_meta_outside_head` |
+| Robots meta tag and X-Robots-Tag header disagree | N | `robots_conflict` |
 
 ### On-Page
 
@@ -345,6 +364,16 @@ Every crawl runs the 85 standard checks below; the 5 [site policy checks](#site-
 | Rich result markup is missing a required property | N | `rich_result_missing_required` |
 | Rich result markup is missing a recommended property | N | `rich_result_missing_recommended` |
 | Structured data can't be read as written | N | `structured_data_unreadable` |
+| Hreflang has no x-default entry | N | `hreflang_x_default_missing` |
+| Hreflang lists one language for two URLs | N | `hreflang_duplicate` |
+| Hreflang language differs from the page's html lang | N | `hreflang_lang_mismatch` |
+| Hreflang target uses a different language for itself | N | `hreflang_return_code_mismatch` |
+| Open Graph url, type or description is missing | N | `og_incomplete` |
+| Open Graph URL differs from the canonical | N | `og_url_mismatch` |
+| Page repeats an Open Graph tag | N | `og_duplicate` |
+| X (Twitter) card tag is missing | N | `twitter_card_missing` |
+| X (Twitter) card type is not valid | N | `twitter_card_invalid` |
+| Open Graph image is relative or not HTTPS | N | `og_image_insecure` |
 
 ### URLs, security headers, titles and headings
 
@@ -360,6 +389,16 @@ A crawl stored before these checks existed shows none of them, and the weekly di
 ### Structured data and rich results
 
 The five structured data checks read every HTML page's JSON-LD, Microdata and RDFa (see [docs/structured-data.md](docs/structured-data.md)). Types and properties are checked against the Schema.org vocabulary (version 30.1, built in, nothing fetched while crawling), the way Google's parser reads them (letter case doesn't matter). Items for a Google rich result (article, breadcrumb, product snippet, merchant listing, review snippet, organization, local business, event, recipe, video, job posting, software app, course, discussion forum, Q&A, profile page, employer rating) are checked against the properties Google's documentation requires and recommends; the rich result checks only judge indexable pages. Features Google has retired (FAQ, How-to, sitelinks search box and others) are not checked. The URL explorer's **Structured data** tab lists each item on a page with what is wrong in plain words, a **Rich results** filter finds the pages with each feature, and the site audit counts the pages that are eligible. All five are Notices. `jsonld_invalid` is unchanged: it still means a JSON-LD block doesn't parse.
+
+### Canonicals, hreflang, pagination, social tags and robots directives
+
+These 29 checks are all Notices. They read the raw HTML and the response headers in the same pass as everything else; nothing extra is fetched (no image is downloaded) and nothing new is stored but a few bits per page.
+
+- **Canonicals**: `canonical_multiple` is two or more `<link rel="canonical">` naming the same URL, `canonical_conflicting` two or more naming different ones (the first still counts as the page's canonical). `canonical_relative` is an address without a scheme and host (`/page`); a `//host/page` address is left to `protocol_relative_urls`. `canonical_outside_head` means the tag comes after the body has started. A canonical in the HTTP `Link` header (`Link: <https://example.com/a>; rel="canonical"`) is read too: it is the page's canonical when the HTML has none, and `canonical_header_mismatch` flags a header and HTML that disagree. `canonical_chain` is a canonical to a page of the crawl whose own canonical points elsewhere. A canonical to a redirect is `canonical_to_non_200`.
+- **Hreflang**: `hreflang_x_default_missing` asks every page with hreflang for an `x-default` entry. `hreflang_duplicate` is one code (any letter case) for two different URLs. `hreflang_lang_mismatch` compares the page's own entries with `<html lang>` by language only (`en-GB` and `en` agree). `hreflang_return_code_mismatch` is a page that names another under a code that page doesn't use for itself. Hreflang alternates in the HTTP `Link` header are used when the HTML lists none. A target that is noindex or canonicalised is `hreflang_to_broken`.
+- **Pagination** reads `<link rel="next">` and `<link rel="prev">` (having them is fine and flags nothing). `pagination_to_broken` only judges targets the crawl fetched. `pagination_canonical_to_first` is a page with a rel prev whose canonical is the first page of the series (a page with a rel next and no rel prev); a view-all canonical is not flagged.
+- **Social** checks judge indexable pages. `og_incomplete` asks a page that has an Open Graph title and image for `og:url`, `og:type` and `og:description`. `og_duplicate` is `og:title`, `og:description`, `og:url` or `og:type` twice (`og:image` may repeat). `twitter_card_invalid` accepts `summary`, `summary_large_image`, `app` and `player`. `og_image_insecure` is a relative `og:image`, or an `http://` one on an HTTPS page.
+- **Directives** are read from the meta robots tag, the `X-Robots-Tag` header and the `googlebot` meta tag, as `noindex` is. `nofollow_page` is `nofollow` or `none` for the whole page; `none` is not a separate check, since it already shows as `noindex` and `nofollow_page`. `noarchive`, `nosnippet`, `max_snippet_zero` and `unavailable_after_past` only judge pages that are not noindex; the date counts as passed when it is over a day before the crawl. `meta_refresh` is a refresh that reloads the page, `meta_refresh_redirect` one that sends to another URL. `robots_conflict` is a meta tag and header that say opposite things (`index` and `noindex`, `follow` and `nofollow`).
 
 ### Links to other sites, images, scripts and stylesheets
 
@@ -385,7 +424,7 @@ Five more checks run only when the site policy declares the rule behind them; th
 
 ## The 9 AI & GEO checks
 
-Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 90 + 9 = 99 checks in all (94 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
+Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 119 + 9 = 128 checks in all (123 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
 
 | Check | Slug |
 |---|---|
@@ -467,7 +506,7 @@ The action installs the release binary (checksum verified), annotates the run an
 
 ### Health score
 
-The score is 0–100 and reads only the SEO checks: the 85 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
+The score is 0–100 and reads only the SEO checks: the 114 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
 
 ---
 
@@ -600,7 +639,7 @@ The project is a Cargo workspace:
 crates/
   core/       — shared types: URLs, page records, check IDs, audit format
   crawler/    — fetcher, robots.txt, sitemaps, politeness, crawl loop
-  checks/     — the 90 SEO check definitions, scoring, site-wide analysis
+  checks/     — the 119 SEO check definitions, scoring, site-wide analysis
   diff/       — audit comparison engine
   geo/        — AI bot registry (CC0 data), robots.txt verdicts, AI access report and findings
   mcp/        — MCP server: the 12 local tools and the hosted tools, over rmcp

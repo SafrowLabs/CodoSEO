@@ -87,6 +87,19 @@ pub struct PageFields {
     /// page recorded before structured data was read; the per-item detail is kept apart.
     #[serde(default, skip_serializing_if = "StructuredSummary::is_empty")]
     pub structured: StructuredSummary,
+    /// The page's `<link rel="next">` and `<link rel="prev">`, for the pagination checks after
+    /// the crawl. `None` for a page with neither; kept in memory only, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pagination: Option<Box<Pagination>>,
+}
+
+/// Where a paginated page's `<link rel="next">` and `<link rel="prev">` lead (the first of each).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pagination {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Url>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev: Option<Url>,
 }
 
 /// Problems with a page's response headers and markup, one bit each, set only when the page has
@@ -127,6 +140,42 @@ impl PageFlags {
     /// The headings skip a level (an H1 then an H3), or the page has an H1 and some other
     /// heading comes before it.
     pub const HEADINGS_OUT_OF_ORDER: PageFlags = PageFlags(1 << 11);
+    /// More than one `<link rel="canonical">`, all naming the same address.
+    pub const CANONICAL_MULTIPLE: PageFlags = PageFlags(1 << 12);
+    /// More than one `<link rel="canonical">`, naming different addresses.
+    pub const CANONICAL_CONFLICTING: PageFlags = PageFlags(1 << 13);
+    /// A `<link rel="canonical">` address is relative (`/page`, `page`), not absolute.
+    pub const CANONICAL_RELATIVE: PageFlags = PageFlags(1 << 14);
+    /// A `<link rel="canonical">` address has a `#fragment`.
+    pub const CANONICAL_FRAGMENT: PageFlags = PageFlags(1 << 15);
+    /// A `<link rel="canonical">` after the body has started, where search engines ignore it.
+    pub const CANONICAL_OUTSIDE_HEAD: PageFlags = PageFlags(1 << 16);
+    /// The HTTP `Link` header names a different canonical from the HTML.
+    pub const CANONICAL_HEADER_MISMATCH: PageFlags = PageFlags(1 << 17);
+    /// The page's own hreflang entries name a language other than its `<html lang>`.
+    pub const HREFLANG_LANG_MISMATCH: PageFlags = PageFlags(1 << 18);
+    /// More than one `<link rel="next">` or `<link rel="prev">`, to different addresses.
+    pub const PAGINATION_MULTIPLE: PageFlags = PageFlags(1 << 19);
+    /// The page has Open Graph tags but no `og:url`, `og:type` or `og:description`.
+    pub const OG_INCOMPLETE: PageFlags = PageFlags(1 << 20);
+    /// `og:url` names a different address from the canonical.
+    pub const OG_URL_MISMATCH: PageFlags = PageFlags(1 << 21);
+    /// `og:title`, `og:description`, `og:url` or `og:type` appears more than once.
+    pub const OG_DUPLICATE: PageFlags = PageFlags(1 << 22);
+    /// No `twitter:card` meta tag.
+    pub const NO_TWITTER_CARD: PageFlags = PageFlags(1 << 23);
+    /// `twitter:card` is not `summary`, `summary_large_image`, `app` or `player`.
+    pub const TWITTER_CARD_INVALID: PageFlags = PageFlags(1 << 24);
+    /// `og:image` is a relative address, or a plain `http://` one on an HTTPS page.
+    pub const OG_IMAGE_INSECURE: PageFlags = PageFlags(1 << 25);
+    /// An `unavailable_after` robots directive whose date had passed when the page was fetched.
+    pub const UNAVAILABLE_AFTER_PAST: PageFlags = PageFlags(1 << 26);
+    /// A `<meta http-equiv="refresh">` that reloads the page itself.
+    pub const META_REFRESH: PageFlags = PageFlags(1 << 27);
+    /// A `<meta http-equiv="refresh">` that sends the visitor to another address.
+    pub const META_REFRESH_REDIRECT: PageFlags = PageFlags(1 << 28);
+    /// A `<meta name="robots">` after the body has started.
+    pub const ROBOTS_META_OUTSIDE_HEAD: PageFlags = PageFlags(1 << 29);
 
     pub const EMPTY: PageFlags = PageFlags(0);
 
@@ -260,6 +309,20 @@ impl PageFields {
             || self.our_bot_meta_has(["nofollow", "none"])
     }
 
+    /// Every robots directive that applies to us, from the meta robots tag, the `X-Robots-Tag`
+    /// header and the `googlebot` and `codoseobot` metas, read with [`directives_for`] as
+    /// [`PageFields::is_noindex`] and the AI answer eligibility read them.
+    pub fn our_directives(&self) -> Vec<String> {
+        let mut out = directives_for(self.meta_robots.as_deref(), &OUR_AGENTS);
+        out.extend(directives_for(self.x_robots_tag.as_deref(), &OUR_AGENTS));
+        for (name, content) in &self.ai.bot_meta {
+            if OUR_AGENTS.contains(&name.as_str()) {
+                out.extend(directives_for(Some(content), &OUR_AGENTS));
+            }
+        }
+        out
+    }
+
     fn our_bot_meta_has(&self, words: [&str; 2]) -> bool {
         self.ai
             .bot_meta
@@ -350,6 +413,11 @@ impl PageRecord {
                 .sum::<usize>()
             + opt(&f.ai.tdm_reservation)
             + opt(&f.ai.tdm_policy)
+            + f.pagination.as_ref().map_or(0, |p| {
+                std::mem::size_of::<Pagination>()
+                    + p.next.as_ref().map_or(0, url)
+                    + p.prev.as_ref().map_or(0, url)
+            })
     }
 
     /// Hash of the fields change detection compares: status, title, description, first H1,

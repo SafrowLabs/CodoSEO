@@ -83,7 +83,7 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
             h("robots.txt blocking the site", "r"),
             h("Pages blocked by robots.txt", "a"),
             h("Canonical to non-200", "a"),
-            h("Noindex and missing canonicals", "n0"),
+            h("Noindex, canonical and directive problems", "n0"),
         ],
     ),
     (
@@ -137,7 +137,10 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
     (
         Category::Social,
         "Social",
-        &[h("Missing Open Graph title or image", "n0")],
+        &[
+            h("Missing Open Graph title or image", "n0"),
+            h("Open Graph and X card details", "n0"),
+        ],
     ),
     (
         Category::Schema,
@@ -149,7 +152,7 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
                 "n0",
             ),
             h("Schema.org types and properties", "n0"),
-            h("hreflang missing self-reference", "n0"),
+            h("hreflang self-reference, x-default and codes", "n0"),
         ],
     ),
 ];

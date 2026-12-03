@@ -1016,6 +1016,122 @@ pub fn seo_hint(id: CheckId) -> (&'static str, &'static str) {
             "Part of the page's structured data is written in a way search engines can't read (JSON-LD without @context, Microdata with an incomplete itemtype or an itemprop outside any item), so it is ignored.",
             "Open the page's Structured data tab in the URL explorer to see the exact markup. Add \"@context\": \"https://schema.org\" to JSON-LD, use full addresses like https://schema.org/Product in itemtype, and put each itemprop inside the element that has itemscope.",
         ),
+        CheckId::CanonicalMultiple => (
+            "The page has more than one canonical tag. They point to the same URL today, but a later edit to only one of them would leave search engines with two answers.",
+            "Keep one <link rel=\"canonical\"> in the <head>. Two usually come from the theme and an SEO plugin both adding one; turn one of them off.",
+        ),
+        CheckId::CanonicalConflicting => (
+            "The page's canonical tags point to different URLs. When they disagree, search engines may ignore all of them and pick the canonical themselves.",
+            "Keep one <link rel=\"canonical\"> that points to the right URL and remove the others. Check the theme, SEO plugin and any tag manager that adds one.",
+        ),
+        CheckId::CanonicalRelative => (
+            "The canonical is written as a relative address (/page). Search engines accept it, but a wrong base tag or a copy of the page on another host can make it point somewhere you didn't mean.",
+            "Write the canonical as a full address, with https:// and the host, such as https://example.com/page.",
+        ),
+        CheckId::CanonicalFragment => (
+            "Search engines ignore everything after # in an address, so a canonical with a #fragment points to the page without it, which is rarely what was meant.",
+            "Remove the # and what follows it from the canonical URL.",
+        ),
+        CheckId::CanonicalOutsideHead => (
+            "The canonical tag comes after the body has started, and search engines only read it in the head, so it is ignored.",
+            "Move <link rel=\"canonical\"> into the <head>. Something before it (often a script, image or tag that belongs in the body) can end the head early.",
+        ),
+        CheckId::CanonicalHeaderMismatch => (
+            "The HTTP Link header names one canonical and the HTML names another. With two answers, search engines may ignore both.",
+            "Make the Link header and the <link rel=\"canonical\"> name the same URL, or remove one of them. The header usually comes from the server, CDN or a plugin.",
+        ),
+        CheckId::CanonicalChain => (
+            "The canonical points to a page whose own canonical points somewhere else. Search engines may not follow the chain to its end and can pick the wrong page.",
+            "Point the canonical straight at the final URL, the one whose canonical points to itself.",
+        ),
+        CheckId::HreflangXDefaultMissing => (
+            "Without an x-default entry, visitors whose language none of your versions match get whichever version search engines choose.",
+            "Add <link rel=\"alternate\" hreflang=\"x-default\" href=\"…\"> to each page of the set, pointing to the version for everyone else (often the language picker or the main version).",
+        ),
+        CheckId::HreflangDuplicate => (
+            "The same language code points to two different URLs, so search engines can't tell which one to show and may ignore both.",
+            "Keep one hreflang entry per language and region, and point it to the right URL.",
+        ),
+        CheckId::HreflangLangMismatch => (
+            "The page's hreflang entry for itself names a different language from its <html lang>, so one of them is wrong.",
+            "Make the page's own hreflang code and its <html lang> attribute name the same language, the one the page is written in.",
+        ),
+        CheckId::HreflangReturnCodeMismatch => (
+            "This page lists another page under one language, but that page lists itself under a different one. Search engines need the codes to match before they use the pair.",
+            "Use the same language code for each URL on every page of the set. The code a page gives itself is usually the right one.",
+        ),
+        CheckId::PaginationMultiple => (
+            "The page has more than one rel next or rel prev link, pointing to different pages, so the order of the series is unclear.",
+            "Keep one <link rel=\"next\"> and one <link rel=\"prev\"> per page, pointing to the pages right after and before it.",
+        ),
+        CheckId::PaginationToBroken => (
+            "A rel next or prev link points to a page that is broken, redirects or is set to noindex, which breaks the series.",
+            "Point rel next and prev to the live, indexable pages of the series, or remove the link on the last and first page.",
+        ),
+        CheckId::PaginationCanonicalToFirst => (
+            "A later page of a series points its canonical to the first page, so search engines may skip the items listed only on the later pages.",
+            "Give each page of the series a canonical to itself (page 2 to page 2). Point them all to one page only if it is a view-all page that lists everything.",
+        ),
+        CheckId::OgIncomplete => (
+            "Shared links fall back on guesses for what is missing, so the preview can show the wrong address, type or text.",
+            "Add og:url (the page's canonical URL), og:type (website or article) and og:description to each page.",
+        ),
+        CheckId::OgUrlMismatch => (
+            "The og:url names a different URL from the canonical, so shares and likes can be counted for another URL.",
+            "Set og:url to the same URL as the page's canonical.",
+        ),
+        CheckId::OgDuplicate => (
+            "An Open Graph tag that should appear once (og:title, og:description, og:url or og:type) appears more than once, and sharing sites may pick the wrong one.",
+            "Keep one of each. Two sets usually come from the theme and an SEO plugin both adding them; turn one of them off.",
+        ),
+        CheckId::TwitterCardMissing => (
+            "Without a twitter:card tag, X may show a plain link or a small preview instead of a card.",
+            "Add <meta name=\"twitter:card\" content=\"summary_large_image\"> to each page. X reads the title, description and image from the Open Graph tags.",
+        ),
+        CheckId::TwitterCardInvalid => (
+            "X only knows the card types summary, summary_large_image, app and player, so this one is ignored.",
+            "Set twitter:card to summary_large_image (a large picture) or summary (a small one).",
+        ),
+        CheckId::OgImageInsecure => (
+            "Sharing sites need a full https:// address for the picture. A relative or plain http:// address may show no picture at all.",
+            "Write og:image as a full address starting with https://, such as https://example.com/images/share.png.",
+        ),
+        CheckId::NofollowPage => (
+            "The page tells search engines not to follow any of its links, so the pages it links to get no credit from it and may be found later or not at all.",
+            "Remove nofollow (or none) from the robots meta tag or X-Robots-Tag header, unless the page really should pass nothing on. Use rel=\"nofollow\" on single links instead.",
+        ),
+        CheckId::Noarchive => (
+            "Google ignores noarchive, but Bing reads it as a request to keep the page out of Copilot and other AI answers, while it stays in search results.",
+            "Remove noarchive from the robots meta tag or X-Robots-Tag header if the page should appear in AI answers.",
+        ),
+        CheckId::Nosnippet => (
+            "Search results show no text from the page, and Google and Bing leave it out of AI answers, which usually means fewer clicks.",
+            "Remove nosnippet from the robots meta tag or X-Robots-Tag header. To hide only part of the page, wrap that part in data-nosnippet.",
+        ),
+        CheckId::MaxSnippetZero => (
+            "max-snippet:0 allows no text in search results, which works like nosnippet and keeps the page out of Google's AI answers.",
+            "Remove max-snippet:0, or set a length such as max-snippet:160 or max-snippet:-1 (no limit).",
+        ),
+        CheckId::UnavailableAfterPast => (
+            "The page's unavailable_after date has passed, so Google stops showing it in search results.",
+            "Remove unavailable_after from the robots meta tag or X-Robots-Tag header, or set a date in the future if the page should still expire.",
+        ),
+        CheckId::MetaRefresh => (
+            "The page reloads itself with a meta refresh. Visitors lose their place, screen readers start again and the page is fetched over and over.",
+            "Remove the <meta http-equiv=\"refresh\"> and update the content with a script instead, if it needs updating at all.",
+        ),
+        CheckId::MetaRefreshRedirect => (
+            "The page sends visitors on with a meta refresh. Search engines treat it like a slow redirect at best, and it is a poor experience.",
+            "Replace the meta refresh with a 301 redirect on the server, and update the links that point to this page.",
+        ),
+        CheckId::RobotsMetaOutsideHead => (
+            "The robots meta tag comes after the body has started. Search engines expect it in the head and may not apply it.",
+            "Move <meta name=\"robots\"> into the <head>. Something before it (often a script or tag that belongs in the body) can end the head early.",
+        ),
+        CheckId::RobotsConflict => (
+            "The robots meta tag and the X-Robots-Tag header say opposite things (index and noindex, or follow and nofollow). Search engines follow the stricter one.",
+            "Decide what the page should say and make the meta tag and the header agree, or remove one of them. The header usually comes from the server, CDN or a plugin.",
+        ),
         CheckId::PolicyAddress => (
             "Your site policy names one preferred address; other forms split signals and cost a redirect hop.",
             "301-redirect every other host and trailing-slash form to the preferred one, and point canonicals and internal links straight at it.",

@@ -5,11 +5,11 @@ use codoseo_core::check::{CheckId, IssueBits};
 #[test]
 fn check_ids_are_dense_unique_and_fit_issue_bits() {
     let bits: Vec<u8> = CheckId::ALL.iter().map(|c| c.bit()).collect();
-    assert_eq!(bits, (0..90).collect::<Vec<u8>>());
+    assert_eq!(bits, (0..119).collect::<Vec<u8>>());
     for c in CheckId::ALL {
         assert_eq!(CheckId::from_bit(c.bit()), Some(c));
     }
-    assert_eq!(CheckId::from_bit(90), None);
+    assert_eq!(CheckId::from_bit(119), None);
     assert!(
         CheckId::ALL
             .iter()
@@ -17,7 +17,7 @@ fn check_ids_are_dense_unique_and_fit_issue_bits() {
     );
     const { assert!(IssueBits::BITS >= 256) };
     let slugs: HashSet<_> = CheckId::ALL.iter().map(|c| c.slug()).collect();
-    assert_eq!(slugs.len(), 90);
+    assert_eq!(slugs.len(), 119);
     assert_eq!(
         serde_json::to_string(&CheckId::TitleMissing).unwrap(),
         "\"title_missing\""
@@ -35,7 +35,7 @@ fn slug_matches_serde_name_for_every_check() {
 }
 
 /// The persisted bit of every check. Never edit an existing row; new checks are appended.
-const PINNED: [(&str, u8); 90] = [
+const PINNED: [(&str, u8); 119] = [
     ("http_4xx", 0),
     ("http_5xx", 1),
     ("fetch_failed", 2),
@@ -126,6 +126,35 @@ const PINNED: [(&str, u8); 90] = [
     ("rich_result_missing_required", 87),
     ("rich_result_missing_recommended", 88),
     ("structured_data_unreadable", 89),
+    ("canonical_multiple", 90),
+    ("canonical_conflicting", 91),
+    ("canonical_relative", 92),
+    ("canonical_fragment", 93),
+    ("canonical_outside_head", 94),
+    ("canonical_header_mismatch", 95),
+    ("canonical_chain", 96),
+    ("hreflang_x_default_missing", 97),
+    ("hreflang_duplicate", 98),
+    ("hreflang_lang_mismatch", 99),
+    ("hreflang_return_code_mismatch", 100),
+    ("pagination_multiple", 101),
+    ("pagination_to_broken", 102),
+    ("pagination_canonical_to_first", 103),
+    ("og_incomplete", 104),
+    ("og_url_mismatch", 105),
+    ("og_duplicate", 106),
+    ("twitter_card_missing", 107),
+    ("twitter_card_invalid", 108),
+    ("og_image_insecure", 109),
+    ("nofollow_page", 110),
+    ("noarchive", 111),
+    ("nosnippet", 112),
+    ("max_snippet_zero", 113),
+    ("unavailable_after_past", 114),
+    ("meta_refresh", 115),
+    ("meta_refresh_redirect", 116),
+    ("robots_meta_outside_head", 117),
+    ("robots_conflict", 118),
 ];
 
 #[test]
@@ -148,11 +177,14 @@ fn stable_values_never_move() {
     assert_eq!(CheckId::UrlInternalSearch as u8, 64);
     assert_eq!(CheckId::HeadingsOutOfOrder as u8, 84);
     assert_eq!(CheckId::StructuredDataUnreadable as u8, 89);
+    assert_eq!(CheckId::CanonicalMultiple as u8, 90);
+    assert_eq!(CheckId::OgIncomplete as u8, 104);
+    assert_eq!(CheckId::RobotsConflict as u8, 118);
 }
 
 #[test]
 fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
-    assert_eq!(CheckId::LAST, CheckId::StructuredDataUnreadable);
+    assert_eq!(CheckId::LAST, CheckId::RobotsConflict);
     // Crawls stored before the ID was recorded ran the checks up to `hreflang_no_return`.
     assert!(CheckId::HreflangNoReturn.ran_by(None));
     assert!(!CheckId::UrlUppercase.ran_by(None));
@@ -172,6 +204,12 @@ fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
         assert!(id.ran_by(Some(CheckId::LAST.bit())));
     }
     assert!(CheckId::JsonldInvalid.ran_by(before));
+    // Nor did one from before the canonical, hreflang, pagination, social and directive checks.
+    let before = Some(CheckId::StructuredDataUnreadable.bit());
+    for id in CheckId::ALL.into_iter().filter(|c| c.bit() >= 90) {
+        assert!(!id.ran_by(before) && !id.ran_by(None), "{id:?}");
+        assert!(id.ran_by(Some(CheckId::LAST.bit())));
+    }
 }
 
 #[test]

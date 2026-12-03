@@ -1,5 +1,5 @@
 name: CodoSEO audit
-description: Crawl a site, run the 90 SEO checks (85 standard, 5 a site policy turns on) and the 9 AI & GEO checks, and fail the job on SEO or GEO regressions. Writes SARIF for code scanning.
+description: Crawl a site, run the 119 SEO checks (114 standard, 5 a site policy turns on) and the 9 AI & GEO checks, and fail the job on SEO or GEO regressions. Writes SARIF for code scanning.
 author: SafrowLabs
 branding:
   icon: search

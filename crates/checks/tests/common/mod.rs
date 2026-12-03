@@ -41,7 +41,7 @@ pub fn pg(path: &str) -> PageRecord {
             title_count: 1,
             meta_description: Some(padded(&format!("D{path}"), 'd', 120)),
             canonical: Some(url.clone()),
-            hreflang: vec![("en".into(), url)],
+            hreflang: vec![("en".into(), url.clone()), ("x-default".into(), url)],
             h1: vec![format!("Heading {path}")],
             h2: vec![format!("Section {path}")],
             word_count: 400,

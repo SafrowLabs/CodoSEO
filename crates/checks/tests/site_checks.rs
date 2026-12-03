@@ -393,8 +393,8 @@ fn counts_are_in_check_id_order_and_checks_passed_follows() {
     let ids: Vec<u8> = r.counts.iter().map(|(c, _)| c.bit()).collect();
     assert!(ids.windows(2).all(|w| w[0] < w[1]));
     assert!(r.counts.iter().all(|(_, n)| *n > 0));
-    assert_eq!(r.checks_total, 85);
-    assert_eq!(usize::from(r.checks_passed), 85 - r.counts.len());
+    assert_eq!(r.checks_total, 114);
+    assert_eq!(usize::from(r.checks_passed), 114 - r.counts.len());
 }
 
 #[test]
@@ -657,4 +657,132 @@ fn links_to_problem_pages_are_listed_up_to_the_cap_and_the_rest_counted() {
     assert_eq!(to_gone, MAX_INLINK_SAMPLES + extra);
     assert_eq!(o.dropped.inlinks, 30 - MAX_INLINK_SAMPLES as u32);
     assert_eq!(report.summary.dropped.inlinks, o.dropped.inlinks);
+}
+
+#[test]
+fn canonical_chains_follow_one_step() {
+    // /a names /b as canonical, and /b names /c: a chain. /d names /c, which names itself.
+    let mut a = pg("/a");
+    a.fields.canonical = Some(u("https://e.com/b"));
+    a.indexability = Indexability::Canonicalised;
+    let mut b = pg("/b");
+    b.fields.canonical = Some(u("https://e.com/c"));
+    b.indexability = Indexability::Canonicalised;
+    let c = pg("/c");
+    let mut d = pg("/d");
+    d.fields.canonical = Some(u("https://e.com/c"));
+    d.indexability = Indexability::Canonicalised;
+    // A canonical to a page the crawl never fetched says nothing.
+    let mut e = pg("/e");
+    e.fields.canonical = Some(u("https://e.com/elsewhere"));
+    e.indexability = Indexability::Canonicalised;
+    let mut o = out(
+        vec![home(), a, b, c, d, e],
+        &[(0, 1), (0, 2), (0, 3), (0, 4), (0, 5)],
+    );
+    run_checks(&mut o);
+    let has = |i: usize| o.pages[i].issues.contains(CheckId::CanonicalChain);
+    assert!(has(1));
+    assert!(!has(2) && !has(3) && !has(4) && !has(5) && !has(0));
+}
+
+#[test]
+fn hreflang_codes_must_match_what_each_page_calls_itself() {
+    let alt = |p: &mut PageRecord, pairs: &[(&str, &str)]| {
+        p.fields.hreflang = pairs
+            .iter()
+            .map(|(lang, path)| ((*lang).to_owned(), u(&format!("https://e.com{path}"))))
+            .collect();
+    };
+    // /en calls /de "fr", but /de calls itself "de". /de calls /en "EN-gb", which /en uses.
+    let mut en = pg("/en");
+    alt(
+        &mut en,
+        &[("en-GB", "/en"), ("fr", "/de"), ("x-default", "/en")],
+    );
+    let mut de = pg("/de");
+    alt(
+        &mut de,
+        &[("de", "/de"), ("EN-gb", "/en"), ("x-default", "/en")],
+    );
+    let mut o = out(vec![home(), en, de], &[(0, 1), (0, 2)]);
+    run_checks(&mut o);
+    let has = |i: usize| {
+        o.pages[i]
+            .issues
+            .contains(CheckId::HreflangReturnCodeMismatch)
+    };
+    assert!(has(1), "/en calls /de fr");
+    assert!(!has(2), "/de names /en with the code /en uses");
+}
+
+#[test]
+fn pagination_targets_and_canonicals() {
+    use codoseo_core::page::Pagination;
+    let pages = |next: Option<&str>, prev: Option<&str>| {
+        Some(Box::new(Pagination {
+            next: next.map(|p| u(&format!("https://e.com{p}"))),
+            prev: prev.map(|p| u(&format!("https://e.com{p}"))),
+        }))
+    };
+    // /blog is page 1, /blog/2 page 2 canonicalised to /blog, /blog/3 page 3 with its own
+    // canonical, whose next (/blog/4) is gone and whose prev (/blog/2) is fine.
+    let mut first = pg("/blog");
+    first.fields.pagination = pages(Some("/blog/2"), None);
+    let mut second = pg("/blog/2");
+    second.fields.pagination = pages(Some("/blog/3"), Some("/blog"));
+    second.fields.canonical = Some(u("https://e.com/blog"));
+    second.indexability = Indexability::Canonicalised;
+    let mut third = pg("/blog/3");
+    third.fields.pagination = pages(Some("/blog/4"), Some("/blog/2"));
+    let fourth = broken("/blog/4");
+    // A page 2 canonicalised to a view-all page is fine.
+    let mut view_all_page = pg("/list/2");
+    view_all_page.fields.pagination = pages(None, Some("/list"));
+    view_all_page.fields.canonical = Some(u("https://e.com/list/all"));
+    view_all_page.indexability = Indexability::Canonicalised;
+    let mut first_list = pg("/list");
+    first_list.fields.pagination = pages(Some("/list/2"), None);
+    let all = pg("/list/all");
+    let mut noindex_next = pg("/n");
+    noindex_next.fields.pagination = pages(Some("/n/2"), None);
+    let mut n2 = pg("/n/2");
+    n2.fields.meta_robots = Some("noindex".into());
+    n2.indexability = Indexability::Noindex;
+
+    let mut o = out(
+        vec![
+            home(),
+            first,
+            second,
+            third,
+            fourth,
+            view_all_page,
+            first_list,
+            all,
+            noindex_next,
+            n2,
+        ],
+        &[
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (0, 5),
+            (0, 6),
+            (0, 7),
+            (0, 8),
+            (8, 9),
+        ],
+    );
+    run_checks(&mut o);
+    let has = |i: usize, id: CheckId| o.pages[i].issues.contains(id);
+    assert!(has(2, CheckId::PaginationCanonicalToFirst));
+    assert!(!has(3, CheckId::PaginationCanonicalToFirst));
+    assert!(!has(5, CheckId::PaginationCanonicalToFirst));
+    assert!(has(3, CheckId::PaginationToBroken), "/blog/4 is 404");
+    assert!(has(8, CheckId::PaginationToBroken), "/n/2 is noindex");
+    for i in [1, 2, 5, 6] {
+        assert!(!has(i, CheckId::PaginationToBroken), "{i}");
+    }
 }
