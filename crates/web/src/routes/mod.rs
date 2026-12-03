@@ -34,6 +34,7 @@ pub mod policy;
 pub mod policy_seo;
 pub mod quick;
 pub mod rankorg;
+pub mod rendering;
 pub mod search;
 pub mod seo;
 pub mod ses_hook;
@@ -62,6 +63,7 @@ pub fn router() -> Router<AppState> {
         .merge(explorer::routes())
         .merge(graph::routes())
         .merge(audit::routes())
+        .merge(rendering::routes())
         .merge(changes::routes())
         .merge(ai_access::routes())
         .merge(policy::routes())

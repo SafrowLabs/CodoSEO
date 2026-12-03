@@ -159,6 +159,8 @@ pub struct DoneAudit {
     /// The rich result features the pages have structured data for; `None` on a crawl from
     /// before structured data was read.
     pub rich: Option<RichCard>,
+    /// The rendered JavaScript sample; `None` when the install has no browser.
+    pub render: Option<crate::routes::rendering::RenderCard>,
 }
 
 /// The site's structured data at a glance: per Google rich result feature, the pages that have
@@ -474,6 +476,7 @@ async fn load_body(state: &AppState, site: &Site, plan: Plan) -> Result<AuditBod
             let failed =
                 newest.filter(|c| c.status == CrawlStatus::Failed && c.number > crawl.number);
             let mut done = done_audit(state, site, &crawl, failed.as_ref()).await?;
+            done.render = crate::routes::rendering::card(state, site.id, crawl.id, plan).await?;
             done.interest_link = state.config.mode == crate::config::Mode::Cloud
                 && crawl
                     .summary()
@@ -752,6 +755,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
             .as_ref()
             .filter(|s| s.ran(CheckId::SchemaTypeUnknown))
             .map(|_| rich_card(&base, demo, &summary)),
+        render: None,
     }
 }
 

@@ -182,6 +182,9 @@ pub struct Config {
     /// `self_hosted` plan, at most [`MAX_PROBE_URLS`]; `None` when unset or not a whole number.
     /// The web role reads it to show the probe switch and say when the checks are off.
     pub probe_urls: Option<u8>,
+    /// The rendered JavaScript sample is on (`CODOSEO_RENDER_CDP_URL` is set, as the worker
+    /// reads it). Off, the audit shows nothing of it and reads none of its tables.
+    pub render: bool,
 }
 
 /// The most pages `CODOSEO_PROBE_URLS` may ask for (the worker clamps to it too).
@@ -237,6 +240,7 @@ impl std::fmt::Debug for Config {
             .field("billing", &self.billing)
             .field("mcp", &self.mcp)
             .field("probe_urls", &self.probe_urls)
+            .field("render", &self.render)
             .finish()
     }
 }
@@ -410,6 +414,7 @@ impl Config {
             probe_urls: get("CODOSEO_PROBE_URLS")
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .map(|n| n.min(u32::from(MAX_PROBE_URLS)) as u8),
+            render: get("CODOSEO_RENDER_CDP_URL").is_some_and(|v| !v.trim().is_empty()),
         })
     }
 

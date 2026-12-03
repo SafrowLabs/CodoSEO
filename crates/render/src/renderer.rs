@@ -300,6 +300,10 @@ pub struct Rendered {
 pub enum RenderError {
     #[error(transparent)]
     Cdp(#[from] CdpError),
+    /// The browser could not set the render up (its context, page or session), before the page
+    /// was asked for: the renderer's fault, never the page's.
+    #[error("the renderer could not set up the page: {0}")]
+    Setup(CdpError),
     #[error("the page did not load: {0}")]
     Navigation(String),
     #[error("the page crashed the renderer")]
@@ -310,6 +314,30 @@ pub enum RenderError {
     Flooded,
     #[error("the rendered page could not be read: {0}")]
     Snapshot(String),
+}
+
+/// A setup command answered without the id it was asked for.
+fn missing(method: &str, what: &str) -> RenderError {
+    RenderError::Setup(CdpError::Protocol {
+        method: method.to_owned(),
+        message: format!("no {what}"),
+    })
+}
+
+/// Answers a paused request (or a challenge). The browser refuses the answer when the page gave
+/// the request up meanwhile: an aborted fetch or a removed iframe gives "Invalid InterceptionId",
+/// a child that went away "Session with given id not found" (checked with Chromium). Either is
+/// the page's doing and leaves nothing to answer, so a refusal is no error; a connection that
+/// failed still is.
+async fn answer(cdp: &Cdp, on: Option<&str>, method: &str, params: Value) -> Result<(), CdpError> {
+    match cdp.call(on, method, params).await {
+        Ok(_) => Ok(()),
+        Err(CdpError::Protocol { message, .. }) => {
+            tracing::debug!(method, %message, "render: a paused request was already gone");
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 impl RenderError {
@@ -366,7 +394,7 @@ pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderE
         ));
     }
     let Some(_exclusive) = cdp.exclusive() else {
-        return Err(CdpError::Busy.into());
+        return Err(RenderError::Setup(CdpError::Busy));
     };
     let ctx = cdp
         .call(
@@ -378,10 +406,11 @@ pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderE
                 "proxyBypassList": "<-loopback>",
             }),
         )
-        .await?;
+        .await
+        .map_err(RenderError::Setup)?;
     let ctx = ctx["browserContextId"]
         .as_str()
-        .ok_or_else(|| RenderError::Snapshot("no browser context".into()))?
+        .ok_or_else(|| missing("Target.createBrowserContext", "browser context"))?
         .to_owned();
     let mut guard = DisposeOnDrop {
         cdp,
@@ -475,7 +504,8 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         "Browser.setDownloadBehavior",
         json!({ "behavior": "deny", "browserContextId": ctx }),
     )
-    .await?;
+    .await
+    .map_err(RenderError::Setup)?;
     let mut events = cdp.queue();
     let target = cdp
         .call(
@@ -483,10 +513,11 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
             "Target.createTarget",
             json!({ "url": "about:blank", "browserContextId": ctx }),
         )
-        .await?;
+        .await
+        .map_err(RenderError::Setup)?;
     let target = target["targetId"]
         .as_str()
-        .ok_or_else(|| RenderError::Snapshot("no target".into()))?
+        .ok_or_else(|| missing("Target.createTarget", "target"))?
         .to_owned();
     let attached = cdp
         .call(
@@ -494,10 +525,11 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
             "Target.attachToTarget",
             json!({ "targetId": target, "flatten": true }),
         )
-        .await?;
+        .await
+        .map_err(RenderError::Setup)?;
     let session = attached["sessionId"]
         .as_str()
-        .ok_or_else(|| RenderError::Snapshot("no session".into()))?
+        .ok_or_else(|| missing("Target.attachToTarget", "session"))?
         .to_owned();
     let s = Some(session.as_str());
     cdp.route(s, &events);
@@ -514,35 +546,35 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                 "handleAuthRequests": true,
             }),
         )
-        .await?;
-        cdp.call(s, "Page.enable", json!({})).await?;
+        .await.map_err(RenderError::Setup)?;
+        cdp.call(s, "Page.enable", json!({})).await.map_err(RenderError::Setup)?;
         cdp.call(
             s,
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": LOCKDOWN, "runImmediately": true }),
         )
-        .await?;
+        .await.map_err(RenderError::Setup)?;
         cdp.call(s, "Page.setLifecycleEventsEnabled", json!({ "enabled": true }))
-            .await?;
+            .await.map_err(RenderError::Setup)?;
         cdp.call(
             s,
             "Emulation.setUserAgentOverride",
             json!({ "userAgent": opts.user_agent }),
         )
-        .await?;
+        .await.map_err(RenderError::Setup)?;
         // Out-of-process iframes and dedicated workers, attached paused, recursively.
         cdp.call(
             s,
             "Target.setAutoAttach",
             json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
         )
-        .await?;
-        let tree = cdp.call(s, "Page.getFrameTree", json!({})).await?;
+        .await.map_err(RenderError::Setup)?;
+        let tree = cdp.call(s, "Page.getFrameTree", json!({})).await.map_err(RenderError::Setup)?;
         let frame = tree["frameTree"]["frame"]["id"]
             .as_str()
             .unwrap_or(&target)
             .to_owned();
-        cdp.call(s, "Runtime.runIfWaitingForDebugger", json!({})).await?;
+        cdp.call(s, "Runtime.runIfWaitingForDebugger", json!({})).await.map_err(RenderError::Setup)?;
 
         let mut policy = RequestPolicy::new(&opts.url, &opts.site, opts.max_requests);
         let mut proxy_auths = 0u32;
@@ -560,6 +592,8 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         let mut loader: Option<String> = None;
         let mut lifecycle: Vec<(String, String)> = Vec::new();
         let settle_at = tokio::time::Instant::now() + opts.settle;
+        let mut strays = tokio::time::interval(Duration::from_secs(1));
+        strays.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut navigated = false;
         loop {
             let done = |name: &str| {
@@ -615,20 +649,20 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             let headers = p["request"]["headers"].as_object().unwrap_or(&empty);
                             match policy.decide(url, rtype, origin, headers) {
                                 Decision::Continue(None) => {
-                                    cdp.call(on, "Fetch.continueRequest", json!({ "requestId": id })).await?;
+                                    answer(cdp, on, "Fetch.continueRequest", json!({ "requestId": id })).await?;
                                 }
                                 Decision::Continue(Some(h)) => {
                                     let h: Vec<Value> = h.into_iter().map(|(n, v)| json!({ "name": n, "value": v })).collect();
-                                    cdp.call(on, "Fetch.continueRequest", json!({ "requestId": id, "headers": h })).await?;
+                                    answer(cdp, on, "Fetch.continueRequest", json!({ "requestId": id, "headers": h })).await?;
                                 }
                                 Decision::Fail { .. } => {
-                                    cdp.call(on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
+                                    answer(cdp, on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
                                 }
                                 Decision::StopNavigation => {
                                     // Aborted, not blocked: an aborted navigation leaves the
                                     // page as it was (a blocked one would show an error page),
                                     // and a page can't be read while its navigation is paused.
-                                    cdp.call(on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "Aborted" })).await?;
+                                    answer(cdp, on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "Aborted" })).await?;
                                     stopped = Some(snapshot(cdp, s, &frame, world, opts.max_html_chars).await?);
                                     break;
                                 }
@@ -638,7 +672,7 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             policy.stats.requests += 1;
                             policy.stats.blocked += 1;
                             let id = ev.params["requestId"].as_str().unwrap_or("").to_owned();
-                            cdp.call(on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
+                            answer(cdp, on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
                         }
                         "Fetch.authRequired" | crate::cdp::OVERSIZED_AUTH => {
                             let p = &ev.params;
@@ -651,7 +685,7 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             } else {
                                 json!({ "response": "CancelAuth" })
                             };
-                            cdp.call(on, "Fetch.continueWithAuth", json!({ "requestId": id, "authChallengeResponse": response })).await?;
+                            answer(cdp, on, "Fetch.continueWithAuth", json!({ "requestId": id, "authChallengeResponse": response })).await?;
                         }
                         // A child of the page or of a child (an out-of-process iframe, a worker).
                         "Target.attachedToTarget" => {
@@ -710,21 +744,12 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             }
                         }
                         "Page.javascriptDialogOpening" => {
-                            cdp.call(on, "Page.handleJavaScriptDialog", json!({ "accept": false })).await?;
+                            // Refused when the dialog closed meanwhile (its frame went).
+                            answer(cdp, on, "Page.handleJavaScriptDialog", json!({ "accept": false })).await?;
                         }
                         // A window opened despite the lockdown and the popup blocker: any page
                         // of this context but ours is closed.
-                        "Page.windowOpen" => {
-                            let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
-                            for t in targets["targetInfos"].as_array().into_iter().flatten().take(256) {
-                                if t["type"] == "page"
-                                    && t["browserContextId"].as_str() == Some(ctx)
-                                    && t["targetId"].as_str() != Some(target.as_str())
-                                {
-                                    cdp.send(None, "Target.closeTarget", json!({ "targetId": t["targetId"] })).await?;
-                                }
-                            }
-                        }
+                        "Page.windowOpen" => close_strays(cdp, ctx, &target).await?,
                         "Inspector.targetCrashed" if child.is_none() => return Err(RenderError::Crashed),
                         _ => {}
                     }
@@ -732,6 +757,8 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                         return Err(RenderError::Flooded);
                     }
                 }
+                // The backstop behind the lockdown script, once a second while the page settles.
+                _ = strays.tick() => close_strays(cdp, ctx, &target).await?,
                 () = tokio::time::sleep_until(settle_at) => {
                     if !navigated {
                         return Err(RenderError::Timeout);
@@ -762,6 +789,34 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
     }
     cdp.hold(s);
     outcome
+}
+
+/// Closes every target of the render's context that its interception can't follow: a page that
+/// is not the render's own (a popup) and a shared worker. The backstop behind [`LOCKDOWN`]:
+/// run when the page opens a window, and once a second while it settles.
+async fn close_strays(cdp: &Cdp, ctx: &str, target: &str) -> Result<(), CdpError> {
+    let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
+    for t in targets["targetInfos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(256)
+    {
+        let stray = match t["type"].as_str() {
+            Some("page") => t["targetId"].as_str() != Some(target),
+            Some("shared_worker") => true,
+            _ => false,
+        };
+        if stray && t["browserContextId"].as_str() == Some(ctx) {
+            cdp.send(
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": t["targetId"] }),
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 /// A new isolated world in `frame`: the page's own scripts can't reach or patch it.

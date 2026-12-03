@@ -29,6 +29,7 @@ codoseo-store.workspace = true
 codoseo-web.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+futures-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 metrics.workspace = true

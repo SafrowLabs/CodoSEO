@@ -71,6 +71,8 @@ pub struct WorkerSettings {
     /// Opens the credentials in sites' access settings (derived from `SECRET_KEY`). Without it
     /// no crawl uses any access setting.
     pub access_key: Option<AccessKey>,
+    /// The rendered JavaScript sample: `None` (off) unless `CODOSEO_RENDER_CDP_URL` is set.
+    pub render: Option<std::sync::Arc<crate::worker::render::RenderSettings>>,
 }
 
 impl Default for WorkerSettings {
@@ -79,6 +81,7 @@ impl Default for WorkerSettings {
             probes: ProbeSettings::default(),
             liveness_interval: LIVENESS_INTERVAL,
             access_key: None,
+            render: None,
         }
     }
 }
@@ -90,6 +93,7 @@ impl WorkerSettings {
         WorkerSettings {
             probes: ProbeSettings::from_env(),
             access_key: Some(AccessKey::derive(secret_key)),
+            render: crate::worker::render::RenderSettings::from_env().map(std::sync::Arc::new),
             ..WorkerSettings::default()
         }
     }
@@ -643,6 +647,20 @@ async fn run_one_crawl(
     .await
     .map_err(|e| format!("finalize failed: {e}"))?;
 
+    // The rendered JavaScript sample of the crawl's key pages, when the install has a browser
+    // (and never for a no-signup audit). Best effort: it never fails the crawl.
+    if settings.render.is_some() && claimed.trigger != CrawlTrigger::Quick {
+        crate::worker::render::enqueue_sample(
+            pool,
+            claimed.id,
+            plan,
+            limits.render_pages,
+            &out,
+            &site_policy.starred,
+        )
+        .await;
+    }
+
     tracing::info!(pages = out.pages.len(), "crawl finished");
     Ok(())
 }
@@ -766,6 +784,12 @@ pub async fn worker_loop(
     let mut backoff = Duration::from_secs(1);
     // The machine's own limit: its cgroup, else its memory, else `default_budget`.
     let budget = HostMemory::read().budget(default_budget);
+    // A render slot's memory comes out of the crawl budget when the rendered sample is on.
+    let budget = if settings.render.is_some() {
+        budget.saturating_sub(crate::worker::render::RENDER_RESERVE)
+    } else {
+        budget
+    };
 
     loop {
         if shutdown.is_cancelled() {

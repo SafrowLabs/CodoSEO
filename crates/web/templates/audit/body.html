@@ -161,6 +161,7 @@
       {% endif %}
     </section>
     {% endif %}
+    {% if let Some(r) = d.render %}{% include "audit/render_card.html" %}{% endif %}
   </div>
 {% else if let Some(live) = live %}
   <div class="page-head au-head">

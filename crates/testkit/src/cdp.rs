@@ -79,6 +79,13 @@ pub struct FakePage {
     pub post_body: Option<usize>,
     /// A later navigation of the main frame to this URL, after the requests.
     pub later_navigation: Option<String>,
+    /// Refuse every answer to the page's requests (not its document) as Chromium does when the
+    /// page gave them up meanwhile: "Invalid InterceptionId.".
+    pub stale_requests: bool,
+    /// Refuse this command, as a browser that can't set the render up would.
+    pub refuse: Option<String>,
+    /// Close the socket once the navigation is answered, as a browser the page crashed would.
+    pub close_after_navigation: bool,
 }
 
 /// A child target of the page (an out-of-process iframe, a worker).
@@ -255,6 +262,17 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
         });
         let mut out: Vec<Value> = Vec::new();
         let reply = |result: Value| json!({ "id": id, "result": result });
+        if p.page.refuse.as_deref() == Some(method.as_str()) {
+            out.push(
+                json!({ "id": id, "error": { "code": -32000, "message": "Refused by the fake." } }),
+            );
+            for m in out {
+                if tx.send(Message::text(m.to_string())).await.is_err() {
+                    return;
+                }
+            }
+            continue;
+        }
         match method.as_str() {
             "Target.createBrowserContext" => out.push(reply(json!({ "browserContextId": CONTEXT }))),
             "Target.createTarget" => out.push(reply(json!({ "targetId": TARGET }))),
@@ -283,7 +301,11 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
                 if params["requestId"] == "r0" {
                     out.extend(p.flood());
                 }
-                out.push(reply(json!({})));
+                if p.page.stale_requests && params["requestId"] != "doc" {
+                    out.push(json!({ "id": id, "error": { "code": -32602, "message": "Invalid InterceptionId." } }));
+                } else {
+                    out.push(reply(json!({})));
+                }
                 if params["requestId"] == "doc" {
                     if method == "Fetch.failRequest" {
                         if let Some(nav) = p.nav_id.take() {
@@ -293,6 +315,13 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
                         out.push(paused("doc", &p.hops.remove(0), "Document", &[]));
                     } else if let Some(nav) = p.nav_id.take() {
                         out.push(json!({ "id": nav, "result": { "frameId": TARGET, "loaderId": LOADER } }));
+                        if p.page.close_after_navigation {
+                            for m in out {
+                                let _ = tx.send(Message::text(m.to_string())).await;
+                            }
+                            let _ = tx.close().await;
+                            return;
+                        }
                         if !p.played {
                             p.played = true;
                             out.extend(p.rest());

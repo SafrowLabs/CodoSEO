@@ -6,6 +6,7 @@ pub mod budget;
 pub mod list;
 pub mod live;
 pub mod probes;
+pub mod render;
 pub mod run;
 pub mod site_policy;
 

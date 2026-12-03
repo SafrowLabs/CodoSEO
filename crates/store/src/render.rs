@@ -7,8 +7,9 @@
 //! - one page per domain at a time;
 //! - Pro and self-hosted samples ([`Tier::Priority`]) before Lite ones, except that a Lite sample
 //!   that has waited [`LITE_AGING_MINUTES`] counts as Priority, so it is never starved;
-//! - among those, the account served longest ago goes first (`render_accounts`), so accounts
-//!   take turns page by page and one account's many sites can't hold up another's;
+//! - among those, the account served longest ago goes first (`render_accounts`, marked when one
+//!   of its pages ends, so a page given back unrendered doesn't count), so accounts take turns
+//!   page by page and one account's many sites can't hold up another's;
 //! - then the oldest sample, and its pages in order.
 //!
 //! A newer crawl's sample supersedes the site's older one ([`enqueue`]); a sample not finished
@@ -36,9 +37,21 @@ pub const QUEUE_LIMIT_HOURS: i64 = 6;
 pub const MAX_ERROR_CHARS: usize = 200;
 /// A page left `running` by a dead worker for the second time fails with this.
 pub const STALE_REASON: &str = "The renderer stopped twice on this page";
+/// A sample stopped by the worker's circuit breaker.
+pub const STOPPED_REASON: &str =
+    "Stopped early: several pages timed out or crashed the renderer, so the rest were skipped";
+/// A sample stopped because the account's plan no longer includes it.
+pub const PLAN_REASON: &str = "Stopped: the plan no longer includes the rendered sample";
+/// A crawl with no page the sample could take.
+pub const NO_PAGES_REASON: &str = "No page of this crawl could be sampled: the sample takes the key pages that are indexable HTML pages robots.txt allows, and there were none";
 /// A sample whose every page failed.
 pub const ALL_FAILED_REASON: &str = "No page could be rendered";
 /// A sample that did not finish in time.
+/// A page the renderer was unavailable for [`MAX_UNAVAILABLE`] times.
+pub const UNAVAILABLE_REASON: &str = "The renderer was unavailable each time this page was tried";
+/// Times a page may find the renderer unavailable mid-render (counted on the page, so across
+/// workers and restarts) before it fails with [`UNAVAILABLE_REASON`].
+pub const MAX_UNAVAILABLE: i16 = 3;
 pub const EXPIRED_REASON: &str = "Not finished within 6 hours because the renderer was busy. The next crawl renders a new sample.";
 
 /// Which side of the queue a sample waits on.
@@ -213,8 +226,10 @@ pub fn findings_from_mask(mask: i32) -> Vec<CheckId> {
 /// Queues the sample of a finished crawl: `pages` in the order they should render, at most
 /// [`MAX_SAMPLE_PAGES`] (the rest are dropped). Supersedes the site's earlier sample if it is
 /// still queued or running: its pages not yet claimed are skipped, a page rendering now finishes
-/// and is kept. `None` when there is nothing to queue: no pages, the crawl's site has no account
-/// (a no-signup audit), or the crawl already has its sample.
+/// and is kept. With no page left to queue (none given, or every one too long to keep), the
+/// crawl gets a settled empty sample instead ([`enqueue_empty`] with [`NO_PAGES_REASON`]).
+/// `None` when the crawl's site has no account (a no-signup audit) or the crawl already has its
+/// sample.
 pub async fn enqueue(
     pool: &PgPool,
     crawl_id: Uuid,
@@ -227,7 +242,8 @@ pub async fn enqueue(
         .take(MAX_SAMPLE_PAGES)
         .collect();
     if pages.is_empty() {
-        return Ok(None);
+        // Every page was too long to keep: the crawl still gets its (empty) sample.
+        return enqueue_empty(pool, crawl_id, tier, NO_PAGES_REASON).await;
     }
     let mut tx = pool.begin().await?;
     let owner: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
@@ -371,13 +387,6 @@ pub async fn claim(
     .bind(sample_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO render_accounts (account_id, last_served_at) VALUES ($1, clock_timestamp()) \
-         ON CONFLICT (account_id) DO UPDATE SET last_served_at = EXCLUDED.last_served_at",
-    )
-    .bind(claimed.account_id)
-    .execute(&mut *tx)
-    .await?;
     tx.commit().await?;
     Ok(Some(claimed))
 }
@@ -440,6 +449,15 @@ pub async fn finish(
     if r.rows_affected() == 0 {
         return Ok(false);
     }
+    // The account was served: it waits behind the others for its next page.
+    sqlx::query(
+        "INSERT INTO render_accounts (account_id, last_served_at) \
+         SELECT account_id, clock_timestamp() FROM render_samples WHERE id = $1 \
+         ON CONFLICT (account_id) DO UPDATE SET last_served_at = EXCLUDED.last_served_at",
+    )
+    .bind(sample_id)
+    .execute(&mut *tx)
+    .await?;
     settle(&mut tx, Some(sample_id)).await?;
     tx.commit().await?;
     Ok(true)
@@ -485,7 +503,8 @@ async fn settle(
            status = CASE WHEN NOT y.closing THEN s.status \
                          WHEN y.done > 0 THEN 'done' ELSE 'failed' END, \
            finished_at = CASE WHEN y.closing THEN now() ELSE s.finished_at END, \
-           failure_reason = CASE WHEN y.closing AND y.done = 0 THEN $2 \
+           failure_reason = CASE WHEN y.closing AND y.done = 0 AND s.failure_reason IS NULL \
+                                 THEN $2 \
                                  ELSE s.failure_reason END, \
            summary = CASE WHEN y.open = 0 THEN jsonb_build_object( \
              'done', y.done, 'failed', y.failed, 'findings', y.findings) ELSE s.summary END \
@@ -497,6 +516,250 @@ async fn settle(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+/// Gives a claimed page back to the queue as it was (its attempt unchanged): the renderer was
+/// not available, which is no fault of the page. False when the page is no longer `worker_id`'s.
+pub async fn unclaim(
+    pool: &PgPool,
+    sample_id: Uuid,
+    n: i16,
+    worker_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE render_pages SET status = 'queued', worker_id = NULL, started_at = NULL, \
+           heartbeat_at = NULL \
+         WHERE sample_id = $1 AND n = $2 AND status = 'running' AND worker_id = $3",
+    )
+    .bind(sample_id)
+    .bind(n)
+    .bind(worker_id)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// What [`give_back`] did with a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GiveBack {
+    /// Back in the queue, its count one higher.
+    Queued,
+    /// The count reached [`MAX_UNAVAILABLE`]: failed with [`UNAVAILABLE_REASON`].
+    Failed,
+    /// No longer `worker_id`'s: nothing was written.
+    Gone,
+}
+
+/// The renderer became unavailable while rendering a claimed page (the browser could not set
+/// the render up, or its proxy failed): the page goes back to the queue and its count on the
+/// page goes up, until [`MAX_UNAVAILABLE`], when it fails instead. A browser that doesn't
+/// answer before a render starts is no reason to count: [`unclaim`] it.
+pub async fn give_back(
+    pool: &PgPool,
+    sample_id: Uuid,
+    n: i16,
+    worker_id: &str,
+) -> Result<GiveBack, sqlx::Error> {
+    let count: Option<i16> = sqlx::query_scalar(
+        "UPDATE render_pages SET unavailable = unavailable + 1 \
+         WHERE sample_id = $1 AND n = $2 AND status = 'running' AND worker_id = $3 \
+         RETURNING unavailable",
+    )
+    .bind(sample_id)
+    .bind(n)
+    .bind(worker_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(count) = count else {
+        return Ok(GiveBack::Gone);
+    };
+    let kept = if count >= MAX_UNAVAILABLE {
+        let out = PageOutcome::Failed {
+            error: UNAVAILABLE_REASON.to_owned(),
+        };
+        finish(pool, sample_id, n, worker_id, &out).await?
+    } else {
+        unclaim(pool, sample_id, n, worker_id).await?
+    };
+    Ok(match (kept, count >= MAX_UNAVAILABLE) {
+        (false, _) => GiveBack::Gone,
+        (true, true) => GiveBack::Failed,
+        (true, false) => GiveBack::Queued,
+    })
+}
+
+/// Stops a sample early: its pages not yet claimed are skipped, `reason` says why (for example
+/// [`STOPPED_REASON`] from the worker's circuit breaker, or [`PLAN_REASON`]), and it settles
+/// with what it has.
+pub async fn stop(pool: &PgPool, sample_id: Uuid, reason: &str) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE render_samples SET failure_reason = $2 \
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(sample_id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+    skip_queued(&mut tx, &[sample_id]).await?;
+    settle(&mut tx, Some(sample_id)).await?;
+    tx.commit().await
+}
+
+/// Stops a sample at the claimed page `n` of `worker_id`, in one transaction: that page and the
+/// pages not yet claimed are skipped, `reason` says why, and the sample settles.
+pub async fn stop_at(
+    pool: &PgPool,
+    sample_id: Uuid,
+    n: i16,
+    worker_id: &str,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE render_pages SET status = 'skipped', finished_at = now(), heartbeat_at = NULL \
+         WHERE sample_id = $1 AND n = $2 AND status = 'running' AND worker_id = $3",
+    )
+    .bind(sample_id)
+    .bind(n)
+    .bind(worker_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE render_samples SET failure_reason = $2 \
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(sample_id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+    skip_queued(&mut tx, &[sample_id]).await?;
+    settle(&mut tx, Some(sample_id)).await?;
+    tx.commit().await
+}
+
+/// Counts one more page of the sample that timed out or crashed the renderer, and returns the
+/// sample's count.
+pub async fn add_lockup(pool: &PgPool, sample_id: Uuid) -> Result<i16, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE render_samples SET lockups = lockups + 1 WHERE id = $1 RETURNING lockups",
+    )
+    .bind(sample_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Records that a finished crawl had no page the sample could take: a settled sample with no
+/// page and `reason`, superseding the site's earlier one as [`enqueue`] does. `None` when the
+/// crawl's site has no account or the crawl already has its sample.
+pub async fn enqueue_empty(
+    pool: &PgPool,
+    crawl_id: Uuid,
+    tier: Tier,
+    reason: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let owner: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT c.site_id, s.account_id, c.domain FROM crawls c JOIN sites s ON s.id = c.site_id \
+         WHERE c.id = $1",
+    )
+    .bind(crawl_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((site_id, Some(account_id), domain)) = owner else {
+        return Ok(None);
+    };
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO render_samples (crawl_id, site_id, account_id, domain, tier, pages_total, \
+           status, finished_at, failure_reason, summary) \
+         VALUES ($1, $2, $3, $4, $5, 0, 'done', now(), $6, $7) \
+         ON CONFLICT (crawl_id) DO NOTHING RETURNING id",
+    )
+    .bind(crawl_id)
+    .bind(site_id)
+    .bind(account_id)
+    .bind(&domain)
+    .bind(tier.value())
+    .bind(reason)
+    // The summary a settled sample gets, every count zero.
+    .bind(serde_json::json!({
+        "done": 0,
+        "failed": 0,
+        "findings": vec![0; CheckId::RENDER.len()],
+    }))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let superseded: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE render_samples SET status = 'superseded', finished_at = now() \
+         WHERE site_id = $1 AND id <> $2 AND status IN ('queued', 'running') RETURNING id",
+    )
+    .bind(site_id)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    skip_queued(&mut tx, &superseded).await?;
+    tx.commit().await?;
+    Ok(Some(id))
+}
+
+/// The plan of the account a sample belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SamplePlan {
+    Plan(Plan),
+    /// A plan this build doesn't know (a newer one): not read as Free.
+    Unknown,
+    /// The sample or its account is gone.
+    Gone,
+}
+
+/// The plan of the account `sample_id` belongs to.
+pub async fn sample_plan(pool: &PgPool, sample_id: Uuid) -> Result<SamplePlan, sqlx::Error> {
+    let plan: Option<String> = sqlx::query_scalar(
+        "SELECT a.plan::text FROM render_samples r JOIN accounts a ON a.id = r.account_id \
+         WHERE r.id = $1",
+    )
+    .bind(sample_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match plan {
+        None => SamplePlan::Gone,
+        Some(p) => serde_json::from_value(serde_json::Value::String(p))
+            .map_or(SamplePlan::Unknown, SamplePlan::Plan),
+    })
+}
+
+/// What the crawl read of robots.txt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrawlRobots {
+    /// Its status and body.
+    Read(u16, String),
+    /// The crawl kept no robots.txt (none was read): every page is allowed.
+    None,
+}
+
+/// The robots.txt the crawl `crawl_id` of `site_id` read. A database error is an error: the
+/// caller must not read it as "allowed".
+pub async fn crawl_robots(
+    pool: &PgPool,
+    site_id: Uuid,
+    crawl_id: Uuid,
+) -> Result<CrawlRobots, sqlx::Error> {
+    let row: Option<(Option<i16>, Option<String>)> = sqlx::query_as(
+        "SELECT robots_status, robots_body FROM site_files WHERE site_id = $1 AND crawl_id = $2",
+    )
+    .bind(site_id)
+    .bind(crawl_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(
+        match row.and_then(|(status, body)| Some((u16::try_from(status?).ok()?, body))) {
+            Some((status, body)) => CrawlRobots::Read(status, body.unwrap_or_default()),
+            None => CrawlRobots::None,
+        },
+    )
 }
 
 /// Moves pages whose worker stopped heartbeating more than `older_than` ago back to `queued`,
