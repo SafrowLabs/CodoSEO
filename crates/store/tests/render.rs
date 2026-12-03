@@ -171,14 +171,15 @@ async fn enqueue_keeps_the_pages_in_order_once_per_crawl() {
     );
     assert!(pages.iter().all(|p| p.status == PageStatus::Queued));
 
-    // No pages, or a site no account owns (a no-signup audit): nothing to queue.
+    // No pages: a settled empty sample, so the audit can say so.
     let c2 = crawl(&db, s).await;
-    assert_eq!(
-        render::enqueue(&db.pool, c2, Tier::Standard, &[])
-            .await
-            .unwrap(),
-        None
-    );
+    let empty = render::enqueue(&db.pool, c2, Tier::Standard, &[])
+        .await
+        .unwrap()
+        .unwrap();
+    let empty = render::get(&db.pool, empty).await.unwrap().unwrap();
+    assert_eq!((empty.status, empty.pages_total), (SampleStatus::Done, 0));
+    // A site no account owns (a no-signup audit): nothing to queue.
     let anon = site(&db, None, "anon.com").await;
     let c3 = crawl(&db, anon).await;
     assert_eq!(
@@ -650,4 +651,85 @@ async fn a_crawls_robots_txt_is_read_by_site_and_crawl() {
         render::crawl_robots(&db.pool, other, c).await.unwrap(),
         render::CrawlRobots::None
     );
+}
+
+#[tokio::test]
+async fn a_crawl_whose_every_page_is_too_long_still_gets_an_empty_sample() {
+    let db = TestDb::new().await;
+    let a = account(&db, "a@example.com").await;
+    let s = site(&db, Some(a), "a.com").await;
+    let c = crawl(&db, s).await;
+    let long = url::Url::parse(&format!(
+        "https://a.com/{}",
+        "x".repeat(codoseo_core::url::MAX_URL_LEN)
+    ))
+    .unwrap();
+    let id = render::enqueue(&db.pool, c, Tier::Priority, &[long])
+        .await
+        .unwrap()
+        .expect("an empty sample");
+    let empty = render::get(&db.pool, id).await.unwrap().unwrap();
+    assert_eq!(empty.pages_total, 0);
+    assert_eq!(
+        empty.failure_reason.as_deref(),
+        Some(render::NO_PAGES_REASON)
+    );
+    let summary = empty.summary.unwrap();
+    assert_eq!(summary.findings.len(), CheckId::RENDER.len());
+}
+
+#[tokio::test]
+async fn a_page_given_back_is_counted_on_the_page_then_failed() {
+    let db = TestDb::new().await;
+    let a = account(&db, "a@example.com").await;
+    let id = sample(&db, site(&db, Some(a), "a.com").await, Tier::Priority, 2).await;
+    for _ in 1..render::MAX_UNAVAILABLE {
+        let p = claim(&db, 1).await.unwrap();
+        assert_eq!(p.n, 1);
+        // Another worker's give-back is refused.
+        assert_eq!(
+            render::give_back(&db.pool, id, p.n, "other").await.unwrap(),
+            render::GiveBack::Gone
+        );
+        assert_eq!(
+            render::give_back(&db.pool, id, p.n, "w").await.unwrap(),
+            render::GiveBack::Queued
+        );
+    }
+    // Given back unrendered, the account was not marked served.
+    let served: i64 = sqlx::query_scalar("SELECT count(*) FROM render_accounts")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(served, 0);
+    let p = claim(&db, 1).await.unwrap();
+    assert_eq!(
+        render::give_back(&db.pool, id, p.n, "w").await.unwrap(),
+        render::GiveBack::Failed
+    );
+    let pages = render::pages(&db.pool, id).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(pages[0].error.as_deref(), Some(render::UNAVAILABLE_REASON));
+    assert_eq!(pages[0].attempt, 0);
+    assert_eq!(claim(&db, 1).await.unwrap().n, 2);
+}
+
+#[tokio::test]
+async fn a_stop_at_a_claimed_page_skips_it_with_the_rest() {
+    let db = TestDb::new().await;
+    let a = account(&db, "a@example.com").await;
+    let id = sample(&db, site(&db, Some(a), "a.com").await, Tier::Priority, 3).await;
+    let p = claim(&db, 1).await.unwrap();
+    render::stop_at(&db.pool, id, p.n, "w", render::PLAN_REASON)
+        .await
+        .unwrap();
+    let pages = render::pages(&db.pool, id).await.unwrap();
+    assert!(
+        pages.iter().all(|p| p.status == PageStatus::Skipped),
+        "{pages:?}"
+    );
+    let s = render::get(&db.pool, id).await.unwrap().unwrap();
+    assert_eq!(s.status, SampleStatus::Failed);
+    assert_eq!(s.failure_reason.as_deref(), Some(render::PLAN_REASON));
+    assert!(claim(&db, 1).await.is_none());
 }

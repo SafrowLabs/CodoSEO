@@ -16,10 +16,14 @@
 //!    own guarded fetcher (the site's access settings, scope and address policy), renders it,
 //!    reads both with the crawler's extractor and compares them;
 //! 4. stores the bounded result, or the page as failed with a plain reason. A failed page is
-//!    never queued again by the loop (only the store's dead-worker sweep, once).
+//!    never queued again by the loop (only the store's dead-worker sweep, once). A render the
+//!    browser could not set up (its context, page or session), or whose proxy failed, is the
+//!    renderer's fault: the page goes back to the queue, counted on the page, and fails after
+//!    `store::MAX_UNAVAILABLE` such tries.
 //!
-//! Each sample has a circuit breaker: after [`BREAKER_LOCKUPS`] pages that timed out or
-//! crashed the renderer, the rest of the sample is skipped and its summary says why. A render
+//! Each sample has a circuit breaker: after [`BREAKER_LOCKUPS`] pages that timed out, crashed
+//! the renderer or lost the browser once the page was asked for, the rest of the sample is
+//! skipped and its summary says why. A render
 //! whose browser context could not be disposed leaves the browser marked unhealthy: the next
 //! page waits for it to answer again.
 
@@ -59,9 +63,6 @@ pub const BREAKER_LOCKUPS: i16 = 3;
 /// The most one page may take, from its fetch as served to its comparison. Past it the page
 /// fails and counts toward the breaker.
 pub const PAGE_DEADLINE: Duration = Duration::from_secs(90);
-/// Times one page may find the renderer unavailable (the browser, its proxy) before it is
-/// stored as failed instead of queued again.
-pub const UNAVAILABLE_TRIES: u32 = 3;
 /// Per request of the raw fetch, and the redirects it follows.
 const RAW_TIMEOUT: Duration = Duration::from_secs(15);
 const RAW_REDIRECTS: u8 = 3;
@@ -181,6 +182,8 @@ pub fn sample_urls(
             )
         })
         .filter(|p| robots.as_ref().is_none_or(|r| r.allowed(p.url.as_str())))
+        // Too long to keep: the next key page takes its place.
+        .filter(|p| p.url.as_str().len() <= codoseo_core::url::MAX_URL_LEN)
         .map(|p| p.url.clone())
         .take(max)
         .collect()
@@ -204,13 +207,11 @@ pub async fn enqueue_sample(
     }
     let urls = sample_urls(out, starred, usize::from(render_pages));
     // A short limit: this runs in the crawl's slot, after its finalize.
-    let queued = tokio::time::timeout(Duration::from_secs(10), async {
-        if urls.is_empty() {
-            store::enqueue_empty(pool, crawl_id, tier, store::NO_PAGES_REASON).await
-        } else {
-            store::enqueue(pool, crawl_id, tier, &urls).await
-        }
-    })
+    // With no page to take, an empty sample that says so.
+    let queued = tokio::time::timeout(
+        Duration::from_secs(10),
+        store::enqueue(pool, crawl_id, tier, &urls),
+    )
     .await;
     match queued {
         Ok(Ok(Some(id))) => {
@@ -369,17 +370,15 @@ pub enum Step {
     Dropped,
 }
 
-/// What the loop keeps from one page to the next.
+/// What the loop keeps from one page to the next: only a cache. Anything that must hold across
+/// workers and restarts (the breaker, a page's unavailable count) is kept in the database.
 pub struct RenderState {
-    /// Times each page found the renderer unavailable, in this process.
-    unavailable: HashMap<(Uuid, i16), u32>,
     access: AccessCache,
 }
 
 impl Default for RenderState {
     fn default() -> RenderState {
         RenderState {
-            unavailable: HashMap::new(),
             access: AccessCache {
                 entries: HashMap::new(),
             },
@@ -400,20 +399,36 @@ pub async fn render_once(
     let Some(page) = store::claim(pool, worker_id, 1).await? else {
         return Ok(Step::Idle);
     };
-    // A plan that no longer includes the sample (a downgrade since it was queued): the rest of
-    // it is skipped.
-    let plan = store::sample_plan(pool, page.sample_id).await?;
-    if plan.is_none_or(|p| codoseo_core::plan::PlanLimits::for_plan(p).render_pages == 0) {
-        store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
-        store::stop(pool, page.sample_id, store::PLAN_REASON).await?;
+    // A plan that no longer includes the sample (a downgrade since it was queued): this page and
+    // the rest are skipped. A plan this build doesn't know is no reason to stop.
+    let plan = match store::sample_plan(pool, page.sample_id).await {
+        Ok(p) => p,
+        Err(e) => {
+            // Back to the queue as it was: a passing database error is no fault of the page.
+            let _ = store::unclaim(pool, page.sample_id, page.n, worker_id).await;
+            return Err(e);
+        }
+    };
+    let stop = match plan {
+        store::SamplePlan::Plan(p) => codoseo_core::plan::PlanLimits::for_plan(p).render_pages == 0,
+        store::SamplePlan::Unknown => {
+            tracing::warn!(sample = %page.sample_id, "render: unknown plan; rendering on");
+            false
+        }
+        store::SamplePlan::Gone => true,
+    };
+    if stop {
+        store::stop_at(pool, page.sample_id, page.n, worker_id, store::PLAN_REASON).await?;
         return Ok(Step::Rendered);
     }
     let cdp = match connect(settings).await {
         Ok(c) => c,
         Err(e) => {
-            // The browser is down or busy: no fault of the page.
+            // The browser is down or busy: no fault of the page, which goes back unchanged and
+            // uncounted while the loop backs off.
             tracing::warn!(error = %e, "render: the browser did not answer");
-            return give_back(state, pool, worker_id, &page).await;
+            store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
+            return Ok(Step::Unavailable);
         }
     };
     let started = Instant::now();
@@ -462,9 +477,15 @@ pub async fn render_once(
         }
     };
     if end.unavailable {
-        return give_back(state, pool, worker_id, &page).await;
+        return Ok(
+            match store::give_back(pool, page.sample_id, page.n, worker_id).await? {
+                // Back in the queue: the loop backs off before the browser is tried again.
+                store::GiveBack::Queued => Step::Unavailable,
+                // Failed for good, or no longer ours: no reason to wait longer next time.
+                store::GiveBack::Failed | store::GiveBack::Gone => Step::Rendered,
+            },
+        );
     }
-    state.unavailable.remove(&(page.sample_id, page.n));
     tracing::info!(
         sample = %page.sample_id,
         n = page.n,
@@ -487,34 +508,6 @@ pub async fn render_once(
         return Ok(Step::Unavailable);
     }
     Ok(Step::Rendered)
-}
-
-/// The renderer was unavailable for `page`: back to the queue unchanged, unless it found it so
-/// [`UNAVAILABLE_TRIES`] times (in this process), when it is stored as failed instead.
-async fn give_back(
-    state: &mut RenderState,
-    pool: &PgPool,
-    worker_id: &str,
-    page: &ClaimedPage,
-) -> Result<Step, sqlx::Error> {
-    if state.unavailable.len() > 1024 {
-        state.unavailable.clear();
-    }
-    let tries = state
-        .unavailable
-        .entry((page.sample_id, page.n))
-        .or_insert(0);
-    *tries += 1;
-    if *tries >= UNAVAILABLE_TRIES {
-        state.unavailable.remove(&(page.sample_id, page.n));
-        let out = PageOutcome::Failed {
-            error: "The renderer was unavailable each time this page was tried".to_owned(),
-        };
-        store::finish(pool, page.sample_id, page.n, worker_id, &out).await?;
-    } else {
-        store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
-    }
-    Ok(Step::Unavailable)
 }
 
 /// Renders queued pages until `shutdown`: the sibling of the crawl loop, started only when the
@@ -692,13 +685,7 @@ async fn render_one(
             if infrastructure(&e) {
                 return unavailable(e);
             }
-            let locked = matches!(
-                e,
-                RenderError::Timeout | RenderError::Crashed | RenderError::Flooded
-            ) || matches!(
-                e,
-                RenderError::Cdp(codoseo_render::cdp::CdpError::Timeout(_))
-            );
+            let locked = locked_up(&e);
             let reason = plain_reason(&e);
             return if locked {
                 lockup(reason)
@@ -727,25 +714,36 @@ async fn render_one(
     }
 }
 
-/// Whether a render failed because the renderer itself (the browser, its connection, the
-/// gateway's proxy) was unavailable, not because of the page.
+/// Whether a render failed because the renderer itself (the browser, the gateway's proxy) was
+/// unavailable, not because of the page: only a render the browser could not set up before the
+/// page was asked for, and the proxy's own errors. Once the page is asked for, the connection
+/// closing or the browser failing may be the page's doing (it can crash the browser on
+/// purpose), so that counts against the page and its sample instead ([`locked_up`]).
 fn infrastructure(e: &RenderError) -> bool {
-    use codoseo_render::cdp::CdpError;
     match e {
-        // A page that keeps the browser too busy to answer is the page's doing.
-        RenderError::Cdp(CdpError::Timeout(_)) => false,
-        RenderError::Cdp(_) => true,
+        RenderError::Setup(_) => true,
         RenderError::Navigation(text) => {
             text.contains("ERR_PROXY")
                 || text.contains("ERR_TUNNEL_CONNECTION_FAILED")
                 || text.contains("ERR_NO_SUPPORTED_PROXIES")
                 || text.contains("ERR_MANDATORY_PROXY_CONFIGURATION_FAILED")
         }
-        RenderError::Snapshot(text) => {
-            text == "no browser context" || text == "no target" || text == "no session"
-        }
         _ => false,
     }
+}
+
+/// Whether a failed render locked the renderer up (for the breaker): it ran out of time, sent
+/// too much, crashed its page, kept the browser too busy to answer, or lost the browser once the
+/// page was asked for.
+fn locked_up(e: &RenderError) -> bool {
+    use codoseo_render::cdp::CdpError;
+    matches!(
+        e,
+        RenderError::Timeout
+            | RenderError::Crashed
+            | RenderError::Flooded
+            | RenderError::Cdp(CdpError::Timeout(_) | CdpError::Closed)
+    )
 }
 
 /// A render error as the audit shows it: one of a few plain reasons (the detail goes to the
@@ -760,7 +758,11 @@ fn plain_reason(e: &RenderError) -> String {
         }
         RenderError::Navigation(_) => "The page did not load in the browser",
         RenderError::Snapshot(_) => "The rendered page could not be read",
-        RenderError::Cdp(_) => "The renderer was unavailable",
+        RenderError::Cdp(codoseo_render::cdp::CdpError::Closed) => {
+            "The browser closed while rendering the page"
+        }
+        RenderError::Cdp(_) => "The page could not be rendered",
+        RenderError::Setup(_) => "The renderer was unavailable",
     }
     .to_owned()
 }
@@ -815,26 +817,40 @@ mod tests {
     fn infrastructure_failures_are_told_from_the_pages_own() {
         use codoseo_render::cdp::CdpError;
         for e in [
-            RenderError::Cdp(CdpError::Closed),
-            RenderError::Cdp(CdpError::Protocol {
+            RenderError::Setup(CdpError::Closed),
+            RenderError::Setup(CdpError::Busy),
+            RenderError::Setup(CdpError::Protocol {
                 method: "Target.createBrowserContext".into(),
                 message: "x".into(),
             }),
             RenderError::Navigation("net::ERR_PROXY_CONNECTION_FAILED".into()),
             RenderError::Navigation("net::ERR_TUNNEL_CONNECTION_FAILED".into()),
-            RenderError::Snapshot("no browser context".into()),
         ] {
             assert!(infrastructure(&e), "{e}");
+            assert!(!locked_up(&e), "{e}");
         }
+        // Once the page is asked for, the browser going away may be the page's doing: a lockup.
         for e in [
             RenderError::Timeout,
             RenderError::Crashed,
             RenderError::Flooded,
+            RenderError::Cdp(CdpError::Closed),
             RenderError::Cdp(CdpError::Timeout("Page.navigate".into())),
+        ] {
+            assert!(!infrastructure(&e), "{e}");
+            assert!(locked_up(&e), "{e}");
+        }
+        // The page's own failures: neither.
+        for e in [
+            RenderError::Cdp(CdpError::Protocol {
+                method: "Runtime.evaluate".into(),
+                message: "x".into(),
+            }),
             RenderError::Navigation("net::ERR_NAME_NOT_RESOLVED".into()),
             RenderError::Snapshot("the page's scripts never yielded".into()),
         ] {
             assert!(!infrastructure(&e), "{e}");
+            assert!(!locked_up(&e), "{e}");
         }
     }
 

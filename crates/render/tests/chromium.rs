@@ -189,6 +189,21 @@ const POST_PAGE: &str = r#"<!doctype html><html><head><title>post</title></head>
 fetch("/echo", { method: "POST", body: "x".repeat(100000) }).catch(() => {});
 </script></body></html>"#;
 
+/// A page that gives up on its own requests as they are paused: fetches aborted a moment after
+/// they start, and iframes removed while their document is requested.
+const GIVE_UP_PAGE: &str = r#"<!doctype html><html><head><title>give up</title></head><body>
+<h1>Gave up</h1><script>
+for (let i = 0; i < 60; i++) {
+  const c = new AbortController();
+  fetch("/slow-" + i, { signal: c.signal }).catch(() => {});
+  setTimeout(() => c.abort(), i % 6);
+  const f = document.createElement("iframe");
+  f.src = "/frame-" + i;
+  document.body.appendChild(f);
+  setTimeout(() => f.remove(), i % 6);
+}
+</script></body></html>"#;
+
 /// A page with every kind of child: a worker, a third-party iframe, a service worker, a popup,
 /// and a later navigation to a path robots.txt disallows.
 const CHILDREN_PAGE: &str = r#"<!doctype html><html><head><title>children</title></head><body>
@@ -291,6 +306,12 @@ async fn site(secret: u16) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
                         TITLE_SPAM_PAGE.to_owned(),
                     ),
                     "/post" => ("200 OK", String::new(), "text/html", POST_PAGE.to_owned()),
+                    "/giveup" => (
+                        "200 OK",
+                        String::new(),
+                        "text/html",
+                        GIVE_UP_PAGE.to_owned(),
+                    ),
                     "/children" => (
                         "200 OK",
                         String::new(),
@@ -1012,4 +1033,149 @@ async fn an_idle_session_lives_on_its_pings() {
         v.as_ref().map(|v| v["product"].clone())
     );
     assert!(v.is_ok(), "{v:?}");
+}
+
+/// What Chromium answers when the renderer decides a paused request the page has given up on
+/// meanwhile (an aborted fetch, a removed iframe), or one it never paused. The renderer must read
+/// these as the page's doing, not as the browser being unavailable.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn answers_to_requests_the_page_gave_up_on() {
+    use serde_json::json;
+    let Some(rig) = rig().await else { return };
+    let cdp = &rig.cdp;
+    let t = cdp
+        .call(None, "Target.createTarget", json!({ "url": "about:blank" }))
+        .await
+        .unwrap();
+    let target = t["targetId"].as_str().unwrap().to_owned();
+    let a = cdp
+        .call(
+            None,
+            "Target.attachToTarget",
+            json!({ "targetId": target, "flatten": true }),
+        )
+        .await
+        .unwrap();
+    let session = a["sessionId"].as_str().unwrap().to_owned();
+    let s = Some(session.as_str());
+    let mut events = cdp.queue();
+    cdp.route(s, &events);
+    cdp.call(
+        s,
+        "Fetch.enable",
+        json!({ "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] }),
+    )
+    .await
+    .unwrap();
+    async fn paused(events: &mut codoseo_render::cdp::Events) -> String {
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("a paused request")
+                .expect("open");
+            if ev.method == "Fetch.requestPaused" {
+                return ev.params["requestId"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+    let eval = |expr: &str| {
+        cdp.call(
+            s,
+            "Runtime.evaluate",
+            json!({ "expression": expr.to_owned() }),
+        )
+    };
+    let mut answers = Vec::new();
+    // A fetch, aborted while it is paused.
+    eval("window.c = new AbortController(); fetch('http://site.test/slow', { signal: c.signal }).catch(() => {}); 1").await.unwrap();
+    let id = paused(&mut events).await;
+    eval("c.abort(); 1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = cdp
+        .call(s, "Fetch.continueRequest", json!({ "requestId": id }))
+        .await;
+    answers.push((
+        "continue an aborted fetch",
+        r.map(|_| ()).map_err(|e| e.to_string()),
+    ));
+    // An iframe, removed while its document is paused.
+    eval("window.f = document.createElement('iframe'); f.src = 'http://site.test/frame'; document.body.appendChild(f); 1").await.unwrap();
+    let id = paused(&mut events).await;
+    eval("f.remove(); 1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = cdp
+        .call(
+            s,
+            "Fetch.failRequest",
+            json!({ "requestId": id, "errorReason": "BlockedByClient" }),
+        )
+        .await;
+    answers.push((
+        "fail a removed iframe's document",
+        r.map(|_| ()).map_err(|e| e.to_string()),
+    ));
+    // Ids never paused, for each command the renderer answers with.
+    for (m, extra) in [
+        ("Fetch.continueRequest", json!({})),
+        ("Fetch.failRequest", json!({ "errorReason": "Aborted" })),
+        (
+            "Fetch.continueWithAuth",
+            json!({ "authChallengeResponse": { "response": "CancelAuth" } }),
+        ),
+    ] {
+        let mut p = extra;
+        p["requestId"] = json!("interception-job-999.0");
+        let r = cdp.call(s, m, p).await;
+        answers.push((m, r.map(|_| ()).map_err(|e| e.to_string())));
+    }
+    // A session that is gone.
+    let r = cdp
+        .call(
+            Some("0123456789ABCDEF0123456789ABCDEF"),
+            "Fetch.continueRequest",
+            json!({ "requestId": "x" }),
+        )
+        .await;
+    answers.push((
+        "a session that is gone",
+        r.map(|_| ()).map_err(|e| e.to_string()),
+    ));
+    for (what, r) in &answers {
+        eprintln!("{what}: {r:?}");
+    }
+    let _ = cdp
+        .call(None, "Target.closeTarget", json!({ "targetId": target }))
+        .await;
+    // Each one is the browser refusing the command with one of the two texts the renderer
+    // reads as the page's doing, never the connection failing.
+    for (what, r) in &answers {
+        let e = r.as_ref().expect_err(what);
+        assert!(
+            e.ends_with("Invalid InterceptionId.")
+                || e.ends_with("Session with given id not found."),
+            "{what}: {e}"
+        );
+    }
+    assert!(!cdp.is_closed());
+}
+
+/// A page that aborts its fetches and removes its iframes while they are paused still renders.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn a_page_giving_up_on_its_requests_still_renders() {
+    let Some(rig) = rig().await else { return };
+    for i in 0..3 {
+        let r = render(
+            &rig.cdp,
+            &rig.options("http://site.test/giveup", &format!("giveup{i}")),
+        )
+        .await;
+        eprintln!(
+            "give-up page, run {i}: {:?}",
+            r.as_ref().map(|r| r.stats).map_err(|e| e.to_string())
+        );
+        let r = r.expect("rendered");
+        assert!(r.html.contains("Gave up"));
+    }
 }

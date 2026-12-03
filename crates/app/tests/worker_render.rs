@@ -1,7 +1,8 @@
 //! The rendered sample in the worker: off unless configured; queued after a monitored crawl by
 //! plan; each page rendered (against a fake browser here), compared with the page as the
-//! crawler fetches it, and stored; a browser that doesn't answer gives the page back; a
-//! sample whose pages keep crashing the renderer is stopped.
+//! crawler fetches it, and stored; a browser that doesn't answer gives the page back uncounted;
+//! a browser that can't set a render up gives it back counted on the page; a sample whose pages
+//! keep crashing the renderer is stopped.
 
 #[allow(dead_code)]
 mod support;
@@ -16,7 +17,7 @@ use codoseo_store::crawl_queue::{CrawlQueue, CrawlTrigger};
 use codoseo_store::jobs::JobQueue;
 use codoseo_store::render::{self as store, PageStatus, SampleStatus};
 use codoseo_testkit::SiteBuilder;
-use codoseo_testkit::cdp::{FakeChrome, FakePage};
+use codoseo_testkit::cdp::{FakeChrome, FakePage, FakeRequest};
 use support::TestDb;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -202,20 +203,22 @@ async fn a_browser_that_does_not_answer_gives_the_page_back() {
         .await
         .unwrap()
         .unwrap();
-    // Nothing listens there.
+    // Nothing listens there. However long the outage, no page is counted or failed for it.
     let down = settings_for("ws://127.0.0.1:9");
-    let step = render_once(
-        &mut RenderState::default(),
-        &db.pool,
-        "w",
-        &down,
-        None,
-        AddressPolicy::AllowPrivate,
-        &CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(step, Step::Unavailable);
+    for _ in 0..5 {
+        let step = render_once(
+            &mut RenderState::default(),
+            &db.pool,
+            "w",
+            &down,
+            None,
+            AddressPolicy::AllowPrivate,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(step, Step::Unavailable);
+    }
     let pages = store::pages(&db.pool, sample.id).await.unwrap();
     assert!(
         pages
@@ -223,6 +226,29 @@ async fn a_browser_that_does_not_answer_gives_the_page_back() {
             .all(|p| p.status == PageStatus::Queued && p.attempt == 0),
         "{pages:?}"
     );
+    assert!(
+        unavailable_counts(&db, sample.id)
+            .await
+            .iter()
+            .all(|c| *c == 0)
+    );
+}
+
+/// Each page's count of renders the renderer was unavailable for.
+async fn unavailable_counts(db: &TestDb, sample: Uuid) -> Vec<i16> {
+    sqlx::query_scalar("SELECT unavailable FROM render_pages WHERE sample_id = $1 ORDER BY n")
+        .bind(sample)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+}
+
+async fn lockups(db: &TestDb, sample: Uuid) -> i16 {
+    sqlx::query_scalar("SELECT lockups FROM render_samples WHERE id = $1")
+        .bind(sample)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -316,11 +342,14 @@ async fn a_proxy_that_is_down_gives_pages_back_then_fails_them_after_a_few_tries
         .await
         .unwrap()
         .unwrap();
-    let mut state = RenderState::default();
     let stop = CancellationToken::new();
-    // Twice back to the queue unchanged, with nothing stored against the page.
-    for _ in 0..2 {
-        assert_eq!(turn(&mut state, &db, &s, &stop).await, Step::Unavailable);
+    // Twice back to the queue, counted on the page: each turn as a new worker (or a restarted
+    // one) would take it, with nothing kept in memory.
+    for tries in 1..=2 {
+        assert_eq!(
+            turn(&mut RenderState::default(), &db, &s, &stop).await,
+            Step::Unavailable
+        );
         let pages = store::pages(&db.pool, sample.id).await.unwrap();
         assert!(
             pages
@@ -328,9 +357,14 @@ async fn a_proxy_that_is_down_gives_pages_back_then_fails_them_after_a_few_tries
                 .all(|p| p.status == PageStatus::Queued && p.attempt == 0),
             "{pages:?}"
         );
+        assert_eq!(unavailable_counts(&db, sample.id).await[0], tries);
     }
-    // The third time, the page is stored as failed rather than tried forever.
-    assert_eq!(turn(&mut state, &db, &s, &stop).await, Step::Unavailable);
+    // The third time, the page is stored as failed rather than tried forever, and the loop
+    // doesn't back off further for it.
+    assert_eq!(
+        turn(&mut RenderState::default(), &db, &s, &stop).await,
+        Step::Rendered
+    );
     let pages = store::pages(&db.pool, sample.id).await.unwrap();
     assert_eq!(pages[0].status, PageStatus::Failed);
     assert_eq!(
@@ -370,12 +404,113 @@ async fn a_page_that_takes_too_long_in_all_fails_and_counts_toward_the_breaker()
         pages[0].error.as_deref(),
         Some("The page took too long to fetch and render")
     );
-    let lockups: i16 = sqlx::query_scalar("SELECT lockups FROM render_samples WHERE id = $1")
-        .bind(sample.id)
-        .fetch_one(&db.pool)
+    assert_eq!(lockups(&db, sample.id).await, 1);
+}
+
+/// Chromium refuses the answer to a request the page gave up on meanwhile: the page still
+/// renders, and nothing is counted against it.
+#[tokio::test]
+async fn requests_the_page_gave_up_on_still_render() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        html: "<html><head><title>T</title></head><body><h1>Hi</h1></body></html>".into(),
+        requests: vec![
+            FakeRequest::new("http://example.test/app.js", "Script"),
+            FakeRequest::new("http://elsewhere.test/x.js", "Script"),
+        ],
+        stale_requests: true,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(lockups, 1);
+    assert_eq!(
+        turn(
+            &mut RenderState::default(),
+            &db,
+            &s,
+            &CancellationToken::new()
+        )
+        .await,
+        Step::Rendered
+    );
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Done, "{pages:?}");
+    assert_eq!(unavailable_counts(&db, sample.id).await[0], 0);
+    assert_eq!(lockups(&db, sample.id).await, 0);
+}
+
+/// The browser going away once the page was asked for may be the page's doing (it can crash
+/// the browser): the page fails and counts toward the breaker, never given back.
+#[tokio::test]
+async fn losing_the_browser_after_the_navigation_is_a_lockup() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        close_after_navigation: true,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    // The connection is gone, so the loop waits for the browser before the next page.
+    assert_eq!(
+        turn(
+            &mut RenderState::default(),
+            &db,
+            &s,
+            &CancellationToken::new()
+        )
+        .await,
+        Step::Unavailable
+    );
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(
+        pages[0].error.as_deref(),
+        Some("The browser closed while rendering the page")
+    );
+    assert_eq!(unavailable_counts(&db, sample.id).await[0], 0);
+    assert_eq!(lockups(&db, sample.id).await, 1);
+}
+
+/// A browser that answers its probe but can't set the render up gives the page back, counted
+/// on the page.
+#[tokio::test]
+async fn a_browser_that_cant_set_up_the_render_gives_the_page_back_counted() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        refuse: Some("Target.createTarget".into()),
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        turn(
+            &mut RenderState::default(),
+            &db,
+            &s,
+            &CancellationToken::new()
+        )
+        .await,
+        Step::Unavailable
+    );
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Queued);
+    assert_eq!(unavailable_counts(&db, sample.id).await[0], 1);
+    assert_eq!(lockups(&db, sample.id).await, 0);
 }
 
 #[tokio::test]

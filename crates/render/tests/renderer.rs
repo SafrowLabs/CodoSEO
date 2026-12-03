@@ -502,7 +502,7 @@ async fn one_render_at_a_time_per_connection_and_a_dropped_render_still_cleans_u
     assert!(first.is_err(), "the first render was given up on");
     assert!(matches!(
         second,
-        Err(RenderError::Cdp(codoseo_render::cdp::CdpError::Busy))
+        Err(RenderError::Setup(codoseo_render::cdp::CdpError::Busy))
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
@@ -535,4 +535,57 @@ async fn a_child_attaching_as_the_render_ends_stays_paused() {
         0
     );
     assert!(disposed(&chrome));
+}
+
+/// Chromium refuses the answer to a request the page gave up on meanwhile (an aborted fetch, a
+/// removed iframe) with "Invalid InterceptionId.": the page still renders.
+#[tokio::test]
+async fn requests_the_page_gave_up_on_are_no_error() {
+    let mut page = html_page();
+    page.requests = vec![
+        FakeRequest::new("https://shop.test/app.js", "Script"),
+        FakeRequest::new("https://ads.test/x.js", "Script"),
+    ];
+    page.challenges = vec!["Proxy".into()];
+    page.stale_requests = true;
+    let (chrome, r) = run(page, |_| {}).await;
+    let r = r.expect("rendered");
+    assert!(r.html.contains("<h1>Hi</h1>"));
+    assert_eq!(decision(&chrome, "r0").0, "Fetch.continueRequest");
+    assert!(disposed(&chrome));
+}
+
+/// A browser that can't set the render up is told from a page that failed.
+#[tokio::test]
+async fn a_browser_that_cant_set_up_the_render_is_a_setup_error() {
+    for method in [
+        "Target.createBrowserContext",
+        "Target.createTarget",
+        "Fetch.enable",
+    ] {
+        let page = FakePage {
+            refuse: Some(method.into()),
+            ..html_page()
+        };
+        let (_chrome, r) = run(page, |_| {}).await;
+        assert!(matches!(r, Err(RenderError::Setup(_))), "{method}: {r:?}");
+    }
+}
+
+/// The connection closing once the page is asked for is no setup error: the page may have
+/// crashed the browser.
+#[tokio::test]
+async fn a_browser_lost_after_the_navigation_is_no_setup_error() {
+    let page = FakePage {
+        close_after_navigation: true,
+        ..html_page()
+    };
+    let (_chrome, r) = run(page, |_| {}).await;
+    assert!(
+        matches!(
+            r,
+            Err(RenderError::Cdp(codoseo_render::cdp::CdpError::Closed))
+        ),
+        "{r:?}"
+    );
 }
