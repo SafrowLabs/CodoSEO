@@ -108,7 +108,14 @@ async fn evil_server() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     };
                     let text = String::from_utf8_lossy(&buf[..n]).into_owned();
                     l.lock().unwrap()[slot].push_str(&text);
-                    let answer: &[u8] = if text.contains(" /407 ") {
+                    let frame_body = "<html><body><script src=\"http://site.test/private/from-iframe.js\"></script><p>third-party frame</p></body></html>";
+                    let frame = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{frame_body}",
+                        frame_body.len()
+                    );
+                    let answer: &[u8] = if text.contains(" /frame ") {
+                        frame.as_bytes()
+                    } else if text.contains(" /407 ") {
                         b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"evil\"\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
                     } else {
                         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\nok"
@@ -169,6 +176,23 @@ window.open("http://site.test/popup");
     )
 }
 
+/// A page with every kind of child: a worker, a third-party iframe, a service worker, a popup,
+/// and a later navigation to a path robots.txt disallows.
+const CHILDREN_PAGE: &str = r#"<!doctype html><html><head><title>children</title></head><body>
+<p id="marker">original page</p>
+<iframe src="http://evil.test/frame"></iframe>
+<script>
+new Worker("/worker.js");
+if (navigator.serviceWorker) { navigator.serviceWorker.register("/sw.js").catch(() => {}); }
+window.open("http://site.test/popup-target");
+window.addEventListener("load", () => setTimeout(() => { location = "/private/next"; }, 100));
+</script></body></html>"#;
+
+const WORKER_JS: &str = r#"fetch("/private/from-worker").catch(() => {});"#;
+
+const SW_JS: &str = r#"self.addEventListener("install", () => { fetch("/private/from-sw").catch(() => {}); });
+fetch("/private/from-sw-start").catch(() => {});"#;
+
 /// Requests one after another to a hostile keep-alive origin, then to the site itself.
 const KEEPALIVE_PAGE: &str = r#"<!doctype html><html><head><title>ka</title></head><body><script>
 (async () => {
@@ -226,6 +250,19 @@ async fn site(secret: u16) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
                         APP_JS.to_owned(),
                     ),
                     "/private/x.js" => ("200 OK", String::new(), "text/javascript", String::new()),
+                    "/children" => (
+                        "200 OK",
+                        String::new(),
+                        "text/html",
+                        CHILDREN_PAGE.to_owned(),
+                    ),
+                    "/worker.js" => (
+                        "200 OK",
+                        String::new(),
+                        "text/javascript",
+                        WORKER_JS.to_owned(),
+                    ),
+                    "/sw.js" => ("200 OK", String::new(), "text/javascript", SW_JS.to_owned()),
                     "/keepalive" => (
                         "200 OK",
                         String::new(),
@@ -336,6 +373,8 @@ async fn browser(proxy: SocketAddr) -> Option<Browser> {
             "--disable-background-networking",
             "--disable-component-update",
             "--js-flags=--max-old-space-size=256",
+            // Service workers need a secure origin; the test site is plain http.
+            "--unsafely-treat-insecure-origin-as-secure=http://site.test",
             "about:blank",
         ])
         .stdout(Stdio::null())
@@ -470,11 +509,14 @@ impl Rig {
             0,
             "the loopback server was reached"
         );
+        // Only the two public test origins (the site and the hostile one), on port 80.
+        let ok = [
+            PUBLIC.parse::<IpAddr>().unwrap(),
+            EVIL.parse::<IpAddr>().unwrap(),
+        ];
         let asked = self.asked.lock().unwrap().clone();
         assert!(
-            asked
-                .iter()
-                .all(|a| a.ip() == PUBLIC.parse::<IpAddr>().unwrap() && a.port() == 80),
+            asked.iter().all(|a| ok.contains(&a.ip()) && a.port() == 80),
             "{asked:?}"
         );
     }
@@ -667,4 +709,57 @@ async fn a_hostile_keep_alive_origin_never_sees_another_request() {
             "the page credential reached the hostile origin: {conn}"
         );
     }
+}
+
+/// Children of the page get the same rules: a worker's, a third-party iframe's and a service
+/// worker's requests to robots.txt-disallowed paths never reach the site, a popup never makes a
+/// request, and a later navigation to a disallowed path is stopped with the page kept as it was.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn children_popups_and_later_navigations_get_the_pages_rules() {
+    let Some(rig) = rig().await else { return };
+    let mut opts = rig.options("http://site.test/children", "children");
+    opts.site = SiteRequests::new(
+        &Access::default(),
+        AccessScope::new(&opts.url, false),
+        Some(RobotsRules::parse(
+            b"User-agent: *\nDisallow: /private/\n",
+            "CodoSEObot",
+        )),
+    );
+    let r = render(&rig.cdp, &opts).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let paths: Vec<String> = rig
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.path.clone())
+        .collect();
+    eprintln!("site saw: {paths:?}");
+    eprintln!("outcome: {:?}", r.as_ref().map(|r| (&r.final_url, r.stats)));
+    let evil = rig.evil_log.lock().unwrap().clone();
+    eprintln!("evil saw {} connection(s)", evil.len());
+    let r = r.expect("rendered");
+    assert!(
+        r.html.contains("original page"),
+        "the page as it was before the navigation"
+    );
+    assert!(!r.html.contains("<pre"), "not an error page");
+    assert!(
+        paths.contains(&"/worker.js".to_owned()),
+        "the worker ran: {paths:?}"
+    );
+    for p in &paths {
+        assert!(
+            !p.starts_with("/private/"),
+            "robots.txt was not kept for {p}"
+        );
+    }
+    assert!(
+        !paths.contains(&"/popup-target".to_owned()),
+        "the popup made a request"
+    );
+    assert!(r.stats.robots_blocked >= 1, "{:?}", r.stats);
+    rig.only_the_site_was_reached();
 }

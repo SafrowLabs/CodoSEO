@@ -60,18 +60,14 @@ pub struct RenderStats {
     /// Requests the page made, the document included.
     #[serde(default)]
     pub requests: u32,
-    /// Requests the renderer refused (resource types it skips, caps, addresses it never reaches).
+    /// Requests the renderer failed itself (resource types it skips, the request cap, robots.txt,
+    /// later navigations). Requests the gateway's proxy refused are not counted here: to the
+    /// renderer they are ordinary network errors.
     #[serde(default)]
     pub blocked: u32,
     /// Scripts and stylesheets on the site's own hosts skipped because robots.txt disallows them.
     #[serde(default)]
     pub robots_blocked: u32,
-    /// Bytes received.
-    #[serde(default)]
-    pub bytes: u64,
-    /// Errors the page logged to the console.
-    #[serde(default)]
-    pub console_errors: u32,
     /// Time from navigation to the snapshot, in milliseconds.
     #[serde(default)]
     pub ms: u32,

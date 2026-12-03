@@ -8,16 +8,22 @@
 //!
 //! | Request | Decision |
 //! |---|---|
-//! | past [`RenderOptions::max_requests`] | failed |
+//! | past [`RenderOptions::max_requests`] (page and children together), or a URL longer than `MAX_URL_LEN` (or too large to read at all) | failed |
 //! | not http or https | passed on untouched |
 //! | images, media, fonts, pings, prefetches, CSP reports | failed |
-//! | on the page's own host, disallowed by the site's robots.txt (not the page itself) | failed; counted in `robots_blocked` when it is a script or stylesheet |
-//! | covered by the site's access scope | passed on with the site's headers (basic auth, custom headers, user agent) |
-//! | anything else | passed on as the page sent it |
+//! | on the page's own host, disallowed by the site's robots.txt, other than the page's own navigation and its redirect hops | failed; counted in `robots_blocked` when it is a script or stylesheet. A later navigation of the main frame there (`location =`, a meta refresh) is stopped: the page is snapshotted as it was, then the navigation fails |
+//! | covered by the site's access scope, from the page or from a child target whose own address is in scope | passed on with the site's headers (basic auth, custom headers, user agent) |
+//! | anything else | passed on as it was sent |
+//!
+//! Every request of the page's children gets the same rules: out-of-process iframes and
+//! dedicated workers are auto-attached from the page (recursively), service and shared workers
+//! from the browser, all paused until their interception is on. A child whose own address is
+//! not in the site's access scope (a third-party iframe) never gets the site's headers, nor do
+//! its own children. New pages (popups) are closed while still paused, before any request.
 //!
 //! Proxy challenges are answered with the page's proxy credential (a bounded number of times);
-//! server challenges are cancelled. Dialogs are dismissed, popups closed, and a crash, a flood
-//! of events or the deadline ends the page. The snapshot is taken in an isolated world (the page
+//! server challenges are cancelled. Dialogs are dismissed, and a crash, a flood of events or the
+//! deadline ends the page. A render that is dropped half-way still disposes of its context. The snapshot is taken in an isolated world (the page
 //! can't patch the DOM functions it uses) and cut to [`RenderOptions::max_html_chars`].
 
 use std::time::{Duration, Instant};
@@ -105,9 +111,29 @@ pub enum Decision {
     Continue(Option<Vec<(String, String)>>),
     /// Failed; `robots` when robots.txt disallowed a script or stylesheet.
     Fail { robots: bool },
+    /// A later navigation of the page to an address robots.txt disallows: the page is
+    /// snapshotted as it is, then the navigation is failed.
+    StopNavigation,
 }
 
-/// The per-page request rules of the table in the module doc, and their counts.
+/// Where a paused request comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The page's own navigation: its URL and that request's redirect hops (robots.txt was
+    /// checked for the page before rendering).
+    Navigation,
+    /// A later navigation of the page's main frame (`location =`, a meta refresh, a link).
+    LaterNavigation,
+    /// Anything else the page itself requests.
+    Page,
+    /// A request of a child target (an out-of-process iframe, a worker, a service worker).
+    /// `credentials` when the child's own address is in the site's access scope; only then may
+    /// its requests carry the site's headers (by the same per-URL rule as the page's).
+    Child { credentials: bool },
+}
+
+/// The per-page request rules of the table in the module doc, and their counts. One policy
+/// serves the page and every child target, so the request cap is the page's in all.
 #[derive(Debug)]
 pub struct RequestPolicy<'a> {
     host: String,
@@ -134,14 +160,20 @@ impl<'a> RequestPolicy<'a> {
         }
     }
 
-    /// The decision for one request. `main_document` is the page's own navigation (its URL
-    /// and redirect hops), which robots.txt was checked for before rendering. `headers` are
-    /// the ones the page sent.
+    /// Whether `url` is in the site's access scope (where its headers may go).
+    pub fn in_scope(&self, url: &str) -> bool {
+        url.len() <= codoseo_core::url::MAX_URL_LEN
+            && Url::parse(url)
+                .ok()
+                .is_some_and(|u| self.site.scope.as_ref().is_some_and(|s| s.applies(&u)))
+    }
+
+    /// The decision for one request. `headers` are the ones it was sent with.
     pub fn decide(
         &mut self,
         url: &str,
         resource_type: &str,
-        main_document: bool,
+        origin: Origin,
         headers: &serde_json::Map<String, Value>,
     ) -> Decision {
         self.stats.requests += 1;
@@ -152,7 +184,7 @@ impl<'a> RequestPolicy<'a> {
             }
             Decision::Fail { robots }
         };
-        if self.stats.requests > self.max_requests {
+        if self.stats.requests > self.max_requests || url.len() > codoseo_core::url::MAX_URL_LEN {
             return fail(&mut self.stats, false);
         }
         let Ok(url) = Url::parse(url) else {
@@ -164,18 +196,22 @@ impl<'a> RequestPolicy<'a> {
         if SKIPPED_TYPES.contains(&resource_type) {
             return fail(&mut self.stats, false);
         }
-        if !main_document
-            && host_key(&url) == self.host
+        let disallowed = host_key(&url) == self.host
             && self
                 .site
                 .robots
                 .as_ref()
-                .is_some_and(|r| !r.allowed(url.as_str()))
-        {
+                .is_some_and(|r| !r.allowed(url.as_str()));
+        if disallowed && origin != Origin::Navigation {
+            if origin == Origin::LaterNavigation {
+                self.stats.blocked += 1;
+                return Decision::StopNavigation;
+            }
             let counted = matches!(resource_type, "Script" | "Stylesheet");
             return fail(&mut self.stats, counted);
         }
-        let covered = self.site.scope.as_ref().is_some_and(|s| s.applies(&url));
+        let may_carry = !matches!(origin, Origin::Child { credentials: false });
+        let covered = may_carry && self.site.scope.as_ref().is_some_and(|s| s.applies(&url));
         if !covered || (self.site.headers.is_empty() && self.site.user_agent.is_none()) {
             return Decision::Continue(None);
         }
@@ -281,9 +317,50 @@ impl RenderError {
 
 /// How many times a page may answer a proxy challenge.
 const MAX_PROXY_AUTH: u32 = 400;
+/// Child targets (iframes, workers) one page may have attached at once.
+const MAX_CHILDREN: usize = 64;
 
-/// Renders `opts.url` with `cdp`, one page at a time per connection.
+/// Target types the browser-wide auto-attach pauses before they run: popups (`page`) and the
+/// workers that belong to no page target.
+fn browser_filter() -> Value {
+    json!([
+        { "type": "page", "exclude": false },
+        { "type": "service_worker", "exclude": false },
+        { "type": "shared_worker", "exclude": false },
+        { "exclude": true },
+    ])
+}
+
+/// Disposes of the browser context if the render is dropped before it could (its caller gave
+/// up on it): the command is sent without waiting for its answer.
+struct DisposeOnDrop<'a> {
+    cdp: &'a Cdp,
+    ctx: Option<String>,
+}
+
+impl Drop for DisposeOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(ctx) = self.ctx.take() {
+            self.cdp.send_nowait(
+                None,
+                "Target.disposeBrowserContext",
+                json!({ "browserContextId": ctx }),
+            );
+        }
+    }
+}
+
+/// Renders `opts.url` with `cdp`. A connection renders one page at a time: a second call while
+/// one runs fails with [`CdpError::Busy`].
 pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderError> {
+    if !matches!(opts.url.scheme(), "http" | "https") {
+        return Err(RenderError::Navigation(
+            "only http and https pages are rendered".into(),
+        ));
+    }
+    let Some(_exclusive) = cdp.exclusive() else {
+        return Err(CdpError::Busy.into());
+    };
     let ctx = cdp
         .call(
             None,
@@ -299,8 +376,13 @@ pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderE
         .as_str()
         .ok_or_else(|| RenderError::Snapshot("no browser context".into()))?
         .to_owned();
+    let mut guard = DisposeOnDrop {
+        cdp,
+        ctx: Some(ctx.clone()),
+    };
     let result = tokio::time::timeout(opts.deadline, render_in(cdp, &ctx, opts)).await;
     // Whatever happened, the context goes, and every page and connection with it.
+    guard.ctx = None;
     let _ = cdp
         .call_within(
             None,
@@ -316,6 +398,64 @@ pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderE
     }
 }
 
+/// A child target attached to the render.
+struct Child {
+    credentials: bool,
+}
+
+/// Sets up a target that was attached paused: the same request interception as the page,
+/// auto-attach for its own children when it can have any, then lets it run.
+///
+/// A dedicated worker (`kind` `worker`) has no `Fetch` domain of its own: its requests go
+/// through its page's loader and pause in the page's (or its frame's) interception, which the
+/// real-browser test checks. Any other target that can't be intercepted is closed instead.
+async fn adopt(cdp: &Cdp, session: &str, target: &str, kind: &str) -> Result<(), CdpError> {
+    let s = Some(session);
+    let nests = matches!(kind, "iframe" | "worker");
+    let fetch = cdp
+        .call(
+            s,
+            "Fetch.enable",
+            json!({
+                "patterns": [{ "urlPattern": "*", "requestStage": "Request" }],
+                "handleAuthRequests": true,
+            }),
+        )
+        .await;
+    match fetch {
+        Ok(_) => {}
+        Err(CdpError::Protocol { .. }) if kind == "worker" => {}
+        Err(CdpError::Protocol { .. }) => {
+            cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": target }));
+            release(cdp, session);
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    }
+    if nests {
+        cdp.call(
+            s,
+            "Target.setAutoAttach",
+            json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
+        )
+        .await?;
+    }
+    // Not waited for: a child's answer can come only once the requests it makes on resuming
+    // were decided, and those are read by the loop that called this.
+    cdp.send_nowait(s, "Runtime.runIfWaitingForDebugger", json!({}));
+    Ok(())
+}
+
+/// Lets a target paused by the browser-wide auto-attach run, and lets go of it.
+fn release(cdp: &Cdp, session: &str) {
+    cdp.send_nowait(Some(session), "Runtime.runIfWaitingForDebugger", json!({}));
+    cdp.send_nowait(
+        None,
+        "Target.detachFromTarget",
+        json!({ "sessionId": session }),
+    );
+}
+
 async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendered, RenderError> {
     let started = Instant::now();
     cdp.call(
@@ -325,10 +465,24 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
     )
     .await?;
     let mut browser_events = cdp.events(None);
+    let mut events = cdp.queue();
     cdp.call(
         None,
         "Target.setDiscoverTargets",
         json!({ "discover": true }),
+    )
+    .await?;
+    // Every new page, service worker and shared worker in the browser is attached paused: a
+    // popup is closed before its first request, a worker gets the page's rules before it runs.
+    cdp.call(
+        None,
+        "Target.setAutoAttach",
+        json!({
+            "autoAttach": true,
+            "waitForDebuggerOnStart": true,
+            "flatten": true,
+            "filter": browser_filter(),
+        }),
     )
     .await?;
     let target = cdp
@@ -342,19 +496,39 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         .as_str()
         .ok_or_else(|| RenderError::Snapshot("no target".into()))?
         .to_owned();
-    let attached = cdp
-        .call(
-            None,
-            "Target.attachToTarget",
-            json!({ "targetId": target, "flatten": true }),
-        )
-        .await?;
-    let session = attached["sessionId"]
-        .as_str()
-        .ok_or_else(|| RenderError::Snapshot("no session".into()))?
-        .to_owned();
+    // The page itself arrives through the auto-attach, paused; wait for its session (and let
+    // anything else that arrives meanwhile go).
+    let wait_until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let session = loop {
+        let ev = tokio::time::timeout_at(wait_until, browser_events.recv())
+            .await
+            .map_err(|_| RenderError::Snapshot("the page was never attached".into()))?
+            .ok_or(CdpError::Closed)?;
+        if ev.method != "Target.attachedToTarget" {
+            continue;
+        }
+        let info = &ev.params["targetInfo"];
+        let Some(sid) = ev.params["sessionId"].as_str() else {
+            continue;
+        };
+        if info["targetId"].as_str() == Some(target.as_str()) {
+            break sid.to_owned();
+        }
+        if info["browserContextId"].as_str() == Some(ctx) {
+            cdp.send_nowait(
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": info["targetId"] }),
+            );
+        }
+        release(cdp, sid);
+    };
     let s = Some(session.as_str());
-    let mut events = cdp.events(s);
+    cdp.route(s, &events);
+    let mut children: std::collections::HashMap<String, Child> = Default::default();
+    // Targets already adopted: a service worker can be attached twice (from the browser and
+    // from the page); the second session is let go, so each request is decided once.
+    let mut adopted: std::collections::HashSet<String> = Default::default();
     let outcome = async {
         cdp.call(
             s,
@@ -374,14 +548,26 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
             json!({ "userAgent": opts.user_agent }),
         )
         .await?;
+        // Out-of-process iframes and dedicated workers, attached paused, recursively.
+        cdp.call(
+            s,
+            "Target.setAutoAttach",
+            json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
+        )
+        .await?;
         let tree = cdp.call(s, "Page.getFrameTree", json!({})).await?;
         let frame = tree["frameTree"]["frame"]["id"]
             .as_str()
             .unwrap_or(&target)
             .to_owned();
+        cdp.call(s, "Runtime.runIfWaitingForDebugger", json!({})).await?;
 
         let mut policy = RequestPolicy::new(&opts.url, &opts.site, opts.max_requests);
         let mut proxy_auths = 0u32;
+        // The page's own navigation request and its redirect hops.
+        let mut chain: Vec<String> = Vec::new();
+        let mut stopped: Option<(String, String, bool)> = None;
+        let mut world: Option<i64> = None;
         let navigate = cdp.call_within(
             s,
             "Page.navigate",
@@ -402,25 +588,46 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
             if navigated && done("load") && done("networkIdle") {
                 break;
             }
-            // Biased: the browser's own events (popups, crashes) first, then the page's, so a
-            // popup announced before the page settled is always closed.
+            // Biased: the browser's own events (popups, workers, crashes) first, then the
+            // page's, so a target announced before the page settled is always handled.
             tokio::select! {
                 biased;
-                ev = browser_events.rx.recv() => {
+                ev = browser_events.recv() => {
                     let Some(ev) = ev else { return Err(CdpError::Closed.into()) };
                     let info = &ev.params["targetInfo"];
-                    // Popups only: an out-of-process iframe is a target of its own too, and
-                    // closing one closes the page around it.
-                    if ev.method == "Target.targetCreated"
-                        && info["type"] == "page"
-                        && info["browserContextId"].as_str() == Some(ctx)
-                        && info["targetId"].as_str() != Some(target.as_str())
-                        && let Some(popup) = info["targetId"].as_str()
-                    {
-                        let _ = cdp.call(None, "Target.closeTarget", json!({ "targetId": popup })).await;
-                    }
-                    if ev.method == "Target.targetCrashed" && info["targetId"].as_str() == Some(target.as_str()) {
-                        return Err(RenderError::Crashed);
+                    let ours = info["browserContextId"].as_str() == Some(ctx);
+                    match ev.method.as_str() {
+                        "Target.attachedToTarget" => {
+                            let Some(sid) = ev.params["sessionId"].as_str() else { continue };
+                            match info["type"].as_str() {
+                                // A popup: closed while still paused, before any request.
+                                Some("page") if ours && info["targetId"].as_str() != Some(target.as_str()) => {
+                                    cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": info["targetId"] }));
+                                    release(cdp, sid);
+                                }
+                                Some("service_worker" | "shared_worker") if ours && adopted.contains(info["targetId"].as_str().unwrap_or("")) => {
+                                    release(cdp, sid);
+                                }
+                                Some("service_worker" | "shared_worker") if ours && children.len() < MAX_CHILDREN => {
+                                    adopted.insert(info["targetId"].as_str().unwrap_or("").to_owned());
+                                    let credentials = info["url"].as_str().is_some_and(|u| policy.in_scope(u));
+                                    cdp.route(Some(sid), &events);
+                                    children.insert(sid.to_owned(), Child { credentials });
+                                    let kind = info["type"].as_str().unwrap_or("");
+                                    adopt(cdp, sid, info["targetId"].as_str().unwrap_or(""), kind).await?;
+                                }
+                                Some("service_worker" | "shared_worker") if ours => {
+                                    // Over the cap: closed rather than let run unwatched.
+                                    cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": info["targetId"] }));
+                                    release(cdp, sid);
+                                }
+                                _ => release(cdp, sid),
+                            }
+                        }
+                        "Target.targetCrashed" if info["targetId"].as_str() == Some(target.as_str()) => {
+                            return Err(RenderError::Crashed);
+                        }
+                        _ => {}
                     }
                     if browser_events.overflowed() {
                         return Err(RenderError::Flooded);
@@ -433,44 +640,115 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                     }
                     loader = r["loaderId"].as_str().map(str::to_owned);
                     navigated = true;
+                    // The committed page's isolated world, kept for a snapshot taken while a later
+                    // navigation is paused.
+                    world = Some(isolated_world(cdp, s, &frame).await?);
                 }
-                ev = events.rx.recv() => {
+                ev = events.recv() => {
                     let Some(ev) = ev else { return Err(CdpError::Closed.into()) };
+                    let from = ev.session.clone();
+                    let on = from.as_deref();
+                    let child = on.filter(|x| *x != session).map(|x| children.get(x).map(|c| c.credentials));
                     match ev.method.as_str() {
                         "Fetch.requestPaused" => {
                             let p = &ev.params;
                             let id = p["requestId"].as_str().unwrap_or("").to_owned();
                             let rtype = p["resourceType"].as_str().unwrap_or("");
-                            let main = rtype == "Document" && p["frameId"].as_str() == Some(frame.as_str());
+                            let url = p["request"]["url"].as_str().unwrap_or("");
+                            let main_frame = child.is_none()
+                                && rtype == "Document"
+                                && p["frameId"].as_str() == Some(frame.as_str());
+                            let origin = match child {
+                                Some(c) => Origin::Child { credentials: c.unwrap_or(false) },
+                                None if main_frame => {
+                                    let hop = p["redirectedRequestId"].as_str();
+                                    if chain.is_empty() || chain.iter().any(|c| *c == id || Some(c.as_str()) == hop) {
+                                        if chain.len() < 32 {
+                                            chain.push(id.clone());
+                                        }
+                                        Origin::Navigation
+                                    } else {
+                                        Origin::LaterNavigation
+                                    }
+                                }
+                                None => Origin::Page,
+                            };
                             let empty = serde_json::Map::new();
                             let headers = p["request"]["headers"].as_object().unwrap_or(&empty);
-                            let url = p["request"]["url"].as_str().unwrap_or("");
-                            match policy.decide(url, rtype, main, headers) {
+                            match policy.decide(url, rtype, origin, headers) {
                                 Decision::Continue(None) => {
-                                    cdp.call(s, "Fetch.continueRequest", json!({ "requestId": id })).await?;
+                                    cdp.call(on, "Fetch.continueRequest", json!({ "requestId": id })).await?;
                                 }
                                 Decision::Continue(Some(h)) => {
                                     let h: Vec<Value> = h.into_iter().map(|(n, v)| json!({ "name": n, "value": v })).collect();
-                                    cdp.call(s, "Fetch.continueRequest", json!({ "requestId": id, "headers": h })).await?;
+                                    cdp.call(on, "Fetch.continueRequest", json!({ "requestId": id, "headers": h })).await?;
                                 }
                                 Decision::Fail { .. } => {
-                                    cdp.call(s, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
+                                    cdp.call(on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
+                                }
+                                Decision::StopNavigation => {
+                                    // Aborted, not blocked: an aborted navigation leaves the
+                                    // page as it was (a blocked one would show an error page),
+                                    // and a page can't be read while its navigation is paused.
+                                    cdp.call(on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "Aborted" })).await?;
+                                    stopped = Some(snapshot(cdp, s, &frame, world, opts.max_html_chars).await?);
+                                    break;
                                 }
                             }
                         }
-                        "Fetch.authRequired" => {
+                        crate::cdp::OVERSIZED_REQUEST => {
+                            policy.stats.requests += 1;
+                            policy.stats.blocked += 1;
+                            let id = ev.params["requestId"].as_str().unwrap_or("").to_owned();
+                            cdp.call(on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
+                        }
+                        "Fetch.authRequired" | crate::cdp::OVERSIZED_AUTH => {
                             let p = &ev.params;
                             let id = p["requestId"].as_str().unwrap_or("").to_owned();
-                            let proxy = p["authChallenge"]["source"].as_str() == Some("Proxy");
+                            let proxy = ev.method == "Fetch.authRequired"
+                                && p["authChallenge"]["source"].as_str() == Some("Proxy");
                             let response = if proxy && proxy_auths < MAX_PROXY_AUTH {
                                 proxy_auths += 1;
                                 json!({ "response": "ProvideCredentials", "username": opts.proxy_user, "password": opts.proxy_pass })
                             } else {
                                 json!({ "response": "CancelAuth" })
                             };
-                            cdp.call(s, "Fetch.continueWithAuth", json!({ "requestId": id, "authChallengeResponse": response })).await?;
+                            cdp.call(on, "Fetch.continueWithAuth", json!({ "requestId": id, "authChallengeResponse": response })).await?;
                         }
-                        "Page.lifecycleEvent" => {
+                        // A child of the page or of a child (an out-of-process iframe, a worker).
+                        "Target.attachedToTarget" => {
+                            let Some(sid) = ev.params["sessionId"].as_str() else { continue };
+                            let info = &ev.params["targetInfo"];
+                            let tid = info["targetId"].as_str().unwrap_or("").to_owned();
+                            if !adopted.insert(tid) {
+                                // Already adopted through another session.
+                                cdp.send_nowait(Some(sid), "Runtime.runIfWaitingForDebugger", json!({}));
+                                cdp.send_nowait(on, "Target.detachFromTarget", json!({ "sessionId": sid }));
+                                continue;
+                            }
+                            if children.len() >= MAX_CHILDREN {
+                                cdp.send_nowait(None, "Target.closeTarget", json!({ "targetId": info["targetId"] }));
+                                release(cdp, sid);
+                                continue;
+                            }
+                            // A child of a child that may not carry the site's headers can't
+                            // either; otherwise its own address decides.
+                            let parent_ok = child.is_none() || child == Some(Some(true));
+                            let credentials = parent_ok
+                                && info["url"].as_str().is_some_and(|u| policy.in_scope(u));
+                            cdp.route(Some(sid), &events);
+                            children.insert(sid.to_owned(), Child { credentials });
+                            let kind = info["type"].as_str().unwrap_or("");
+                            adopt(cdp, sid, info["targetId"].as_str().unwrap_or(""), kind).await?;
+                        }
+                        "Target.detachedFromTarget" => {
+                            if let Some(sid) = ev.params["sessionId"].as_str()
+                                && children.remove(sid).is_some()
+                            {
+                                cdp.forget(Some(sid));
+                            }
+                        }
+                        "Page.lifecycleEvent" if child.is_none() => {
                             let p = &ev.params;
                             if p["frameId"].as_str() == Some(frame.as_str())
                                 && lifecycle.len() < 64
@@ -480,9 +758,9 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             }
                         }
                         "Page.javascriptDialogOpening" => {
-                            cdp.call(s, "Page.handleJavaScriptDialog", json!({ "accept": false })).await?;
+                            cdp.call(on, "Page.handleJavaScriptDialog", json!({ "accept": false })).await?;
                         }
-                        "Inspector.targetCrashed" => return Err(RenderError::Crashed),
+                        "Inspector.targetCrashed" if child.is_none() => return Err(RenderError::Crashed),
                         _ => {}
                     }
                     if events.overflowed() {
@@ -498,7 +776,10 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
             }
         }
 
-        let (final_url, html, truncated) = snapshot(cdp, s, &frame, opts.max_html_chars).await?;
+        let (final_url, html, truncated) = match stopped {
+            Some(snap) => snap,
+            None => snapshot(cdp, s, &frame, None, opts.max_html_chars).await?,
+        };
         let mut stats = policy.stats;
         stats.ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         Ok(Rendered {
@@ -509,17 +790,15 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         })
     }
     .await;
+    for sid in children.keys() {
+        cdp.forget(Some(sid));
+    }
     cdp.forget(s);
     outcome
 }
 
-/// The document as it stands, from an isolated world.
-async fn snapshot(
-    cdp: &Cdp,
-    s: Option<&str>,
-    frame: &str,
-    max_chars: u32,
-) -> Result<(String, String, bool), RenderError> {
+/// A new isolated world in `frame`: the page's own scripts can't reach or patch it.
+async fn isolated_world(cdp: &Cdp, s: Option<&str>, frame: &str) -> Result<i64, RenderError> {
     let world = cdp
         .call(
             s,
@@ -527,16 +806,32 @@ async fn snapshot(
             json!({ "frameId": frame, "worldName": "codoseo-render" }),
         )
         .await?;
-    let context = world["executionContextId"]
+    world["executionContextId"]
         .as_i64()
-        .ok_or_else(|| RenderError::Snapshot("no isolated world".into()))?;
+        .ok_or_else(|| RenderError::Snapshot("no isolated world".into()))
+}
+
+/// The document as it stands, from an isolated world.
+async fn snapshot(
+    cdp: &Cdp,
+    s: Option<&str>,
+    frame: &str,
+    world: Option<i64>,
+    max_chars: u32,
+) -> Result<(String, String, bool), RenderError> {
+    // The world made when the page committed, if any: making one while a navigation of the
+    // frame is paused would wait for that navigation, which waits for us.
+    let context = match world {
+        Some(c) => c,
+        None => isolated_world(cdp, s, frame).await?,
+    };
     let expression = format!(
         "(() => {{ const d = document; const h = d.documentElement ? d.documentElement.outerHTML : ''; \
          const max = {max_chars}; return JSON.stringify({{ url: String(d.URL).slice(0, 4096), \
          html: h.length > max ? h.slice(0, max) : h, cut: h.length > max }}); }})()"
     );
-    let r = cdp
-        .call_within(
+    let evaluate = |context: i64| {
+        cdp.call_within(
             s,
             "Runtime.evaluate",
             json!({
@@ -547,13 +842,18 @@ async fn snapshot(
             }),
             Duration::from_secs(6),
         )
-        .await
-        .map_err(|e| match e {
-            CdpError::Timeout(_) => {
-                RenderError::Snapshot("the page's scripts never yielded".into())
-            }
-            other => other.into(),
-        })?;
+    };
+    let r = match evaluate(context).await {
+        // The kept world went with its document: a fresh one.
+        Err(CdpError::Protocol { .. }) if world.is_some() => {
+            evaluate(isolated_world(cdp, s, frame).await?).await
+        }
+        other => other,
+    }
+    .map_err(|e| match e {
+        CdpError::Timeout(_) => RenderError::Snapshot("the page's scripts never yielded".into()),
+        other => other.into(),
+    })?;
     let text = r["result"]["value"]
         .as_str()
         .ok_or_else(|| RenderError::Snapshot("no document".into()))?;
@@ -606,7 +906,8 @@ mod tests {
         let s = site();
         let mut p = RequestPolicy::new(&page(), &s, 150);
         let sent = headers(&[("Accept", "*/*"), ("x-bypass", "page-set")]);
-        let Decision::Continue(Some(h)) = p.decide("https://shop.com/api", "XHR", false, &sent)
+        let Decision::Continue(Some(h)) =
+            p.decide("https://shop.com/api", "XHR", Origin::Page, &sent)
         else {
             panic!("expected headers");
         };
@@ -619,7 +920,7 @@ mod tests {
         );
         // The www twin is the site's own host too.
         assert!(matches!(
-            p.decide("https://www.shop.com/x", "Script", false, &sent),
+            p.decide("https://www.shop.com/x", "Script", Origin::Page, &sent),
             Decision::Continue(Some(_))
         ));
         // Another host, plain http on an https site, and a URL with its own userinfo: nothing.
@@ -630,7 +931,7 @@ mod tests {
             "https://shop.com.evil.com/api",
         ] {
             assert_eq!(
-                p.decide(other, "Script", false, &sent),
+                p.decide(other, "Script", Origin::Page, &sent),
                 Decision::Continue(None),
                 "{other}"
             );
@@ -643,21 +944,41 @@ mod tests {
         let mut p = RequestPolicy::new(&page(), &s, 150);
         let none = serde_json::Map::new();
         assert_eq!(
-            p.decide("https://shop.com/private/app.js", "Script", false, &none),
+            p.decide(
+                "https://shop.com/private/app.js",
+                "Script",
+                Origin::Page,
+                &none
+            ),
             Decision::Fail { robots: true }
         );
         assert_eq!(
-            p.decide("https://shop.com/private/data.json", "Fetch", false, &none),
+            p.decide(
+                "https://shop.com/private/data.json",
+                "Fetch",
+                Origin::Page,
+                &none
+            ),
             Decision::Fail { robots: false }
         );
         // The page itself was checked before rendering.
         assert!(matches!(
-            p.decide("https://shop.com/private/page", "Document", true, &none),
+            p.decide(
+                "https://shop.com/private/page",
+                "Document",
+                Origin::Navigation,
+                &none
+            ),
             Decision::Continue(_)
         ));
         // Another host's files are not judged by this robots.txt.
         assert!(matches!(
-            p.decide("https://cdn.com/private/app.js", "Script", false, &none),
+            p.decide(
+                "https://cdn.com/private/app.js",
+                "Script",
+                Origin::Page,
+                &none
+            ),
             Decision::Continue(None)
         ));
         assert_eq!(p.stats.robots_blocked, 1);
@@ -671,25 +992,98 @@ mod tests {
         let mut p = RequestPolicy::new(&page(), &s, 3);
         let none = serde_json::Map::new();
         assert_eq!(
-            p.decide("https://shop.com/a.png", "Image", false, &none),
+            p.decide("https://shop.com/a.png", "Image", Origin::Page, &none),
             Decision::Fail { robots: false }
         );
         assert_eq!(
-            p.decide("https://shop.com/a.woff2", "Font", false, &none),
+            p.decide("https://shop.com/a.woff2", "Font", Origin::Page, &none),
             Decision::Fail { robots: false }
         );
         assert_eq!(
-            p.decide("https://shop.com/a.js", "Script", false, &none),
+            p.decide("https://shop.com/a.js", "Script", Origin::Page, &none),
             Decision::Continue(None)
         );
         assert_eq!(
-            p.decide("https://shop.com/b.js", "Script", false, &none),
+            p.decide("https://shop.com/b.js", "Script", Origin::Page, &none),
             Decision::Fail { robots: false }
         );
         assert_eq!(
-            p.decide("not a url", "Script", false, &none),
+            p.decide("not a url", "Script", Origin::Page, &none),
             Decision::Fail { robots: false }
         );
+    }
+
+    #[test]
+    fn children_and_later_navigations() {
+        let s = site();
+        let mut p = RequestPolicy::new(&page(), &s, 150);
+        let none = serde_json::Map::new();
+        // A third-party iframe asking for the site's API gets nothing added.
+        assert_eq!(
+            p.decide(
+                "https://shop.com/api",
+                "XHR",
+                Origin::Child { credentials: false },
+                &none
+            ),
+            Decision::Continue(None)
+        );
+        // A same-site worker does, by the same per-URL rule.
+        assert!(matches!(
+            p.decide(
+                "https://shop.com/api",
+                "XHR",
+                Origin::Child { credentials: true },
+                &none
+            ),
+            Decision::Continue(Some(_))
+        ));
+        assert_eq!(
+            p.decide(
+                "https://cdn.com/x.js",
+                "Script",
+                Origin::Child { credentials: true },
+                &none
+            ),
+            Decision::Continue(None)
+        );
+        // robots.txt holds for children and for later navigations.
+        assert_eq!(
+            p.decide(
+                "https://shop.com/private/a.js",
+                "Script",
+                Origin::Child { credentials: true },
+                &none
+            ),
+            Decision::Fail { robots: true }
+        );
+        assert_eq!(
+            p.decide(
+                "https://shop.com/private/next",
+                "Document",
+                Origin::LaterNavigation,
+                &none
+            ),
+            Decision::StopNavigation
+        );
+        assert!(matches!(
+            p.decide(
+                "https://shop.com/next",
+                "Document",
+                Origin::LaterNavigation,
+                &none
+            ),
+            Decision::Continue(_)
+        ));
+        // Too long to be a URL the crawl would keep.
+        let long = format!("https://shop.com/{}", "a".repeat(3000));
+        assert_eq!(
+            p.decide(&long, "XHR", Origin::Page, &none),
+            Decision::Fail { robots: false }
+        );
+        assert!(p.in_scope("https://www.shop.com/x"));
+        assert!(!p.in_scope("https://ads.com/frame"));
+        assert!(!p.in_scope(&long));
     }
 
     #[test]

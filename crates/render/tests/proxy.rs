@@ -838,3 +838,31 @@ async fn hanging_lookups_hold_their_slot_until_done() {
         codoseo_render::guard::MAX_LOOKUPS as u32
     );
 }
+
+#[tokio::test]
+async fn the_never_list_can_change_while_the_gateway_runs() {
+    let cfg = GuardConfig::new(AddressPolicy::AllowPrivate, None, Vec::new());
+    let guard = Guard::new(cfg.clone(), FakeLookup::default());
+    assert!(guard.admit("10.0.0.5:443", None).await.is_ok());
+    cfg.set_never(vec!["10.0.0.5".parse().unwrap()]);
+    assert_eq!(
+        guard.admit("10.0.0.5:443", None).await,
+        Err(codoseo_render::guard::Refusal::Blocked)
+    );
+    assert_eq!(
+        guard.admit("[::ffff:10.0.0.5]:443", None).await,
+        Err(codoseo_render::guard::Refusal::Blocked)
+    );
+}
+
+#[tokio::test]
+async fn a_page_signed_again_starts_its_own_counts() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let mut c = claims("again");
+    c.max_conns = 1;
+    assert_eq!(h.connect("site.test:443", &c).await.1, 200);
+    assert_eq!(h.connect("site.test:443", &c).await.1, 429);
+    // The same page ID with a new credential (a retry) has its own count.
+    c.expires += 1;
+    assert_eq!(h.connect("site.test:443", &c).await.1, 200);
+}

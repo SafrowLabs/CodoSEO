@@ -448,13 +448,17 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
     fn open(&self, claims: &Claims) -> Option<Arc<Budget>> {
         let mut pages = self.pages.lock().unwrap_or_else(|p| p.into_inner());
         let now = now_secs();
-        if !pages.contains_key(&claims.page) && pages.len() >= self.limits.max_pages {
+        // Keyed by the page and its credential's expiry: a page ID signed again later (a retry)
+        // starts its own counts rather than inheriting a spent budget, and an old credential
+        // can't add to a new one's.
+        let key = format!("{}.{}", claims.page, claims.expires);
+        if !pages.contains_key(&key) && pages.len() >= self.limits.max_pages {
             pages.retain(|_, u| u.expires > now);
             if pages.len() >= self.limits.max_pages {
                 return None;
             }
         }
-        let entry = pages.entry(claims.page.clone()).or_insert_with(|| PageUse {
+        let entry = pages.entry(key).or_insert_with(|| PageUse {
             budget: Budget::new(claims.max_bytes),
             opened: 0,
             expires: claims.expires,

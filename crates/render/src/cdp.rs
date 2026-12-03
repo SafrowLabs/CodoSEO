@@ -1,19 +1,27 @@
 //! A small Chrome DevTools Protocol client over one websocket (through the gateway's relay).
 //!
-//! - Messages are capped at [`MAX_MESSAGE`] bytes: a larger one ends the connection.
-//! - Every command has a timeout ([`Cdp::call_timeout`]); its reply is matched by ID.
-//! - Events go to the channel registered for their session (`None` for the browser's own),
-//!   each holding at most [`EVENT_QUEUE`] events; a session that falls further behind is marked
-//!   overflowed and gets no more events (its page fails), rather than buffering without end.
+//! - Messages are capped at [`MAX_MESSAGE`] bytes: a larger one ends the connection. Only a
+//!   reply to a command we sent may be that large (the snapshot); an event larger than
+//!   [`MAX_EVENT_BYTES`] is never parsed into a value: a paused request or a challenge that big
+//!   reaches its queue as [`OVERSIZED_REQUEST`] or [`OVERSIZED_AUTH`] with its request ID only
+//!   (so the renderer can fail it), and any other is dropped.
+//! - Every command has a timeout ([`Cdp::call_timeout`]); its reply is matched by ID, and a reply
+//!   nobody waits for is not parsed.
+//! - Events go to the queue their session is routed to (`None` for the browser's own; several
+//!   sessions may share one queue). A queue holds at most [`EVENT_QUEUE`] events and
+//!   [`MAX_QUEUE_BYTES`] bytes of them; past either it is marked overflowed and gets no more
+//!   (its page fails), rather than buffering without end.
 //! - When the socket closes, every waiting command fails with [`CdpError::Closed`] and every
-//!   event channel ends.
+//!   queue ends.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -23,14 +31,22 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use url::Url;
 
-/// Largest message accepted from the browser.
+/// Largest message accepted from the browser (a command's reply: the snapshot).
 pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
-/// Events queued per session.
+/// Largest event parsed.
+pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+/// Events queued per queue.
 pub const EVENT_QUEUE: usize = 1024;
+/// Bytes of events (as received) queued per queue.
+pub const MAX_QUEUE_BYTES: usize = 32 * 1024 * 1024;
 /// Commands waiting for a reply at once.
 pub const MAX_PENDING: usize = 256;
 /// Largest `/json/version` answer read.
 const MAX_VERSION_BYTES: usize = 64 * 1024;
+/// The method of a `Fetch.requestPaused` too large to read: `params` holds its `requestId`.
+pub const OVERSIZED_REQUEST: &str = "codoseo.oversizedRequestPaused";
+/// The method of a `Fetch.authRequired` too large to read: `params` holds its `requestId`.
+pub const OVERSIZED_AUTH: &str = "codoseo.oversizedAuthRequired";
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CdpError {
@@ -51,16 +67,23 @@ pub enum CdpError {
 pub struct Event {
     pub method: String,
     pub params: Value,
+    /// The session it came from (`None`: the browser's own).
+    pub session: Option<String>,
+    /// Its size as received, given back to its queue's byte count when it is taken.
+    size: usize,
 }
 
-struct Session {
+/// A queue's sending side and its counters, shared by every session routed to it.
+#[derive(Clone)]
+struct Route {
     tx: mpsc::Sender<Event>,
     overflowed: Arc<AtomicBool>,
+    bytes: Arc<AtomicUsize>,
 }
 
 struct Shared {
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>,
-    sessions: Mutex<HashMap<String, Session>>,
+    routes: Mutex<HashMap<String, Route>>,
     closed: AtomicBool,
 }
 
@@ -69,6 +92,7 @@ pub struct Cdp {
     out: mpsc::Sender<Message>,
     shared: Arc<Shared>,
     next_id: AtomicU64,
+    busy: AtomicBool,
     pub call_timeout: Duration,
     reader: tokio::task::JoinHandle<()>,
     writer: tokio::task::JoinHandle<()>,
@@ -81,16 +105,32 @@ impl Drop for Cdp {
     }
 }
 
-/// An event channel and its overflow flag.
+/// An event queue.
 pub struct Events {
-    pub rx: mpsc::Receiver<Event>,
-    overflowed: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Event>,
+    route: Route,
 }
 
 impl Events {
+    /// The next event; `None` once the connection closed.
+    pub async fn recv(&mut self) -> Option<Event> {
+        let ev = self.rx.recv().await?;
+        self.route.bytes.fetch_sub(ev.size, Ordering::Relaxed);
+        Some(ev)
+    }
+
     /// The browser sent more events than the queue holds: some were lost.
     pub fn overflowed(&self) -> bool {
-        self.overflowed.load(Ordering::Relaxed)
+        self.route.overflowed.load(Ordering::Relaxed)
+    }
+}
+
+/// Marks this connection as rendering; cleared when dropped.
+pub struct Exclusive<'a>(&'a AtomicBool);
+
+impl Drop for Exclusive<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -219,7 +259,7 @@ impl Cdp {
         let (mut sink, mut stream) = ws.split();
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
-            sessions: Mutex::new(HashMap::new()),
+            routes: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
         let (out, mut out_rx) = mpsc::channel::<Message>(64);
@@ -239,10 +279,7 @@ impl Cdp {
                     Message::Close(_) => break,
                     _ => continue,
                 };
-                let Ok(v) = serde_json::from_str::<Value>(text) else {
-                    continue;
-                };
-                dispatch(&reader_shared, v);
+                dispatch(&reader_shared, text);
             }
             close(&reader_shared);
         });
@@ -250,6 +287,7 @@ impl Cdp {
             out,
             shared,
             next_id: AtomicU64::new(1),
+            busy: AtomicBool::new(false),
             call_timeout: Duration::from_secs(10),
             reader,
             writer,
@@ -261,24 +299,55 @@ impl Cdp {
         self.shared.closed.load(Ordering::Relaxed)
     }
 
-    /// Registers the event channel of `session` (`None`: the browser's own events), replacing
-    /// any earlier one.
-    pub fn events(&self, session: Option<&str>) -> Events {
-        let (tx, rx) = mpsc::channel(EVENT_QUEUE);
-        let overflowed = Arc::new(AtomicBool::new(false));
-        lock(&self.shared.sessions).insert(
-            session_key(session),
-            Session {
-                tx,
-                overflowed: Arc::clone(&overflowed),
-            },
-        );
-        Events { rx, overflowed }
+    /// Claims the connection for one render; `None` while another holds it (a connection
+    /// renders one page at a time: its event routes are the render's).
+    pub fn exclusive(&self) -> Option<Exclusive<'_>> {
+        self.busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Exclusive(&self.busy))
     }
 
-    /// Drops the event channel of `session`.
+    /// A new event queue, with nothing routed to it yet.
+    pub fn queue(&self) -> Events {
+        let (tx, rx) = mpsc::channel(EVENT_QUEUE);
+        Events {
+            rx,
+            route: Route {
+                tx,
+                overflowed: Arc::new(AtomicBool::new(false)),
+                bytes: Arc::new(AtomicUsize::new(0)),
+            },
+        }
+    }
+
+    /// Sends the events of `session` (`None`: the browser's own) to `to`, in place of wherever
+    /// they went before.
+    pub fn route(&self, session: Option<&str>, to: &Events) {
+        lock(&self.shared.routes).insert(session_key(session), to.route.clone());
+    }
+
+    /// A new queue with `session`'s events routed to it.
+    pub fn events(&self, session: Option<&str>) -> Events {
+        let q = self.queue();
+        self.route(session, &q);
+        q
+    }
+
+    /// Stops routing `session`'s events.
     pub fn forget(&self, session: Option<&str>) {
-        lock(&self.shared.sessions).remove(&session_key(session));
+        lock(&self.shared.routes).remove(&session_key(session));
+    }
+
+    /// Sends a command without waiting for (or reading) its reply: for clean-up where nobody
+    /// can wait, such as a render dropped half-way.
+    pub fn send_nowait(&self, session: Option<&str>, method: &str, params: Value) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut msg = json!({ "id": id, "method": method, "params": params });
+        if let Some(s) = session {
+            msg["sessionId"] = Value::String(s.to_owned());
+        }
+        let _ = self.out.try_send(Message::text(msg.to_string()));
     }
 
     /// Sends `method` and waits for its result, at most [`Cdp::call_timeout`].
@@ -342,47 +411,107 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn dispatch(shared: &Shared, v: Value) {
-    if let Some(id) = v.get("id").and_then(Value::as_u64) {
+/// The fields of a message read without parsing the rest (`params` and `result` are skipped,
+/// not built).
+#[derive(Deserialize)]
+struct Envelope<'a> {
+    id: Option<u64>,
+    #[serde(borrow)]
+    method: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "sessionId")]
+    session_id: Option<Cow<'a, str>>,
+}
+
+/// The request ID of an oversized event, read without the rest of it.
+#[derive(Deserialize)]
+struct OversizedParams<'a> {
+    #[serde(borrow)]
+    params: Option<RequestIdOnly<'a>>,
+}
+
+#[derive(Deserialize)]
+struct RequestIdOnly<'a> {
+    #[serde(borrow, rename = "requestId")]
+    request_id: Option<Cow<'a, str>>,
+}
+
+fn dispatch(shared: &Shared, text: &str) {
+    let Ok(env) = serde_json::from_str::<Envelope<'_>>(text) else {
+        return;
+    };
+    if let Some(id) = env.id {
         let Some(tx) = lock(&shared.pending).remove(&id) else {
             return;
         };
-        let r = match v.get("error") {
-            Some(e) => Err(CdpError::Protocol {
-                method: String::new(),
-                message: e["message"]
-                    .as_str()
-                    .unwrap_or("error")
-                    .chars()
-                    .take(200)
-                    .collect(),
-            }),
-            None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+        let r = match serde_json::from_str::<Value>(text) {
+            Ok(v) => match v.get("error") {
+                Some(e) => Err(CdpError::Protocol {
+                    method: String::new(),
+                    message: e["message"]
+                        .as_str()
+                        .unwrap_or("error")
+                        .chars()
+                        .take(200)
+                        .collect(),
+                }),
+                None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+            },
+            Err(_) => Err(CdpError::Closed),
         };
         let _ = tx.send(r);
         return;
     }
-    let Some(method) = v.get("method").and_then(Value::as_str) else {
-        return;
+    let Some(method) = env.method else { return };
+    let session = env.session_id.map(Cow::into_owned);
+    let route = {
+        let routes = lock(&shared.routes);
+        match routes.get(session.as_deref().unwrap_or("")) {
+            Some(r) => r.clone(),
+            None => return,
+        }
     };
-    let key = v
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let sessions = lock(&shared.sessions);
-    let Some(session) = sessions.get(&key) else {
-        return;
-    };
-    if session.overflowed.load(Ordering::Relaxed) {
+    if route.overflowed.load(Ordering::Relaxed) {
         return;
     }
-    let event = Event {
-        method: method.to_owned(),
-        params: v.get("params").cloned().unwrap_or(Value::Null),
+    let size = text.len();
+    let event = if size > MAX_EVENT_BYTES {
+        let stand_in = match method.as_ref() {
+            "Fetch.requestPaused" => OVERSIZED_REQUEST,
+            "Fetch.authRequired" => OVERSIZED_AUTH,
+            _ => return,
+        };
+        let id = serde_json::from_str::<OversizedParams<'_>>(text)
+            .ok()
+            .and_then(|o| o.params)
+            .and_then(|p| p.request_id)
+            .map(|id| id.chars().take(128).collect::<String>())
+            .unwrap_or_default();
+        Event {
+            method: stand_in.to_owned(),
+            params: json!({ "requestId": id }),
+            session,
+            size: 0,
+        }
+    } else {
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        Event {
+            method: method.into_owned(),
+            params: v.get("params").cloned().unwrap_or(Value::Null),
+            session,
+            size,
+        }
     };
-    if session.tx.try_send(event).is_err() {
-        session.overflowed.store(true, Ordering::Relaxed);
+    let size = event.size;
+    if route.bytes.load(Ordering::Relaxed) + size > MAX_QUEUE_BYTES {
+        route.overflowed.store(true, Ordering::Relaxed);
+        return;
+    }
+    route.bytes.fetch_add(size, Ordering::Relaxed);
+    if route.tx.try_send(event).is_err() {
+        route.bytes.fetch_sub(size, Ordering::Relaxed);
+        route.overflowed.store(true, Ordering::Relaxed);
     }
 }
 
@@ -391,5 +520,5 @@ fn close(shared: &Shared) {
     for (_, tx) in lock(&shared.pending).drain() {
         let _ = tx.send(Err(CdpError::Closed));
     }
-    lock(&shared.sessions).clear();
+    lock(&shared.routes).clear();
 }

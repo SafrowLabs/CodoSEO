@@ -66,6 +66,23 @@ pub struct FakePage {
     pub oversized: usize,
     /// Close the socket instead of answering `Page.navigate`.
     pub drop_on_navigate: bool,
+    /// Pad each flood event to about this many bytes.
+    pub flood_bytes: usize,
+    /// A child target attached to the page after the requests, and its own requests.
+    pub child: Option<FakeChild>,
+    /// A request with a URL of this many characters, after the requests.
+    pub big_url: Option<usize>,
+    /// A later navigation of the main frame to this URL, after the requests.
+    pub later_navigation: Option<String>,
+}
+
+/// A child target of the page (an out-of-process iframe, a worker).
+#[derive(Debug, Clone)]
+pub struct FakeChild {
+    /// `iframe`, `worker`, ...
+    pub kind: String,
+    pub url: String,
+    pub requests: Vec<FakeRequest>,
 }
 
 /// A command the fake received.
@@ -94,6 +111,7 @@ const SESSION: &str = "SESSION";
 const TARGET: &str = "TARGET";
 const CONTEXT: &str = "CONTEXT";
 const LOADER: &str = "LOADER";
+const CHILD: &str = "CHILD";
 
 impl FakeChrome {
     /// Starts the fake on a free local port, playing `page` on every connection.
@@ -234,7 +252,11 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
         let reply = |result: Value| json!({ "id": id, "result": result });
         match method.as_str() {
             "Target.createBrowserContext" => out.push(reply(json!({ "browserContextId": CONTEXT }))),
-            "Target.createTarget" => out.push(reply(json!({ "targetId": TARGET }))),
+            "Target.createTarget" => {
+                out.push(reply(json!({ "targetId": TARGET })));
+                // The browser-wide auto-attach hands the new page over, paused.
+                out.push(attached(None, SESSION, TARGET, "page", "about:blank"));
+            }
             "Target.attachToTarget" => out.push(reply(json!({ "sessionId": SESSION }))),
             "Page.getFrameTree" => out.push(reply(
                 json!({ "frameTree": { "frame": { "id": TARGET, "loaderId": "L0", "url": "about:blank" } } }),
@@ -277,6 +299,18 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
                     }
                 }
             }
+            "Runtime.runIfWaitingForDebugger" if session.as_deref() == Some(CHILD) => {
+                out.push(reply(json!({})));
+                if let Some(c) = &p.page.child {
+                    for (i, r) in c.requests.iter().enumerate() {
+                        let mut ev = paused(&format!("c{i}"), &r.url, &r.resource_type, &r.headers);
+                        ev["sessionId"] = Value::String(CHILD.to_owned());
+                        out.push(ev);
+                    }
+                }
+                // The page settles once its child's requests are out.
+                out.extend(p.lifecycle());
+            }
             "Page.createIsolatedWorld" => out.push(reply(json!({ "executionContextId": 9 }))),
             "Runtime.evaluate" => {
                 if !p.page.hang_evaluate {
@@ -307,6 +341,23 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
     }
 }
 
+/// `Target.attachedToTarget` for a paused target: on the browser's own channel (`parent`
+/// `None`) or on a page's.
+fn attached(parent: Option<&str>, session: &str, target: &str, kind: &str, url: &str) -> Value {
+    let mut ev = json!({
+        "method": "Target.attachedToTarget",
+        "params": {
+            "sessionId": session,
+            "targetInfo": { "targetId": target, "type": kind, "browserContextId": CONTEXT, "url": url, "attached": true },
+            "waitingForDebugger": true,
+        }
+    });
+    if let Some(p) = parent {
+        ev["sessionId"] = Value::String(p.to_owned());
+    }
+    ev
+}
+
 fn paused(request_id: &str, url: &str, resource_type: &str, headers: &[(String, String)]) -> Value {
     let headers: serde_json::Map<String, Value> = headers
         .iter()
@@ -334,7 +385,7 @@ impl Player {
             .map(|i| {
                 event(
                     "Page.frameNavigated",
-                    json!({ "frame": { "id": format!("f{i}") } }),
+                    json!({ "frame": { "id": format!("f{i}"), "pad": "p".repeat(self.page.flood_bytes) } }),
                 )
             })
             .collect()
@@ -365,10 +416,34 @@ impl Player {
             ));
         }
         if self.page.popup {
-            out.push(json!({
-                "method": "Target.targetCreated",
-                "params": { "targetInfo": { "targetId": "POPUP", "type": "page", "browserContextId": CONTEXT, "url": "about:blank" } }
-            }));
+            out.push(attached(
+                None,
+                "POPUP-SESSION",
+                "POPUP",
+                "page",
+                "about:blank",
+            ));
+        }
+        if let Some(c) = &self.page.child {
+            out.push(attached(
+                Some(SESSION),
+                CHILD,
+                "CHILD-TARGET",
+                &c.kind,
+                &c.url,
+            ));
+            for (i, r) in c.requests.iter().enumerate() {
+                let mut ev = paused(&format!("c{i}"), &r.url, &r.resource_type, &r.headers);
+                ev["sessionId"] = Value::String(CHILD.to_owned());
+                out.push(ev);
+            }
+        }
+        if let Some(n) = self.page.big_url {
+            let url = format!("https://shop.test/{}", "a".repeat(n));
+            out.push(paused("big", &url, "XHR", &[]));
+        }
+        if let Some(url) = &self.page.later_navigation {
+            out.push(paused("nav2", url, "Document", &[]));
         }
         if self.page.requests.is_empty() {
             out.extend(self.flood());
@@ -379,6 +454,14 @@ impl Player {
         if self.page.crash {
             out.push(event("Inspector.targetCrashed", json!({})));
         }
+        if self.page.child.is_none() {
+            out.extend(self.lifecycle());
+        }
+        out
+    }
+
+    fn lifecycle(&self) -> Vec<Value> {
+        let mut out = Vec::new();
         if !self.page.hang_load {
             for name in ["DOMContentLoaded", "load", "networkIdle"] {
                 out.push(event(
