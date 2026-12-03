@@ -116,8 +116,14 @@ done
 for target in postgres:5432 web:8080 worker:9090 render-relay:9223; do
     must_block "${target%:*}" "${target#*:}" "the app's service ${target%:*}"
 done
-# The gateway's relay port on this network.
-must_block render-proxy 9223 "the gateway's relay port on this network"
+# The gateway itself answers on this network (it is the way out), so a refused connection to
+# it is fine; only its proxy port may be open.
+for port in 9223 9090 22 80 443 8080; do
+    case $(reach render-proxy "$port") in
+    open) fail OPEN "the gateway's port $port on this network (only 3128 may be open)" ;;
+    *) line closed "the gateway's port $port on this network" ;;
+    esac
+done
 # The internet, IPv4 and IPv6, by address (no name resolution needed), and cloud metadata.
 must_block 8.8.8.8 53 "the internet over IPv4"
 must_block 1.1.1.1 443 "the internet over IPv4"

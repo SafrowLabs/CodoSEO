@@ -32,11 +32,10 @@ gets its own browser context with no cookies or storage, and a proxy credential 
 150 connections and 15 MiB. If 3 pages of a sample time out or crash the browser, the rest of the
 sample is skipped.
 
-
-Before a page of another account than the last one rendered, and after any page that carried a
-site's credentials (basic auth or custom headers), the browser is restarted: a new process with
-an empty profile. Pages of one account in a row share the browser; each still gets its own
-context.
+Before every page the browser is restarted: a new process with an empty profile. The browser
+is shared by every worker, so no worker can know what the last page in it was. The gateway
+checks that the browser it then reaches really is a new one. This adds 0.5 to 0.8 seconds per
+page. Without a fresh browser, nothing renders: the page goes back to the queue.
 
 ## How it is deployed
 
@@ -52,8 +51,17 @@ docker compose -f deploy/compose.cloud.yml -f deploy/compose.render.yml up -d
   - It runs with Chromium's own sandbox (see below).
   - It is on the `render` network only. That network is `internal` (no route out), with its
     gateway mode set to `isolated` (the host has no address on it).
-  - It runs as `nobody`, with no capabilities and a read-only root. Limits: a 512 MB tmpfs
-    `/tmp`, 1 GB of memory, 1 CPU, at most 512 processes. `init: true` reaps orphans.
+  - Two users, so code that escapes the browser can't touch what watches it:
+    - The container starts as root, with every capability dropped but `SETUID`, `SETGID` and
+      `KILL`.
+    - The entrypoint at once becomes the supervisor's user (10001), which keeps only those
+      three.
+    - The browser runs as another user (10002), with no capabilities.
+    - The browser's user can't signal, trace or replace the supervisor or its socat listeners,
+      can't write the supervisor's state, and can't take its ports. All checked on the real
+      stack.
+  - Read-only root. Limits: a 512 MB tmpfs `/tmp`, 1 GB of memory, 1 CPU, at most 512
+    processes. `init: true` reaps orphans.
   - DevTools (`:9222`) and the watchdog's control port (`:9224`) accept connections from the
     gateway's address only.
 - **gateway.**
@@ -84,7 +92,7 @@ stops with "No usable sandbox!".
 The fix is `deploy/render-browser/chrome-sandbox.json`, set on the service as
 `security_opt: seccomp=./render-browser/chrome-sandbox.json`. It is Docker's default profile
 (moby/profiles, commit `9ee3204`, November 2026), plus one rule that allows `clone`, `unshare`,
-`setns` and `chroot`. The container still runs as nobody with every capability dropped.
+`setns` and `chroot`. The browser still runs as its own user with no capabilities.
 
 Tested on this setup (Linux 6.18, Docker 29.8.2, no AppArmor, unprivileged user namespaces
 allowed, `user.max_user_namespaces` 31839):
@@ -92,16 +100,31 @@ allowed, `user.max_user_namespaces` 31839):
 - with the profile, the renderer and zygote processes run in their own user and PID namespaces;
 - without it, the browser stops at start with "No usable sandbox!".
 
-A host that turns unprivileged user namespaces off (Ubuntu's AppArmor userns restriction, or
-`kernel.unprivileged_userns_clone=0`) breaks the sandbox even with the profile.
+A host that turns unprivileged user namespaces off breaks the sandbox even with the profile:
+Debian's `kernel.unprivileged_userns_clone=0`, or on Ubuntu 23.10 and later (24.04 included)
+`kernel.apparmor_restrict_unprivileged_userns=1`, which is Ubuntu's default. Check with
+`sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone` on the
+server; the browser's log then shows "No usable sandbox!".
 
-If the profile can't be applied (a platform that ignores `security_opt`), set
-`RENDER_SANDBOX=off` on the browser service. The browser then runs with `--no-sandbox`, and the
-container is the only sandbox. The watchdog logs a hint when the browser keeps exiting at start.
+**The trade-off, honestly.** The profile allows `clone`, `unshare`, `setns` and `chroot` with
+no argument filter. Code that has already escaped Chromium's renderer sandbox can then create
+user namespaces itself, and reach the kernel code paths an unprivileged user namespace opens:
+namespaced networking and filesystem code, which has had privilege-escalation bugs. `mount`,
+`bpf`, `keyctl` and the rest of Docker's default denials stay closed, and the container's user
+has no capabilities outside its own namespaces. Keep the host kernel patched (the provider's
+security updates, applied within days). Without the profile, though, Chromium has no sandbox at
+all, which is worse.
 
-A stronger option is gVisor: install `runsc` on the server and add `runtime: runsc` to the
-browser service. The whole container then runs on gVisor's user-space kernel. This has not been
-tested with this stack.
+The stronger option is gVisor: install `runsc` on the server and add `runtime: runsc` to the
+browser service. The whole container then runs on gVisor's user-space kernel, and the host
+kernel is out of reach. This has not been tested with this stack.
+
+**`RENDER_SANDBOX=off`** is the fallback, for a platform that can't apply the profile. The
+browser then runs with `--no-sandbox`, and the container is the only boundary. A page that
+exploits the browser is then not kept from the next account's pages: there is no isolation
+between accounts. It is not for a hosted multi-customer deployment. The watchdog logs a
+`WARNING:` line at every browser start while it is off, and a hint when the browser keeps
+exiting at start.
 
 ### The watchdog
 
@@ -110,14 +133,22 @@ The browser image's entrypoint (`watchdog.sh`) keeps the browser answering.
 - **Probe.** Every 5 seconds it asks DevTools for `/json/version`.
 - **Restart.** After 3 probes in a row get no answer within 5 seconds, it starts a fresh browser
   with an empty profile. In testing that took about 18 seconds from the hang.
-  - It first kills every process in the container except itself, PID 1 and its two socat
-    listeners. So nothing a page started, even with `setsid`, survives the browser it came from.
+  - First it freezes every process of the browser's user, again and again until a pass finds
+    none still running, so none can fork its way out. Then it kills them all.
+  - Nothing a page started survives the browser it came from, even with `setsid` or a renamed
+    process. Tested on the real stack.
   - It needs no Docker socket and no restart policy.
+  - It also restarts a socat listener that died, after checking each one is its own child
+    running as its user.
   - The image's healthcheck runs the same probe.
 - **Recycle.** On the control port, the gateway (and only the gateway) can ask for a fresh
-  browser. The answer comes once the new browser answers. The worker asks before a page of
-  another account and after a page with site credentials. A recycle took 0.5 to 0.8 seconds in
-  testing.
+  browser. The worker asks before every page.
+  - The request waits in the supervisor's own directory, which the browser's user can't read or
+    write.
+  - The supervisor answers "ok" only once the new browser answered `/json/version`.
+  - The gateway then checks that the browser's id in `/json/version` changed; if it didn't, the
+    recycle failed.
+  - A recycle took 0.5 to 0.8 seconds on the real stack.
 - **Version log.** At start, and once a day, it logs the browser version, the day the digest was
   pinned and the day the image was built:
   `render-browser: browser Chromium 159.0.8154.34, pinned 2026-12-03, image built 2026-12-03`.
@@ -140,10 +171,22 @@ Rebuild the browser image on every Chromium stable release, and at least every t
    --version` gives its Chromium version.
 2. In `deploy/render-browser/Dockerfile`, replace the digest in `FROM` and set
    `RENDER_BROWSER_PINNED` to today's date. Update the version in the comment.
-3. Rebuild and redeploy the browser service. Run the real-browser tests against the new binary:
-   `CODOSEO_TEST_CHROMIUM=<path to headless-shell> cargo test -p codoseo-render --test chromium
-   -- --ignored --test-threads=1`.
-4. After deploying, run `render-isolation-check` again (see the checklist).
+3. Run the real-browser tests against the new binary. Copy it out of the image
+   (`docker create`, then `docker cp <container>:/headless-shell .`), then run
+   `CODOSEO_TEST_CHROMIUM=<path>/headless-shell/headless-shell cargo test -p codoseo-render
+   --test chromium -- --ignored --test-threads=1`. These tests matter most each time:
+   - `an_idle_session_lives_on_its_pings`: a quiet DevTools session survives on the 15 s pings;
+   - `service_and_shared_workers_and_popups_are_policed`: shared workers and popups make no
+     request, including through a fresh iframe's window. Headless-shell never registers the
+     test's service worker, so this test fails there on its service-worker checks. Its negative
+     checks must still hold (the site sees only `/workers`). The service-worker policing itself
+     was verified on full Chromium only;
+   - `children_popups_and_later_navigations_get_the_pages_rules`;
+   - `a_page_giving_up_on_its_requests_still_renders` and
+     `answers_to_requests_the_page_gave_up_on` (the browser's refusal texts);
+   - `the_gateway_says_why_a_tunnel_failed`.
+4. Rebuild and redeploy the browser service.
+5. After deploying, run `render-isolation-check` again (see the checklist).
 
 ## Variables
 
@@ -166,12 +209,13 @@ the feature off.
 | `CODOSEO_RENDER_TOKEN` | required | The same secret as on the app. |
 | `CODOSEO_RENDER_CHROME` | required | The browser's DevTools address: `browser:9222`. |
 | `CODOSEO_RENDER_CONTROL` | the browser's host, port 9224 | The watchdog's control port, for recycling the browser. |
+| `CODOSEO_RENDER_PROBE_NAME` | `BASE_URL`'s host | A name known to resolve. When a page's name can't be looked up, the gateway looks this one up too: if it resolves, the failure is the page's; otherwise the gateway's resolver is in trouble. `none`: no probe (every failed lookup is the gateway's). |
 | `CODOSEO_MODE` | cloud policy | `cloud` (or unset): the browser reaches only public addresses. `selfhost`: private addresses too, as the self-hosted crawler does. |
 | `BASE_URL` | none | The app's public URL; its host is never reached. |
 | `CODOSEO_RENDER_PROXY_BIND` | `0.0.0.0:3128` | Where the proxy listens: `ip:port`, or `name:port`, resolved at start. The compose file uses `render-proxy:3128`, an alias the gateway has on the render network only. |
 | `CODOSEO_RENDER_RELAY_BIND` | `127.0.0.1:9223` | Where the relay listens, in the same form. The compose file uses `render-relay:9223`, an alias the gateway has on the app's network only. |
 | `CODOSEO_RENDER_CDP_SESSIONS` | `1` | DevTools sessions at once, 1 to 16. Keep 1: renders sharing a browser share its process. For more renders at once, run more browser and gateway pairs. |
-| `CODOSEO_RENDER_DENY` | required in the cloud policy | More addresses or ranges never reached, comma-separated, IPv4 and IPv6: the server's own public addresses (see below). The gateway refuses to start in the cloud policy without it. `none` is accepted only for a server with no public address of its own. |
+| `CODOSEO_RENDER_DENY` | required in the cloud policy | More addresses or ranges never reached, comma-separated, IPv4 and IPv6: the server's own public addresses (see below). The gateway refuses to start in the cloud policy without it. `none` is accepted only for a server with no public address of its own, and logs a warning at every start. |
 
 The gateway always refuses its own addresses, the browser's address and `BASE_URL`'s host. In
 the cloud policy it also refuses every private, loopback, link-local (cloud metadata included),
@@ -199,7 +243,7 @@ IPv6 spellings too.
 |---|---|---|
 | `RENDER_PROXY` | required | The gateway's proxy, `http://render-proxy:3128`. |
 | `RENDER_GATEWAY_HOST` | `render-proxy` | The gateway's name on the render network. Only its address may use DevTools and the control port. If it does not resolve at start, the browser does not start. |
-| `RENDER_SANDBOX` | `on` | `on`: Chromium's sandbox (needs the seccomp profile). `off`: `--no-sandbox`. |
+| `RENDER_SANDBOX` | `on` | `on`: Chromium's sandbox (needs the seccomp profile). `off`: `--no-sandbox`: no isolation between accounts if a page exploits the browser, not for a hosted multi-customer deployment; a warning at every start. |
 | `WATCHDOG_INTERVAL` | `5` | Seconds between probes (a whole number). |
 | `WATCHDOG_TIMEOUT` | `5` | Seconds a probe may take. |
 | `WATCHDOG_FAILURES` | `3` | Failed probes in a row before a restart. |
@@ -214,41 +258,85 @@ IPv6 spellings too.
 | gateway | 256 MB | 0.5 | under 10 MB |
 | worker | unchanged | unchanged | 64 MiB of its crawl budget set aside; the whole app process stayed at 53 to 65 MB while rendering |
 
-Real pages took 1.0 to 4.4 seconds each (median about 2 seconds). A fresh browser between
-accounts adds 0.5 to 0.8 seconds. So one browser renders about 1,500 pages an hour at most. A
+Real pages took 1.0 to 4.4 seconds each (median about 2 seconds). A fresh browser before
+each page adds 0.5 to 0.8 seconds. So one browser renders about 1,300 pages an hour at most. A
 Pro crawl's sample of 20 pages takes under 2 minutes when nothing else waits.
 
 ## Switch-on checklist
 
-1. Docker 28 or newer on the server (`docker version`, the Server line): the render network's
-   `isolated` gateway mode needs it. On an older Docker the network still has no route out, but
-   the host keeps an address on it that answers the browser on every port the host listens on.
-2. Generate the token: `openssl rand -hex 32`.
-3. Find the server's public addresses for `CODOSEO_RENDER_DENY` (above).
-4. Deploy with `compose.render.yml`, with `CODOSEO_RENDER_TOKEN` and `CODOSEO_RENDER_DENY` set.
-5. Check the network:
-   `docker network inspect <project>_render --format '{{.Internal}} {{json .Options}}'` must
-   print `true` and `"com.docker.network.bridge.gateway_mode_ipv4":"isolated"`.
-6. Check the isolation from inside the browser, with the server's public addresses:
-   `docker compose exec browser render-isolation-check 203.0.113.10 2001:db8:1234::1`.
-   - It tries the app's services by name (`postgres:5432`, `web:8080`, `worker:9090`,
-     `render-relay:9223`), the gateway's relay port on the render network, the internet over
-     IPv4 and IPv6, cloud metadata, the network's gateway on ports 22, 80, 443 and 8000, and
-     each given address on the same ports.
-   - It prints one line per target, then `PASS` only if every one is blocked and the gateway's
-     proxy is reachable.
+Before `CODOSEO_RENDER_CDP_URL` is set anywhere, every item holds.
+
+**The server**
+
+1. Docker 28 or newer (`docker version`, the Server line). The render network's `isolated`
+   gateway mode needs it. On an older Docker the network still has no route out, but the host
+   keeps an address on it that answers the browser on every port the host listens on.
+2. The host kernel is patched (the provider's security updates applied), and unprivileged user
+   namespaces are allowed:
+   `sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone`
+   shows 0 for the first and 1 (or nothing) for the second.
+
+**The browser**
+
+3. Chromium's sandbox is on and verified on the production host. `RENDER_SANDBOX` is unset or
+   `on`, the browser's log shows no "No usable sandbox!", and no `RENDER_SANDBOX=off` warning.
+4. The browser's digest is less than two weeks old, with no age `WARNING:` in its log. It is
+   bumped at least every two weeks ("Keeping the browser current").
+
+**The network**
+
+5. `docker network inspect <project>_render --format '{{.Internal}} {{json .Options}}'` prints
+   `true` and `"com.docker.network.bridge.gateway_mode_ipv4":"isolated"`.
+6. The isolation check passes, with the server's public addresses and the app's container
+   addresses:
+   `docker compose exec browser render-isolation-check --public 203.0.113.10 2001:db8:1234::1
+   --services 172.20.0.5 172.20.0.6 172.20.0.7 172.20.0.8`.
+   - Get the container addresses with
+     `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <container>`
+     for Postgres, web, worker and the gateway.
+   - It tries the app's services by name and by address, the gateway's other ports, the
+     internet over IPv4 and IPv6, cloud metadata, the network's gateway, and each given address.
+     The ports are 22, 80, 443, 2375, 2376, 5432, 6001, 6002, 8000, 8080 and 9090, plus the app's
+     own ports for the containers. A refused connection counts as open, since something
+     answered.
+   - It also checks that the container has exactly one network interface.
+   - It prints one line per target, then `PASS` only if every target is blocked and the
+     gateway's proxy is reachable.
    - On any `OPEN` or `FAIL`: stop and remove the browser and gateway services (below), not
      just the variable, and find out why before trying again.
-7. Check the logs:
-   - gateway: `render gateway listening`, with a proxy address on the render network and a
-     relay address on the app's network;
-   - browser: the version line, then `browser started`, and `open to <the gateway's address>
-     only`;
-   - worker: `rendered sample on` with `relay=render-relay:9223`.
-8. Crawl a site on a Pro account. When the crawl ends, the worker logs `rendered sample queued`,
-   then `render: fresh browser` and one `render: page done` per page.
-9. Open that site's audit page. The "JavaScript rendering" card shows the sample. A sampled page
-   in the URL explorer has the "Rendered" tab.
+7. The relay listens on the app's network only, and each alias is on one network only. The
+   gateway's log line `render gateway listening` shows the proxy on a render-network address and
+   the relay on an app-network address.
+
+**The settings**
+
+8. `CODOSEO_RENDER_DENY` lists the server's public addresses (the gateway refuses to start
+   without it in the cloud policy), and `BASE_URL` is set on the gateway.
+9. One worker connection per browser: `CODOSEO_RENDER_CDP_SESSIONS=1` on the gateway (the
+   default). For more renders at once, add browser and gateway pairs, not sessions.
+10. Nothing in the app trusts requests from the gateway's egress address: pages fetched through
+    it come from the internet, like any visitor.
+
+**Alerts**
+
+11. Alerts are set on these log lines:
+    - the browser's `the browser stopped answering: restarting it` (watchdog restarts);
+    - the worker's `render: the browser could not be recycled` (recycle failures);
+    - `render: the renderer was unavailable` and `render: backing off` (repeated give-backs);
+    - every `WARNING:` line from the browser (an old browser, the sandbox off);
+    - the gateway's resolver warning `the gateway's resolver did not answer`.
+
+**Then**
+
+12. Set `CODOSEO_RENDER_TOKEN` on the web app, worker and gateway, and deploy with
+    `compose.render.yml`. Check the logs:
+    - browser: the version line, then `open to <the gateway's address> only` and `browser
+      started`;
+    - worker: `rendered sample on` with `relay=render-relay:9223`.
+13. Crawl a site on a Pro account. When the crawl ends, the worker logs `rendered sample queued`,
+    then `render: fresh browser` and `render: page done` for each page.
+14. Open that site's audit page. The "JavaScript rendering" card shows the sample. A sampled page
+    in the URL explorer has the "Rendered" tab.
 
 ## Switching it off
 
@@ -275,13 +363,12 @@ sample.
   |---|---|
   | a refused address, or a name that does not exist | the page fails |
   | a dead or silent server | the page fails and counts toward the sample's limit |
-  | the gateway's own resolver failing, or anything it can't explain | the page goes back for another try, at most 3 times |
-
-  A slow lookup can't be told from a resolver outage, so a page whose names time out is retried
-  before it fails.
+  | a name that can't be looked up while the gateway's own resolver answers for a known-good name (a page pointing at servers that answer SERVFAIL or never answer) | the page fails |
+  | the gateway's own resolver failing (its known-good name too) | the page goes back for another try (at most 3 times) and counts toward the sample's limit; the loop does not back off for everyone |
+  | anything the gateway can't explain | the page goes back for another try, at most 3 times, and the loop backs off |
 - **Workers and popups.** Popups are blocked, and shared workers can't be created. Service
-  workers are policed when the browser runs them. With headless-shell 159 the real-browser test
-  site's service worker never registered, so that check ran only on full Chromium (154).
+  workers are policed when the browser runs them, but that is verified on full Chromium (154)
+  only: headless-shell 159 never registered the test site's service worker.
   WebSockets and WebRTC have no way out except through the proxy.
 
 ## Coolify, for the owner
@@ -302,8 +389,11 @@ adds two services to that same resource: `browser` and `gateway`.
    - Coolify takes one compose file, so the add-on file can't be layered on top as with plain
      Docker Compose.
    - *Unverified:* that Coolify keeps the `render` network internal and isolated, leaves the
-     gateway's two network aliases in place, and applies the seccomp profile and `init: true`.
-     Steps 6 and 7 check the first two.
+     gateway's two network aliases in place, and applies the seccomp profile, `init: true`,
+     `user: "0:0"` and `cap_add`. Steps 6 and 7 check the first two. For the sandbox, the
+     browser's log must not show "No usable sandbox!" or a `RENDER_SANDBOX=off` warning. For the
+     two users, the browser must start at all: the entrypoint refuses to run without root and
+     those capabilities.
 3. **Build the browser image.** The `browser` service builds from `deploy/render-browser`.
    *Unverified:* that Coolify builds it from the repository for this resource. If it can't,
    build and push the image once
@@ -320,9 +410,13 @@ adds two services to that same resource: `browser` and `gateway`.
    whose name ends in `_render`, and run
    `docker network inspect <that name> --format '{{.Internal}} {{json .Options}}'`. It must
    show `true` and `"com.docker.network.bridge.gateway_mode_ipv4":"isolated"`.
-7. **Check it is isolated.** In Coolify's terminal for the `browser` container, run
-   `render-isolation-check` followed by the server's public addresses, for example
-   `render-isolation-check 203.0.113.10 2001:db8:1234::1`. The last line must be `PASS`.
+7. **Check it is isolated.** First note the app's container addresses: in the server's
+   terminal, for each of the Postgres, web, worker and gateway containers, run
+   `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <container>`.
+   Then, in Coolify's terminal for the `browser` container, run `render-isolation-check` with
+   the server's public addresses and those container addresses, for example
+   `render-isolation-check --public 203.0.113.10 2001:db8:1234::1 --services 172.20.0.5
+   172.20.0.6 172.20.0.7 172.20.0.8`. The last line must be `PASS`.
 8. **If step 6 or 7 fails** (any `OPEN`, or `FAIL`): delete the `browser` and `gateway`
    services from the resource and redeploy. Clearing a variable is not enough. Then report what
    it printed.
