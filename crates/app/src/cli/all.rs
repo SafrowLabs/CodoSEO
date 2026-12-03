@@ -57,6 +57,13 @@ pub async fn run(args: AllArgs) -> Outcome {
     ));
     let sweep = tokio::spawn(requeue_stale_sweep(crawl_queue.clone(), shutdown.clone()));
     let worker_settings = WorkerSettings::from_env(&state.config.secret_key);
+    let render = crate::worker::render::spawn(
+        &pool,
+        &worker_id,
+        &worker_settings,
+        address_policy_from_env(),
+        &shutdown,
+    );
     let worker = {
         let shutdown = shutdown.clone();
         tokio::spawn(async move {
@@ -80,6 +87,9 @@ pub async fn run(args: AllArgs) -> Outcome {
         let _ = scheduler.await;
     }
     let _ = worker.await;
+    for task in render {
+        let _ = task.await;
+    }
     let _ = job_runner.await;
     sweep.abort();
     outcome

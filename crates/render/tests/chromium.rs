@@ -211,6 +211,9 @@ new SharedWorker("/shared.js");
 window.open("http://site.test/popup-target");
 const a = document.createElement("a"); a.href = "/popup-anchor"; a.target = "_blank";
 document.body.appendChild(a); a.click();
+const f = document.createElement("iframe"); document.body.appendChild(f);
+try { new f.contentWindow.SharedWorker("/shared-iframe.js"); } catch (e) {}
+try { f.contentWindow.open("http://site.test/popup-iframe"); } catch (e) {}
 </script></body></html>"#;
 
 const SW2_JS: &str = r#"fetch("/sw-allowed").catch(() => {});
@@ -984,5 +987,29 @@ async fn service_and_shared_workers_and_popups_are_policed() {
         !paths.contains(&"/popup-anchor".to_owned()),
         "a popup through a link made a request"
     );
+    // Nor through a fresh same-origin frame's own window.
+    assert!(
+        !paths.contains(&"/shared-iframe.js".to_owned()),
+        "{paths:?}"
+    );
+    assert!(!paths.contains(&"/popup-iframe".to_owned()), "{paths:?}");
     assert!(r.stats.blocked >= 1, "{:?}", r.stats);
+}
+
+/// The CDP client's pings keep an otherwise idle session alive through the relay, whose idle
+/// limit is 60 seconds.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn an_idle_session_lives_on_its_pings() {
+    let Some(rig) = rig().await else { return };
+    tokio::time::sleep(Duration::from_secs(75)).await;
+    let v = rig
+        .cdp
+        .call(None, "Browser.getVersion", serde_json::json!({}))
+        .await;
+    eprintln!(
+        "after 75 s idle: {:?}",
+        v.as_ref().map(|v| v["product"].clone())
+    );
+    assert!(v.is_ok(), "{v:?}");
 }

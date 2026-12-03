@@ -36,6 +36,9 @@ pub const QUEUE_LIMIT_HOURS: i64 = 6;
 pub const MAX_ERROR_CHARS: usize = 200;
 /// A page left `running` by a dead worker for the second time fails with this.
 pub const STALE_REASON: &str = "The renderer stopped twice on this page";
+/// A sample stopped by the worker's circuit breaker.
+pub const STOPPED_REASON: &str =
+    "Stopped early: several pages timed out or crashed the renderer, so the rest were skipped";
 /// A sample whose every page failed.
 pub const ALL_FAILED_REASON: &str = "No page could be rendered";
 /// A sample that did not finish in time.
@@ -497,6 +500,58 @@ async fn settle(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+/// Gives a claimed page back to the queue as it was (its attempt unchanged): the renderer was
+/// not available, which is no fault of the page. False when the page is no longer `worker_id`'s.
+pub async fn unclaim(
+    pool: &PgPool,
+    sample_id: Uuid,
+    n: i16,
+    worker_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE render_pages SET status = 'queued', worker_id = NULL, started_at = NULL, \
+           heartbeat_at = NULL \
+         WHERE sample_id = $1 AND n = $2 AND status = 'running' AND worker_id = $3",
+    )
+    .bind(sample_id)
+    .bind(n)
+    .bind(worker_id)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// Stops a sample early (the worker's circuit breaker): its pages not yet claimed are skipped,
+/// [`STOPPED_REASON`] says why, and it settles with what it has.
+pub async fn stop(pool: &PgPool, sample_id: Uuid) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE render_samples SET failure_reason = $2 \
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(sample_id)
+    .bind(STOPPED_REASON)
+    .execute(&mut *tx)
+    .await?;
+    skip_queued(&mut tx, &[sample_id]).await?;
+    settle(&mut tx, Some(sample_id)).await?;
+    tx.commit().await
+}
+
+/// The robots.txt the crawl of `crawl_id` read (its status and body), if any.
+pub async fn crawl_robots(
+    pool: &PgPool,
+    crawl_id: Uuid,
+) -> Result<Option<(u16, String)>, sqlx::Error> {
+    let row: Option<(Option<i16>, Option<String>)> =
+        sqlx::query_as("SELECT robots_status, robots_body FROM site_files WHERE crawl_id = $1")
+            .bind(crawl_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row
+        .and_then(|(status, body)| Some((u16::try_from(status?).ok()?, body.unwrap_or_default()))))
 }
 
 /// Moves pages whose worker stopped heartbeating more than `older_than` ago back to `queued`,

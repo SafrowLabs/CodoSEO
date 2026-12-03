@@ -560,6 +560,8 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         let mut loader: Option<String> = None;
         let mut lifecycle: Vec<(String, String)> = Vec::new();
         let settle_at = tokio::time::Instant::now() + opts.settle;
+        let mut strays = tokio::time::interval(Duration::from_secs(1));
+        strays.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut navigated = false;
         loop {
             let done = |name: &str| {
@@ -714,17 +716,7 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                         }
                         // A window opened despite the lockdown and the popup blocker: any page
                         // of this context but ours is closed.
-                        "Page.windowOpen" => {
-                            let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
-                            for t in targets["targetInfos"].as_array().into_iter().flatten().take(256) {
-                                if t["type"] == "page"
-                                    && t["browserContextId"].as_str() == Some(ctx)
-                                    && t["targetId"].as_str() != Some(target.as_str())
-                                {
-                                    cdp.send(None, "Target.closeTarget", json!({ "targetId": t["targetId"] })).await?;
-                                }
-                            }
-                        }
+                        "Page.windowOpen" => close_strays(cdp, ctx, &target).await?,
                         "Inspector.targetCrashed" if child.is_none() => return Err(RenderError::Crashed),
                         _ => {}
                     }
@@ -732,6 +724,8 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                         return Err(RenderError::Flooded);
                     }
                 }
+                // The backstop behind the lockdown script, once a second while the page settles.
+                _ = strays.tick() => close_strays(cdp, ctx, &target).await?,
                 () = tokio::time::sleep_until(settle_at) => {
                     if !navigated {
                         return Err(RenderError::Timeout);
@@ -762,6 +756,34 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
     }
     cdp.hold(s);
     outcome
+}
+
+/// Closes every target of the render's context that its interception can't follow: a page that
+/// is not the render's own (a popup) and a shared worker. The backstop behind [`LOCKDOWN`]:
+/// run when the page opens a window, and once a second while it settles.
+async fn close_strays(cdp: &Cdp, ctx: &str, target: &str) -> Result<(), CdpError> {
+    let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
+    for t in targets["targetInfos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(256)
+    {
+        let stray = match t["type"].as_str() {
+            Some("page") => t["targetId"].as_str() != Some(target),
+            Some("shared_worker") => true,
+            _ => false,
+        };
+        if stray && t["browserContextId"].as_str() == Some(ctx) {
+            cdp.send(
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": t["targetId"] }),
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 /// A new isolated world in `frame`: the page's own scripts can't reach or patch it.

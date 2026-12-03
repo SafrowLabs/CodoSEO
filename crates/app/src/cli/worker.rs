@@ -65,6 +65,14 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         worker_id.clone(),
         shutdown.clone(),
     ));
+    let settings = WorkerSettings::from_env(&config.secret_key);
+    let render = crate::worker::render::spawn(
+        &pool,
+        &worker_id,
+        &settings,
+        address_policy_from_env(),
+        &shutdown,
+    );
     worker_loop(
         &pool,
         &crawl_queue,
@@ -72,10 +80,13 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         &worker_id,
         DEFAULT_MEMORY_BUDGET,
         address_policy_from_env(),
-        WorkerSettings::from_env(&config.secret_key),
+        settings,
         shutdown,
     )
     .await;
+    for task in render {
+        let _ = task.await;
+    }
     sweep.abort();
     // The crawl loop returns once shutdown is cancelled; the job runner finishes its current job.
     let _ = job_runner.await;
