@@ -1,6 +1,7 @@
-//! Reading one HTTP/1 request head from a client that may be hostile: a bounded buffer, a
-//! bounded number of headers, and a deadline for the whole head (a client that sends a byte at a
-//! time is cut off when the deadline passes, not when it stops sending).
+//! Reading one HTTP/1 head (a request from a client, or a response from an upstream server)
+//! from a peer that may be hostile: a bounded buffer, a bounded number of headers, a deadline
+//! for the whole head (a peer that sends a byte at a time is cut off when the deadline passes,
+//! not when it stops sending), and one parse, once the blank line that ends the head arrived.
 
 use std::time::Duration;
 
@@ -58,11 +59,14 @@ pub async fn read_head<S: AsyncRead + Unpin>(
         .map_err(|_| HeadError::Timeout)?
 }
 
-async fn read_head_inner<S: AsyncRead + Unpin>(
+/// Reads into `buf` until the blank line that ends a head, and returns the bytes read. The
+/// buffer is searched only where new bytes arrived (a client that sends a byte at a time costs
+/// one short search per byte, not a parse of everything so far).
+async fn fill_head<S: AsyncRead + Unpin>(
     stream: &mut S,
-    max: usize,
-) -> Result<RequestHead, HeadError> {
-    let mut buf = vec![0u8; max];
+    buf: &mut [u8],
+) -> Result<(usize, usize), HeadError> {
+    let max = buf.len();
     let mut len = 0;
     loop {
         if len == max {
@@ -72,31 +76,92 @@ async fn read_head_inner<S: AsyncRead + Unpin>(
         if n == 0 {
             return Err(HeadError::Closed);
         }
+        let from = len.saturating_sub(3);
         len += n;
-        let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
-        let mut req = httparse::Request::new(&mut headers);
-        match req.parse(&buf[..len]) {
-            Ok(httparse::Status::Complete(at)) => {
-                if req.version != Some(1) && req.version != Some(0) {
-                    return Err(HeadError::Malformed);
-                }
-                let head = RequestHead {
-                    method: req.method.ok_or(HeadError::Malformed)?.to_owned(),
-                    target: req.path.ok_or(HeadError::Malformed)?.to_owned(),
-                    headers: req
-                        .headers
-                        .iter()
-                        .map(|h| (h.name.to_owned(), h.value.to_vec()))
-                        .collect(),
-                    rest: buf[at..len].to_vec(),
-                };
-                return Ok(head);
-            }
-            Ok(httparse::Status::Partial) => continue,
-            Err(httparse::Error::TooManyHeaders) => return Err(HeadError::TooLarge),
-            Err(_) => return Err(HeadError::Malformed),
+        if let Some(at) = buf[from..len].windows(4).position(|w| w == b"\r\n\r\n") {
+            return Ok((len, from + at + 4));
         }
     }
+}
+
+async fn read_head_inner<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    max: usize,
+) -> Result<RequestHead, HeadError> {
+    let mut buf = vec![0u8; max];
+    let (len, end) = fill_head(stream, &mut buf).await?;
+    let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut req = httparse::Request::new(&mut headers);
+    match req.parse(&buf[..end]) {
+        Ok(httparse::Status::Complete(at)) if at == end => {
+            if req.version != Some(1) && req.version != Some(0) {
+                return Err(HeadError::Malformed);
+            }
+            Ok(RequestHead {
+                method: req.method.ok_or(HeadError::Malformed)?.to_owned(),
+                target: req.path.ok_or(HeadError::Malformed)?.to_owned(),
+                headers: req
+                    .headers
+                    .iter()
+                    .map(|h| (h.name.to_owned(), h.value.to_vec()))
+                    .collect(),
+                rest: buf[end..len].to_vec(),
+            })
+        }
+        Err(httparse::Error::TooManyHeaders) => Err(HeadError::TooLarge),
+        _ => Err(HeadError::Malformed),
+    }
+}
+
+/// A response head as read from an upstream server.
+#[derive(Debug, Clone)]
+pub struct ResponseHead {
+    pub code: u16,
+    pub reason: String,
+    pub headers: Vec<(String, Vec<u8>)>,
+    /// Bytes after the head (the start of the body).
+    pub rest: Vec<u8>,
+}
+
+impl ResponseHead {
+    /// The first header named `name` (case-insensitive).
+    pub fn header(&self, name: &str) -> Option<&[u8]> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_slice())
+    }
+}
+
+/// Reads a response head of at most `max` bytes within `deadline`.
+pub async fn read_response_head<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    max: usize,
+    deadline: Duration,
+) -> Result<ResponseHead, HeadError> {
+    let read = async {
+        let mut buf = vec![0u8; max];
+        let (len, end) = fill_head(stream, &mut buf).await?;
+        let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+        let mut res = httparse::Response::new(&mut headers);
+        match res.parse(&buf[..end]) {
+            Ok(httparse::Status::Complete(at)) if at == end => Ok(ResponseHead {
+                code: res.code.ok_or(HeadError::Malformed)?,
+                reason: res.reason.unwrap_or("").to_owned(),
+                headers: res
+                    .headers
+                    .iter()
+                    .map(|h| (h.name.to_owned(), h.value.to_vec()))
+                    .collect(),
+                rest: buf[end..len].to_vec(),
+            }),
+            Err(httparse::Error::TooManyHeaders) => Err(HeadError::TooLarge),
+            _ => Err(HeadError::Malformed),
+        }
+    };
+    tokio::time::timeout(deadline, read)
+        .await
+        .map_err(|_| HeadError::Timeout)?
 }
 
 #[cfg(test)]
@@ -135,6 +200,41 @@ mod tests {
             read_head(&mut junk, 1024, Duration::from_secs(1)).await,
             Err(HeadError::Malformed)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_response_head_and_its_body_start() {
+        let mut input: &[u8] =
+            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\r\nbody";
+        let h = read_response_head(&mut input, 1024, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(h.code, 407);
+        assert_eq!(h.header("proxy-authenticate"), Some(&b"Basic"[..]));
+        assert_eq!(h.rest, b"body");
+        let mut bad: &[u8] = b"NOT HTTP\r\n\r\n";
+        assert!(matches!(
+            read_response_head(&mut bad, 1024, Duration::from_secs(1)).await,
+            Err(HeadError::Malformed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_head_split_across_reads_is_found() {
+        let (mut client, mut server) = tokio::io::duplex(64);
+        let writer = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            for part in [&b"GET / HTTP/1.1\r\nHost: x\r"[..], b"\n", b"\r", b"\nREST"] {
+                client.write_all(part).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            client
+        });
+        let h = read_head(&mut server, 1024, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(h.target, "/");
+        let _ = writer.await;
     }
 
     #[tokio::test]

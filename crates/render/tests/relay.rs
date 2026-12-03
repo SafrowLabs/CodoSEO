@@ -23,6 +23,7 @@ async fn relay(chrome: &FakeChrome) -> (SocketAddr, Keys, tokio_util::sync::Drop
         head_timeout: Duration::from_millis(500),
         ..RelayLimits::default()
     };
+    assert_eq!(RelayLimits::default().head_timeout, Duration::from_secs(2));
     let r = Arc::new(Relay::new(keys.clone(), chrome.addr.to_string(), limits));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -140,5 +141,32 @@ async fn the_cdp_client_reaches_the_browser_through_the_relay() {
         Cdp::connect(&base, "nope", Duration::from_secs(5))
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn clients_that_never_send_a_head_cannot_lock_the_worker_out() {
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let (addr, keys, _stop) = relay(&chrome).await;
+    // Four silent connections from one peer take its pre-auth slots; a fifth is closed.
+    let mut silent = Vec::new();
+    for _ in 0..4 {
+        silent.push(TcpStream::connect(addr).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut fifth = TcpStream::connect(addr).await.unwrap();
+    let mut b = [0u8; 1];
+    let r = tokio::time::timeout(Duration::from_secs(1), fifth.read(&mut b)).await;
+    assert!(matches!(r, Ok(Ok(0)) | Ok(Err(_))), "{r:?}");
+    // They are cut off at the short head deadline, and the worker gets in.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let base = Url::parse(&format!("ws://{addr}")).unwrap();
+    let cdp = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(
+        cdp.call(None, "Target.createBrowserContext", json!({}))
+            .await
+            .is_ok()
     );
 }

@@ -8,29 +8,42 @@
 //! | Step | Refused when | [`Refusal`] |
 //! |---|---|---|
 //! | 1. Read the target | not `host:port`; longer than [`MAX_AUTHORITY_LEN`]; userinfo (`@`), a path, query, fragment, backslash, `%` escape, whitespace or control character; an empty host; a port that is not 1 to 5 plain digits in 1..=65535 | `BadTarget` |
-//! | 2. Port | not 80 or 443, nor the one extra port the page's credential names | `Port` |
+//! | 2. Port | not 80 or 443, nor the one extra port the page's credential names on the one host it names (or that host's `www.` twin) | `Port` |
 //! | 3. Our own host | the host (lowercase, trailing dot and leading `www.` aside) is one of ours (`BASE_URL`'s) | `OwnHost` |
 //! | 4. Name | `localhost` or a name under `.localhost` | `Blocked` |
 //! | 5. IP literal | see step 7, for the literal itself (the URL parser reads `127.1`, `0x7f.0.0.1`, `2130706433` and `[::ffff:127.0.0.1]` as the addresses they are) | `Blocked` |
-//! | 6. Resolve | the lookup fails or takes longer than [`LOOKUP_TIMEOUT`] | `Lookup` |
-//! | 7. Every resolved address | in the cloud ([`AddressPolicy::Public`]): `codoseo_crawler::guard::is_blocked` (private, loopback, link-local and cloud metadata, CGNAT, documentation, multicast, reserved, and the IPv4 embedded in mapped, compatible, NAT64 and 6to4 IPv6); always: loopback, unspecified, and the addresses listed in `never` (the browser's own CDP address) | dropped from the answer |
+//! | 6. Resolve | the lookup fails, takes longer than [`LOOKUP_TIMEOUT`], or waits that long for one of [`MAX_LOOKUPS`] slots | `Lookup` |
+//! | 7. Every resolved address | in the cloud ([`AddressPolicy::Public`]): `codoseo_crawler::guard::is_blocked` (private, loopback, link-local and cloud metadata, CGNAT, documentation, multicast, reserved, and the IPv4 embedded in mapped, compatible, NAT64 and 6to4 IPv6); always: loopback, unspecified, and the addresses in `never` (the browser's, the gateway's own, and `CODOSEO_RENDER_DENY`, kept fresh by the gateway) | dropped from the answer |
 //! | 8. | no address is left | `Blocked` |
 //!
 //! In the cloud, step 7 for names is `GuardedResolver::lookup_checked`, the crawler's own
 //! filter; self-hosted ([`AddressPolicy::AllowPrivate`]) reaches private addresses as the crawler
 //! does there, but still never loopback or the browser's own address.
+//!
+//! Step 3 compares names only. It is not a trust boundary: our own app is public, and reaching
+//! it through its address is no more than any visitor can do. It is not extended to the
+//! addresses `BASE_URL` resolves to, because behind a CDN (codoseo.com is behind Cloudflare)
+//! those are shared with many other sites, which would then never render; the origin server's
+//! own public address belongs in `CODOSEO_RENDER_DENY` instead.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use codoseo_core::crawl::AddressPolicy;
-use codoseo_crawler::guard::{GuardedResolver, Lookup, is_blocked};
+use codoseo_crawler::guard::{GuardError, GuardedResolver, Lookup, is_blocked};
+use tokio::sync::Semaphore;
 use url::{Host, Url};
+
+use crate::token::ExtraPort;
 
 /// Longest `host:port` the proxy reads.
 pub const MAX_AUTHORITY_LEN: usize = 300;
 /// Longest a name lookup may take.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Name lookups running at once. A lookup that times out keeps its slot until the resolver
+/// thread it runs on is done, so slow lookups can't pile up threads.
+pub const MAX_LOOKUPS: usize = 32;
 
 /// Why a connection was refused. The proxy answers 403 for each and logs the reason.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -54,12 +67,14 @@ pub struct GuardConfig {
     /// Our own host names (from `BASE_URL`), compared without a trailing dot or a leading
     /// `www.`.
     pub own_hosts: Vec<String>,
-    /// Addresses never reached whatever the policy: the browser's own CDP address.
-    pub never: Vec<IpAddr>,
+    /// Addresses never reached whatever the policy: the browser's own address, the gateway's
+    /// own, and any the operator lists (`CODOSEO_RENDER_DENY`). Shared, so the gateway can
+    /// refresh it while it runs.
+    never: Arc<RwLock<Vec<IpAddr>>>,
 }
 
 impl GuardConfig {
-    /// The config for `policy`, refusing the host of `base_url` (if it parses).
+    /// The config for `policy`, refusing the host of `base_url` (if it parses) and `never`.
     pub fn new(policy: AddressPolicy, base_url: Option<&str>, never: Vec<IpAddr>) -> GuardConfig {
         let own_hosts = base_url
             .and_then(|b| Url::parse(b).ok())
@@ -70,8 +85,18 @@ impl GuardConfig {
         GuardConfig {
             policy,
             own_hosts,
-            never,
+            never: Arc::new(RwLock::new(never)),
         }
+    }
+
+    /// Replaces the never-reached addresses.
+    pub fn set_never(&self, never: Vec<IpAddr>) {
+        *self.never.write().unwrap_or_else(|p| p.into_inner()) = never;
+    }
+
+    /// The never-reached addresses now.
+    pub fn never(&self) -> Vec<IpAddr> {
+        self.never.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 
@@ -79,15 +104,15 @@ impl GuardConfig {
 pub struct Guard<L: Lookup + Clone> {
     cfg: GuardConfig,
     lookup: L,
-    resolver: GuardedResolver<L>,
+    lookups: Arc<Semaphore>,
 }
 
 impl<L: Lookup + Clone> Guard<L> {
     pub fn new(cfg: GuardConfig, lookup: L) -> Guard<L> {
         Guard {
-            resolver: GuardedResolver::new(lookup.clone()),
             lookup,
             cfg,
+            lookups: Arc::new(Semaphore::new(MAX_LOOKUPS)),
         }
     }
 
@@ -96,14 +121,14 @@ impl<L: Lookup + Clone> Guard<L> {
     }
 
     /// Where a connection to `authority` (`host:port`, as in a CONNECT request) may go, with
-    /// `extra_port` allowed besides 80 and 443.
+    /// the credential's `extra` port allowed on its host besides 80 and 443.
     pub async fn admit(
         &self,
         authority: &str,
-        extra_port: Option<u16>,
+        extra: Option<&ExtraPort>,
     ) -> Result<SocketAddr, Refusal> {
         let (host, port) = parse_authority(authority)?;
-        self.admit_host(host, port, extra_port).await
+        self.admit_host(host, port, extra).await
     }
 
     /// [`Guard::admit`] for a host already read (from a plain `http://` request URL).
@@ -111,9 +136,9 @@ impl<L: Lookup + Clone> Guard<L> {
         &self,
         host: Host<String>,
         port: u16,
-        extra_port: Option<u16>,
+        extra: Option<&ExtraPort>,
     ) -> Result<SocketAddr, Refusal> {
-        if !allowed_port(port, extra_port) {
+        if !allowed_port(port, &host, extra) {
             return Err(Refusal::Port(port));
         }
         let ip = match host {
@@ -137,32 +162,46 @@ impl<L: Lookup + Clone> Guard<L> {
         if bare == "localhost" || bare.ends_with(".localhost") {
             return Err(Refusal::Blocked);
         }
-        let addrs: Vec<IpAddr> = match self.cfg.policy {
-            AddressPolicy::Public => {
-                let checked =
-                    tokio::time::timeout(LOOKUP_TIMEOUT, self.resolver.lookup_checked(name))
-                        .await
-                        .map_err(|_| Refusal::Lookup)?;
-                match checked {
-                    Ok(a) => a.into_iter().map(|a| a.ip()).collect(),
-                    Err(codoseo_crawler::guard::GuardError::Lookup { .. }) => {
-                        return Err(Refusal::Lookup);
-                    }
-                    Err(_) => return Err(Refusal::Blocked),
-                }
-            }
-            AddressPolicy::AllowPrivate => {
-                tokio::time::timeout(LOOKUP_TIMEOUT, self.lookup.lookup(name))
-                    .await
-                    .map_err(|_| Refusal::Lookup)?
-                    .map_err(|_| Refusal::Lookup)?
-            }
-        };
+        let addrs = self.resolve(name).await?;
         addrs
             .into_iter()
             .find(|ip| self.ip_allowed(*ip))
             .map(|ip| SocketAddr::new(ip, port))
             .ok_or(Refusal::Blocked)
+    }
+
+    /// Step 6: the name's addresses (in the cloud, through the crawler's `GuardedResolver`,
+    /// which already drops blocked ones). The lookup runs in a task of its own that holds one
+    /// of [`MAX_LOOKUPS`] slots until it is done, even after [`LOOKUP_TIMEOUT`] gave up on it.
+    async fn resolve(&self, name: &str) -> Result<Vec<IpAddr>, Refusal> {
+        let wait = tokio::time::Instant::now() + LOOKUP_TIMEOUT;
+        let permit = tokio::time::timeout_at(wait, Arc::clone(&self.lookups).acquire_owned())
+            .await
+            .map_err(|_| Refusal::Lookup)?
+            .map_err(|_| Refusal::Lookup)?;
+        let lookup = self.lookup.clone();
+        let policy = self.cfg.policy;
+        let name = name.to_owned();
+        let task = tokio::spawn(async move {
+            let r = match policy {
+                AddressPolicy::Public => {
+                    match GuardedResolver::new(lookup).lookup_checked(&name).await {
+                        Ok(a) => Ok(a.into_iter().map(|a| a.ip()).collect()),
+                        Err(GuardError::Lookup { .. }) => Err(Refusal::Lookup),
+                        Err(_) => Err(Refusal::Blocked),
+                    }
+                }
+                AddressPolicy::AllowPrivate => {
+                    lookup.lookup(&name).await.map_err(|_| Refusal::Lookup)
+                }
+            };
+            drop(permit);
+            r
+        });
+        match tokio::time::timeout_at(wait, task).await {
+            Ok(Ok(r)) => r,
+            _ => Err(Refusal::Lookup),
+        }
     }
 
     /// Step 7 of the table: whether the proxy may connect to `ip`.
@@ -174,6 +213,8 @@ impl<L: Lookup + Clone> Guard<L> {
         if self
             .cfg
             .never
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
             .iter()
             .any(|n| canonical == self::canonical(*n))
         {
@@ -194,9 +235,19 @@ fn canonical(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Step 2: 80, 443 and the credential's own port.
-pub fn allowed_port(port: u16, extra: Option<u16>) -> bool {
-    port == 80 || port == 443 || Some(port) == extra
+/// Step 2: 80, 443, and the credential's extra port on the credential's host (its `www.` twin
+/// too) and no other.
+pub fn allowed_port(port: u16, host: &Host<String>, extra: Option<&ExtraPort>) -> bool {
+    if port == 80 || port == 443 {
+        return true;
+    }
+    let Some(extra) = extra else { return false };
+    let host = match host {
+        Host::Domain(d) => name_key(d),
+        Host::Ipv4(v4) => v4.to_string(),
+        Host::Ipv6(_) => return false,
+    };
+    port == extra.port && host == name_key(&extra.host)
 }
 
 /// A host name as compared with our own: lowercase, without a trailing dot or a leading
@@ -336,12 +387,33 @@ mod tests {
     }
 
     #[test]
-    fn only_web_ports_and_the_credentials_one() {
-        assert!(allowed_port(80, None));
-        assert!(allowed_port(443, None));
-        assert!(!allowed_port(22, None));
-        assert!(!allowed_port(8080, None));
-        assert!(allowed_port(8080, Some(8080)));
-        assert!(!allowed_port(8081, Some(8080)));
+    fn only_web_ports_and_the_credentials_one_on_its_host() {
+        let d = |s: &str| Host::Domain(s.to_owned());
+        let extra = ExtraPort::new(8080, "shop.com").unwrap();
+        assert!(allowed_port(80, &d("x.com"), None));
+        assert!(allowed_port(443, &d("x.com"), Some(&extra)));
+        assert!(!allowed_port(22, &d("shop.com"), None));
+        assert!(!allowed_port(8080, &d("shop.com"), None));
+        assert!(allowed_port(8080, &d("shop.com"), Some(&extra)));
+        assert!(allowed_port(8080, &d("WWW.Shop.com."), Some(&extra)));
+        assert!(!allowed_port(8081, &d("shop.com"), Some(&extra)));
+        assert!(!allowed_port(8080, &d("other.com"), Some(&extra)));
+        assert!(!allowed_port(8080, &d("shop.com.evil.com"), Some(&extra)));
+        let ip = ExtraPort::new(8080, "203.0.113.9").unwrap();
+        assert!(allowed_port(
+            8080,
+            &Host::Ipv4("203.0.113.9".parse().unwrap()),
+            Some(&ip)
+        ));
+        assert!(!allowed_port(
+            8080,
+            &Host::Ipv4("203.0.113.8".parse().unwrap()),
+            Some(&ip)
+        ));
+        assert!(!allowed_port(
+            8080,
+            &Host::Ipv6("::1".parse().unwrap()),
+            Some(&ip)
+        ));
     }
 }

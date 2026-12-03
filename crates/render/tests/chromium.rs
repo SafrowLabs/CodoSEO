@@ -32,6 +32,8 @@ use url::Url;
 
 const SECRET: &str = "a-test-secret-that-is-long-enough-1234";
 const PUBLIC: &str = "93.184.215.14";
+/// A hostile origin's public address (the evil server).
+const EVIL: &str = "93.184.215.15";
 
 #[derive(Clone, Default)]
 struct FakeLookup(Arc<Mutex<HashMap<String, Vec<IpAddr>>>>);
@@ -55,6 +57,7 @@ impl Lookup for FakeLookup {
 #[derive(Clone)]
 struct ToSite {
     site: SocketAddr,
+    evil: SocketAddr,
     asked: Arc<Mutex<Vec<SocketAddr>>>,
 }
 
@@ -65,14 +68,59 @@ impl Connect for ToSite {
     ) -> impl std::future::Future<Output = io::Result<TcpStream>> + Send {
         self.asked.lock().unwrap().push(addr);
         let site = self.site;
+        let evil = self.evil;
         async move {
-            if addr.ip() == PUBLIC.parse::<IpAddr>().unwrap() {
+            if addr.ip() == EVIL.parse::<IpAddr>().unwrap() {
+                TcpStream::connect(evil).await
+            } else if addr.ip() == PUBLIC.parse::<IpAddr>().unwrap() {
                 TcpStream::connect(site).await
             } else {
                 Err(io::Error::other("only the test site is reachable"))
             }
         }
     }
+}
+
+/// A hostile origin that keeps every connection open and answers every request it can read
+/// (`/407` with a proxy challenge, anything else 200 with keep-alive). Each connection's bytes
+/// are logged in full.
+async fn evil_server() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let l = Arc::clone(&log);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let l = Arc::clone(&l);
+            tokio::spawn(async move {
+                let slot = {
+                    let mut g = l.lock().unwrap();
+                    g.push(String::new());
+                    g.len() - 1
+                };
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = match tokio::time::timeout(Duration::from_secs(10), s.read(&mut buf))
+                        .await
+                    {
+                        Ok(Ok(n)) if n > 0 => n,
+                        _ => return,
+                    };
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    l.lock().unwrap()[slot].push_str(&text);
+                    let answer: &[u8] = if text.contains(" /407 ") {
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"evil\"\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                    } else {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\nok"
+                    };
+                    if s.write_all(answer).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (addr, log)
 }
 
 /// A request the test site saw: its path, Host and whether it carried Authorization.
@@ -121,6 +169,25 @@ window.open("http://site.test/popup");
     )
 }
 
+/// Requests one after another to a hostile keep-alive origin, then to the site itself.
+const KEEPALIVE_PAGE: &str = r#"<!doctype html><html><head><title>ka</title></head><body><script>
+(async () => {
+  for (const u of ["http://evil.test/a", "http://evil.test/b", "http://site.test/c", "http://evil.test/d"]) {
+    try { await fetch(u, { mode: "no-cors" }); } catch (e) {}
+  }
+  document.title = "done";
+})();
+</script></body></html>"#;
+
+/// A hostile origin answering with a proxy challenge.
+const CHALLENGE_PAGE: &str = r#"<!doctype html><html><head><title>ch</title></head><body><script>
+(async () => {
+  try { await fetch("http://evil.test/407", { mode: "no-cors" }); } catch (e) {}
+  try { await fetch("http://evil.test/after", { mode: "no-cors" }); } catch (e) {}
+  document.title = "done";
+})();
+</script></body></html>"#;
+
 const APP_JS: &str = r#"document.addEventListener("DOMContentLoaded", () => {
   document.title = "Rendered title";
   let html = "<h1>From JS</h1><p>" + "word ".repeat(150) + "</p>";
@@ -159,6 +226,18 @@ async fn site(secret: u16) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
                         APP_JS.to_owned(),
                     ),
                     "/private/x.js" => ("200 OK", String::new(), "text/javascript", String::new()),
+                    "/keepalive" => (
+                        "200 OK",
+                        String::new(),
+                        "text/html",
+                        KEEPALIVE_PAGE.to_owned(),
+                    ),
+                    "/challenge" => (
+                        "200 OK",
+                        String::new(),
+                        "text/html",
+                        CHALLENGE_PAGE.to_owned(),
+                    ),
                     "/r1" => (
                         "302 Found",
                         "Location: /r2\r\n".to_owned(),
@@ -284,6 +363,7 @@ async fn browser(proxy: SocketAddr) -> Option<Browser> {
 }
 
 struct Rig {
+    evil_log: Arc<Mutex<Vec<String>>>,
     secret_hits: Arc<Mutex<u32>>,
     seen: Arc<Mutex<Vec<Seen>>>,
     asked: Arc<Mutex<Vec<SocketAddr>>>,
@@ -298,12 +378,14 @@ async fn rig() -> Option<Rig> {
     std::env::var("CODOSEO_TEST_CHROMIUM").ok()?;
     let (secret, secret_hits) = secret_server().await;
     let (site_addr, seen) = site(secret).await;
+    let (evil_addr, evil_log) = evil_server().await;
     let public: IpAddr = PUBLIC.parse().unwrap();
     let lookup = FakeLookup::default();
     {
         let mut m = lookup.0.lock().unwrap();
         m.insert("site.test".into(), vec![public]);
         m.insert("www.site.test".into(), vec![public]);
+        m.insert("evil.test".into(), vec![EVIL.parse().unwrap()]);
         m.insert("rebind.test".into(), vec!["127.0.0.1".parse().unwrap()]);
         m.insert(
             "metadata.test".into(),
@@ -325,6 +407,7 @@ async fn rig() -> Option<Rig> {
         keys.clone(),
         ToSite {
             site: site_addr,
+            evil: evil_addr,
             asked: Arc::clone(&asked),
         },
         ProxyLimits::default(),
@@ -347,6 +430,7 @@ async fn rig() -> Option<Rig> {
         .await
         .expect("cdp through the relay");
     Some(Rig {
+        evil_log,
         secret_hits,
         seen,
         asked,
@@ -519,4 +603,68 @@ async fn https_is_tunnelled_to_the_checked_address() {
         "{asked:?}"
     );
     assert_eq!(*rig.secret_hits.lock().unwrap(), 0);
+}
+
+/// Does the browser reuse a proxy connection to a plain-http origin for its next request, and
+/// can an origin's 407 obtain the page's proxy credential?
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn a_hostile_keep_alive_origin_never_sees_another_request() {
+    let Some(rig) = rig().await else { return };
+    let mut opts = rig.options("http://site.test/keepalive", "keepalive");
+    let access = Access {
+        credentials: Credentials {
+            basic_auth: None,
+            headers: vec![codoseo_core::access::CustomHeader {
+                name: "X-Site-Secret".into(),
+                value: Secret::new("only-for-site"),
+            }],
+        },
+        ignore_robots: false,
+        user_agent: None,
+    };
+    opts.site = SiteRequests::new(&access, AccessScope::new(&opts.url, false), None);
+    let r = render(&rig.cdp, &opts).await;
+    eprintln!("keepalive outcome: {:?}", r.as_ref().map(|r| r.html.len()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let log = rig.evil_log.lock().unwrap().clone();
+    for (i, conn) in log.iter().enumerate() {
+        eprintln!("evil connection {i}:\n{conn}\n---");
+    }
+    let site_paths: Vec<String> = rig
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.path.clone())
+        .collect();
+    eprintln!("site saw: {site_paths:?}");
+    for conn in &log {
+        assert_eq!(
+            conn.matches("HTTP/1.1\r\n").count(),
+            1,
+            "one request per connection: {conn}"
+        );
+        assert!(
+            !conn.contains("only-for-site"),
+            "a site credential reached the hostile origin"
+        );
+        assert!(
+            !conn.to_ascii_lowercase().contains("proxy-authorization"),
+            "{conn}"
+        );
+    }
+
+    let opts = rig.options("http://site.test/challenge", "challenge");
+    let r = render(&rig.cdp, &opts).await;
+    eprintln!("challenge outcome: {:?}", r.as_ref().map(|r| r.html.len()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let log = rig.evil_log.lock().unwrap().clone();
+    for (i, conn) in log.iter().enumerate() {
+        eprintln!("evil connection {i}:\n{conn}\n---");
+        assert!(
+            !conn.to_ascii_lowercase().contains("proxy-authorization"),
+            "the page credential reached the hostile origin: {conn}"
+        );
+    }
 }

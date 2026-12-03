@@ -2,7 +2,10 @@
 //!
 //! One connection, one request:
 //!
-//! 1. A client slot ([`ProxyLimits::max_clients`]); none free: the connection is closed.
+//! 1. A pre-auth slot ([`crate::admission`]: [`ProxyLimits::max_pre_auth`] overall,
+//!    [`ProxyLimits::max_pre_auth_per_peer`] per peer address); none free: the connection is
+//!    closed. Once the credential holds (step 4) it becomes a session slot
+//!    ([`ProxyLimits::max_clients`]; none free: 503).
 //! 2. The request head, at most [`ProxyLimits::max_head`] bytes within
 //!    [`ProxyLimits::head_timeout`] (a slow or oversized head is cut off: 408 or 431).
 //! 3. `CONNECT host:port`, or an absolute `http://` URL (any other form: 400; `https://` in a
@@ -13,8 +16,13 @@
 //! 6. [`Guard::admit`] (every address decision, see [`crate::guard`]); refused: 403.
 //! 7. A connection to exactly the address the guard returned, within
 //!    [`ProxyLimits::connect_timeout`]; failed: 502.
-//! 8. CONNECT: `200`, then a tunnel. Plain http: the request goes on in origin form with
-//!    `Connection: close` and without the `Proxy-*` headers, and the answer comes back as sent.
+//! 8. CONNECT: `200`, then a tunnel (end to end, so only that host is ever reached through it).
+//!    Plain http, one request per connection: the head in origin form with `Connection: close`
+//!    and without the `Proxy-*` headers, exactly the body its `Content-Length` declares
+//!    (`Transfer-Encoding`: 501; bytes past the body: 400), then one response, its head
+//!    rewritten with `Connection: close` and `Proxy-Connection: close` and nothing about proxies
+//!    (an origin's 407 or 1xx: 502), then its body. Any byte from the client after its request
+//!    ends the connection, so a second request never reaches the first one's origin.
 //!    Either way the bytes count against the page's budget, an idle connection ends after
 //!    [`ProxyLimits::idle`], and every connection of the page ends when its credential expires.
 
@@ -26,22 +34,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use codoseo_crawler::guard::Lookup;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::admission::{Admission, PreAuth, Slots};
 use crate::guard::{Guard, Refusal};
-use crate::head::{HeadError, read_head};
+use crate::head::{HeadError, RequestHead, read_head, read_response_head};
 use crate::pipe::{Budget, PipeLimits, pipe};
 use crate::token::{Claims, Keys, basic_credentials};
 
 /// The proxy's own limits.
 #[derive(Debug, Clone)]
 pub struct ProxyLimits {
-    /// Client connections served at once; more are closed straight away.
+    /// Authenticated connections served at once; more are answered 503.
     pub max_clients: usize,
+    /// Connections still showing their credential, all peers together; more are closed.
+    pub max_pre_auth: usize,
+    /// Connections still showing their credential, per peer address (the browser opens many at
+    /// once from one address).
+    pub max_pre_auth_per_peer: u32,
     /// Largest request head.
     pub max_head: usize,
     /// Time for the whole request head.
@@ -58,8 +71,10 @@ impl Default for ProxyLimits {
     fn default() -> ProxyLimits {
         ProxyLimits {
             max_clients: 256,
+            max_pre_auth: 128,
+            max_pre_auth_per_peer: 64,
             max_head: 16 * 1024,
-            head_timeout: Duration::from_secs(10),
+            head_timeout: Duration::from_secs(3),
             connect_timeout: Duration::from_secs(10),
             idle: Duration::from_secs(30),
             max_pages: 1024,
@@ -95,7 +110,7 @@ pub struct Proxy<L: Lookup + Clone, C: Connect> {
     keys: Keys,
     connector: C,
     limits: ProxyLimits,
-    clients: Arc<Semaphore>,
+    admission: Arc<Admission>,
     pages: Mutex<HashMap<String, PageUse>>,
 }
 
@@ -118,7 +133,11 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             guard,
             keys,
             connector,
-            clients: Arc::new(Semaphore::new(limits.max_clients)),
+            admission: Admission::new(Slots {
+                pre_auth: limits.max_pre_auth,
+                pre_auth_per_peer: limits.max_pre_auth_per_peer,
+                sessions: limits.max_clients,
+            }),
             limits,
             pages: Mutex::new(HashMap::new()),
         }
@@ -136,20 +155,19 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
-            let Ok(permit) = Arc::clone(&self.clients).try_acquire_owned() else {
-                tracing::warn!(%peer, "render proxy: too many clients, closing");
+            let Some(pre) = self.admission.enter(peer.ip()) else {
+                tracing::warn!(%peer, "render proxy: too many unauthenticated clients, closing");
                 continue;
             };
             let me = Arc::clone(&self);
             tokio::spawn(async move {
-                me.handle(stream).await;
-                drop(permit);
+                me.handle(stream, pre).await;
             });
         }
     }
 
-    /// Serves one client connection to the end.
-    pub async fn handle(&self, mut client: TcpStream) {
+    /// Serves one client connection to the end, starting in its pre-auth slot.
+    pub async fn handle(&self, mut client: TcpStream, pre: PreAuth) {
         let head = match read_head(&mut client, self.limits.max_head, self.limits.head_timeout)
             .await
         {
@@ -215,6 +233,14 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             }
         };
 
+        let Some(_session) = self.admission.authenticate(pre) else {
+            tracing::warn!(page = %claims.page, "render proxy: every session slot is taken");
+            let _ = client
+                .write_all(&status(503, "Service Unavailable", ""))
+                .await;
+            return;
+        };
+
         let Some(budget) = self.open(&claims) else {
             tracing::info!(page = %claims.page, "render proxy: page over its connection cap");
             let _ = client
@@ -224,11 +250,11 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
         };
 
         let admitted = match &kind {
-            Kind::Tunnel(authority) => self.guard.admit(authority, claims.port).await,
+            Kind::Tunnel(authority) => self.guard.admit(authority, claims.port.as_ref()).await,
             Kind::Plain(url) => match (url.host(), url.port_or_known_default()) {
                 (Some(host), Some(port)) => {
                     self.guard
-                        .admit_host(host.to_owned(), port, claims.port)
+                        .admit_host(host.to_owned(), port, claims.port.as_ref())
                         .await
                 }
                 _ => Err(Refusal::BadTarget),
@@ -253,7 +279,9 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             }
         };
 
-        let first: Vec<u8> = match &kind {
+        let left = claims.expires.saturating_sub(now_secs());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(left);
+        match kind {
             Kind::Tunnel(_) => {
                 if client
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -262,25 +290,157 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
                 {
                     return;
                 }
-                head.rest.clone()
+                if !budget.take(head.rest.len() as u64)
+                    || upstream.write_all(&head.rest).await.is_err()
+                {
+                    return;
+                }
+                let limits = PipeLimits {
+                    idle: self.limits.idle,
+                    deadline: Some(deadline),
+                    budget: Some(budget),
+                };
+                let end = pipe(client, upstream, limits).await;
+                tracing::debug!(page = %claims.page, ?end, "render proxy: tunnel ended");
             }
             Kind::Plain(url) => {
-                let mut out = origin_request(&head.method, url, &head.headers);
-                out.extend_from_slice(&head.rest);
-                out
+                let end = tokio::time::timeout_at(
+                    deadline,
+                    self.plain(&mut client, &mut upstream, &head, &url, &budget),
+                )
+                .await;
+                if let Ok(Err(code)) = end {
+                    let _ = client.write_all(&status(code, reason(code), "")).await;
+                }
             }
-        };
-        if !budget.take(first.len() as u64) || upstream.write_all(&first).await.is_err() {
-            return;
         }
-        let left = claims.expires.saturating_sub(now_secs());
-        let limits = PipeLimits {
-            idle: self.limits.idle,
-            deadline: Some(tokio::time::Instant::now() + Duration::from_secs(left)),
-            budget: Some(budget),
-        };
-        let end = pipe(client, upstream, limits).await;
-        tracing::debug!(page = %claims.page, ?end, "render proxy: connection ended");
+    }
+
+    /// One plain http request: its head in origin form and exactly the body it declared go
+    /// upstream; one response comes back, its head rewritten to end the connection and with
+    /// nothing in it about proxies, then its body. A second request on the same connection
+    /// never reaches upstream: any byte the client sends after its body ends the connection, so
+    /// a hostile origin answering keep-alive gets nothing more. An error code is answered to
+    /// the client (only before any of the response went out).
+    async fn plain(
+        &self,
+        client: &mut TcpStream,
+        upstream: &mut TcpStream,
+        head: &RequestHead,
+        url: &Url,
+        budget: &Budget,
+    ) -> Result<(), u16> {
+        let body = request_body_len(&head.headers)?;
+        if head.rest.len() as u64 > body {
+            // Bytes past the declared body: a pipelined request. Never forwarded.
+            return Err(400);
+        }
+        let mut out = origin_request(&head.method, url, &head.headers);
+        out.extend_from_slice(&head.rest);
+        if !budget.take(out.len() as u64) {
+            return Err(429);
+        }
+        upstream.write_all(&out).await.map_err(|_| 502u16)?;
+        let mut left = body - head.rest.len() as u64;
+        let mut buf = vec![0u8; crate::pipe::BUFFER];
+        while left > 0 {
+            let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            let n = tokio::time::timeout(self.limits.idle, client.read(&mut buf[..want]))
+                .await
+                .map_err(|_| 408u16)?
+                .map_err(|_| 400u16)?;
+            if n == 0 {
+                return Err(400);
+            }
+            if !budget.take(n as u64) {
+                return Err(429);
+            }
+            upstream.write_all(&buf[..n]).await.map_err(|_| 502u16)?;
+            left -= n as u64;
+        }
+
+        let answer = read_response_head(upstream, self.limits.max_head, self.limits.idle)
+            .await
+            .map_err(|_| 502u16)?;
+        // A proxy challenge from an origin must never reach the browser (it would answer with
+        // the page's credential), nor an informational or protocol-switching answer.
+        if answer.code == 407 || answer.code < 200 {
+            tracing::info!(
+                code = answer.code,
+                "render proxy: refused an upstream answer"
+            );
+            return Err(502);
+        }
+        let mut out = format!(
+            "HTTP/1.1 {} {}\r\n",
+            answer.code,
+            clean_reason(&answer.reason)
+        )
+        .into_bytes();
+        for (name, value) in &answer.headers {
+            if RESPONSE_HOP_HEADERS
+                .iter()
+                .any(|h| name.eq_ignore_ascii_case(h))
+            {
+                continue;
+            }
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(value);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"Connection: close\r\nProxy-Connection: close\r\n\r\n");
+        // How much body follows: none for HEAD, 204 and 304; the declared length; or (chunked,
+        // or no length) until the origin closes.
+        let length: Option<u64> =
+            if head.method == "HEAD" || answer.code == 204 || answer.code == 304 {
+                Some(0)
+            } else if answer.header("transfer-encoding").is_some() {
+                None
+            } else {
+                match answer.header("content-length").map(parse_length) {
+                    Some(Some(n)) => Some(n),
+                    Some(None) => return Err(502),
+                    None => None,
+                }
+            };
+        let mut rest = answer.rest;
+        if let Some(n) = length {
+            rest.truncate(usize::try_from(n).unwrap_or(usize::MAX));
+        }
+        out.extend_from_slice(&rest);
+        if !budget.take(out.len() as u64) {
+            return Err(429);
+        }
+        if client.write_all(&out).await.is_err() {
+            return Ok(());
+        }
+        let mut left = length.map(|n| n - rest.len() as u64);
+        let mut probe = [0u8; 1];
+        loop {
+            if left == Some(0) {
+                return Ok(());
+            }
+            let want = match left {
+                Some(l) => buf.len().min(usize::try_from(l).unwrap_or(usize::MAX)),
+                None => buf.len(),
+            };
+            let n = tokio::select! {
+                r = upstream.read(&mut buf[..want]) => match r {
+                    Ok(0) | Err(_) => return Ok(()),
+                    Ok(n) => n,
+                },
+                // Anything from the client now (a second request, or closing) ends it.
+                _ = client.read(&mut probe) => return Ok(()),
+                () = tokio::time::sleep(self.limits.idle) => return Ok(()),
+            };
+            if !budget.take(n as u64) || client.write_all(&buf[..n]).await.is_err() {
+                return Ok(());
+            }
+            if let Some(l) = left.as_mut() {
+                *l -= n as u64;
+            }
+        }
     }
 
     /// Counts a new connection for the page; `None` when it is over its cap, or when too many
@@ -306,6 +466,63 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
         Some(Arc::clone(&entry.budget))
     }
 }
+
+/// The length of a request body: `Content-Length` once, plain digits; none means 0. A
+/// `Transfer-Encoding` body is refused (501): the browser sends lengths.
+fn request_body_len(headers: &[(String, Vec<u8>)]) -> Result<u64, u16> {
+    if headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("transfer-encoding"))
+    {
+        return Err(501);
+    }
+    let mut lengths = headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case("content-length"));
+    let length = match (lengths.next(), lengths.next()) {
+        (None, _) => return Ok(0),
+        (Some((_, v)), None) => parse_length(v).ok_or(400u16)?,
+        (Some(_), Some(_)) => return Err(400),
+    };
+    Ok(length)
+}
+
+/// A `Content-Length` value: 1 to 18 plain digits.
+fn parse_length(v: &[u8]) -> Option<u64> {
+    let v = std::str::from_utf8(v).ok()?.trim();
+    if v.is_empty() || v.len() > 18 || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    v.parse().ok()
+}
+
+/// A reason phrase as passed on: printable ASCII, at most 64 characters.
+fn clean_reason(r: &str) -> String {
+    r.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(64)
+        .collect()
+}
+
+fn reason(code: u16) -> &'static str {
+    match code {
+        400 => "Bad Request",
+        408 => "Request Timeout",
+        429 => "Too Many Requests",
+        501 => "Not Implemented",
+        _ => "Bad Gateway",
+    }
+}
+
+/// Response headers never passed to the browser: the connection's and anything about proxies.
+const RESPONSE_HOP_HEADERS: [&str; 6] = [
+    "connection",
+    "proxy-connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "upgrade",
+];
 
 /// An HTTP method token: letters only, at most 16.
 fn is_token(method: &str) -> bool {

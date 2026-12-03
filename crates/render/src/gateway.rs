@@ -3,10 +3,18 @@
 //!
 //! - `CODOSEO_RENDER_TOKEN` (required): the shared secret, at least 32 characters.
 //! - `CODOSEO_RENDER_CHROME` (required): the browser's DevTools address, `host:port`.
-//! - `CODOSEO_RENDER_PROXY_BIND` (default `0.0.0.0:3128`) and `CODOSEO_RENDER_RELAY_BIND`
-//!   (default `0.0.0.0:9223`).
-//! - `CODOSEO_MODE` (`cloud` refuses private addresses, as the crawler does) and `BASE_URL`
-//!   (whose host the browser is never let reach).
+//! - `CODOSEO_RENDER_PROXY_BIND` (default `0.0.0.0:3128`, for the browser on the internal
+//!   network) and `CODOSEO_RENDER_RELAY_BIND` (default `127.0.0.1:9223`: the relay listens beyond
+//!   loopback only when told where, on the network the worker reaches it from).
+//! - `CODOSEO_MODE`: `selfhost` lets the browser reach private addresses, as the crawler does
+//!   there; anything else, unset included, is the strict cloud policy. (The worker reads unset
+//!   as self-hosted; the gateway errs the other way, since it exists for the hosted app.)
+//! - `BASE_URL`: its host is never reached by name.
+//! - `CODOSEO_RENDER_DENY`: more addresses never reached, comma-separated (the origin server's
+//!   public address).
+//!
+//! The browser's address (and this machine's own, from `/etc/hostname`) are resolved at start,
+//! which waits for the browser's name to resolve, and every 30 seconds after.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -30,6 +38,9 @@ pub struct GatewayConfig {
     pub relay_bind: SocketAddr,
     pub policy: AddressPolicy,
     pub base_url: Option<String>,
+    /// Addresses never reached besides the built-in ones (`CODOSEO_RENDER_DENY`): the origin
+    /// server's own public address belongs here.
+    pub deny: Vec<IpAddr>,
 }
 
 impl GatewayConfig {
@@ -63,24 +74,138 @@ impl GatewayConfig {
             keys,
             browser,
             proxy_bind: bind("CODOSEO_RENDER_PROXY_BIND", "0.0.0.0:3128")?,
-            relay_bind: bind("CODOSEO_RENDER_RELAY_BIND", "0.0.0.0:9223")?,
+            relay_bind: bind("CODOSEO_RENDER_RELAY_BIND", "127.0.0.1:9223")?,
             policy,
             base_url: var("BASE_URL"),
+            deny: match var("CODOSEO_RENDER_DENY") {
+                None => Vec::new(),
+                Some(list) => list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        s.parse::<IpAddr>()
+                            .map_err(|_| format!("CODOSEO_RENDER_DENY: {s} is not an IP address"))
+                    })
+                    .collect::<Result<_, _>>()?,
+            },
         })
     }
 }
 
-/// Runs the proxy and the relay until `shutdown`.
+/// How long the gateway waits at startup for the browser's name to resolve.
+pub const BROWSER_RESOLVE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often the never-reached addresses are resolved again.
+pub const NEVER_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The addresses of a `host:port`, or of a bare host name.
+async fn resolve(host: &str) -> Vec<IpAddr> {
+    let target = if host.contains(':') {
+        host.to_owned()
+    } else {
+        format!("{host}:0")
+    };
+    match tokio::time::timeout(
+        crate::guard::LOOKUP_TIMEOUT,
+        tokio::net::lookup_host(target),
+    )
+    .await
+    {
+        Ok(Ok(a)) => a.map(|a| a.ip()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// This machine's (container's) own name, from `/etc/hostname`.
+fn own_hostname() -> Option<String> {
+    let name = std::fs::read_to_string("/etc/hostname").ok()?;
+    let name = name.trim();
+    (!name.is_empty() && name.len() <= 253).then(|| name.to_owned())
+}
+
+/// What is never reached: the operator's list, the listeners' own addresses, the browser's
+/// addresses and this machine's own. The last two are resolved again on every refresh; a
+/// refresh that can't resolve keeps what it had.
+struct Never {
+    fixed: Vec<IpAddr>,
+    browser: Vec<IpAddr>,
+    own: Vec<IpAddr>,
+}
+
+impl Never {
+    fn all(&self) -> Vec<IpAddr> {
+        let mut v: Vec<IpAddr> = self
+            .fixed
+            .iter()
+            .chain(&self.browser)
+            .chain(&self.own)
+            .copied()
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+}
+
+/// Runs the proxy and the relay until `shutdown`. Refuses to start until the browser's address
+/// resolves (it is what the proxy must never reach), waiting [`BROWSER_RESOLVE_WAIT`] at most.
 pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Result<()> {
-    // The browser's own address is never a proxy target, whatever the policy.
-    let never: Vec<IpAddr> = tokio::net::lookup_host(cfg.browser.as_str())
-        .await
-        .map(|a| a.map(|a| a.ip()).collect())
-        .unwrap_or_default();
-    let guard = Guard::new(
-        GuardConfig::new(cfg.policy, cfg.base_url.as_deref(), never),
-        SystemLookup,
-    );
+    let started = tokio::time::Instant::now();
+    let browser = loop {
+        let found = resolve(&cfg.browser).await;
+        if !found.is_empty() {
+            break found;
+        }
+        if started.elapsed() >= BROWSER_RESOLVE_WAIT {
+            return Err(std::io::Error::other(format!(
+                "the browser's address {} did not resolve",
+                cfg.browser
+            )));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    };
+    let mut fixed = cfg.deny.clone();
+    for bind in [cfg.proxy_bind, cfg.relay_bind] {
+        if !bind.ip().is_unspecified() {
+            fixed.push(bind.ip());
+        }
+    }
+    let own = match own_hostname() {
+        Some(h) => resolve(&h).await,
+        None => Vec::new(),
+    };
+    let mut never = Never {
+        fixed,
+        browser,
+        own,
+    };
+    let guard_cfg = GuardConfig::new(cfg.policy, cfg.base_url.as_deref(), never.all());
+    tracing::info!(never = ?never.all(), "render gateway: addresses never reached");
+    let refresher = {
+        let guard_cfg = guard_cfg.clone();
+        let browser_name = cfg.browser.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep(NEVER_REFRESH) => {}
+                    () = shutdown.cancelled() => return,
+                }
+                let b = resolve(&browser_name).await;
+                if !b.is_empty() {
+                    never.browser = b;
+                }
+                if let Some(h) = own_hostname() {
+                    let o = resolve(&h).await;
+                    if !o.is_empty() {
+                        never.own = o;
+                    }
+                }
+                guard_cfg.set_never(never.all());
+            }
+        })
+    };
+    let guard = Guard::new(guard_cfg, SystemLookup);
     let proxy = Arc::new(Proxy::new(
         guard,
         cfg.keys.clone(),
@@ -95,6 +220,7 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
         proxy.serve(proxy_listener, shutdown.clone()),
         relay.serve(relay_listener, shutdown),
     );
+    refresher.abort();
     Ok(())
 }
 
@@ -129,14 +255,17 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.policy, AddressPolicy::Public);
         assert_eq!(cfg.proxy_bind, "0.0.0.0:3128".parse().unwrap());
-        assert_eq!(cfg.relay_bind, "0.0.0.0:9223".parse().unwrap());
+        assert_eq!(cfg.relay_bind, "127.0.0.1:9223".parse().unwrap());
+        assert!(cfg.deny.is_empty());
         let selfhost = GatewayConfig::from_vars(vars(&[
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),
             ("CODOSEO_MODE", "selfhost"),
             ("CODOSEO_RENDER_PROXY_BIND", "127.0.0.1:1"),
+            ("CODOSEO_RENDER_DENY", "203.0.113.7, 2001:db8::1"),
         ]))
         .unwrap();
+        assert_eq!(selfhost.deny.len(), 2);
         assert_eq!(selfhost.policy, AddressPolicy::AllowPrivate);
         assert_eq!(selfhost.proxy_bind, "127.0.0.1:1".parse().unwrap());
         assert!(
@@ -144,6 +273,14 @@ mod tests {
                 ("CODOSEO_RENDER_TOKEN", &secret),
                 ("CODOSEO_RENDER_CHROME", "chrome:9222"),
                 ("CODOSEO_RENDER_RELAY_BIND", "nope"),
+            ]))
+            .is_err()
+        );
+        assert!(
+            GatewayConfig::from_vars(vars(&[
+                ("CODOSEO_RENDER_TOKEN", &secret),
+                ("CODOSEO_RENDER_CHROME", "chrome:9222"),
+                ("CODOSEO_RENDER_DENY", "1.2.3.4,nope"),
             ]))
             .is_err()
         );

@@ -1,8 +1,9 @@
 //! The render gateway's CDP relay: how the worker reaches the browser, which sits on a network
 //! the worker is not on.
 //!
-//! One connection, one request: a client slot ([`RelayLimits::max_clients`]), a bounded head
-//! read in time, then
+//! One connection, one request: a pre-auth slot ([`crate::admission`]: few, a few per peer, a
+//! 2 s head deadline), then a session slot ([`RelayLimits::max_clients`]) once the token holds,
+//! so clients that never authenticate can't lock the worker out. Then
 //!
 //! - only `GET /json/version` and `GET /devtools/browser/<id>` (`<id>` letters, digits and `-`,
 //!   at most 64): anything else is 404;
@@ -19,9 +20,9 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use crate::admission::{Admission, PreAuth, Slots};
 use crate::head::{HeadError, RequestHead, read_head};
 use crate::pipe::{PipeLimits, pipe};
 use crate::token::Keys;
@@ -29,7 +30,11 @@ use crate::token::Keys;
 /// The relay's limits.
 #[derive(Debug, Clone)]
 pub struct RelayLimits {
+    /// Authenticated sessions.
     pub max_clients: usize,
+    /// Connections still showing the token, overall and per peer address.
+    pub max_pre_auth: usize,
+    pub max_pre_auth_per_peer: u32,
     pub max_head: usize,
     pub head_timeout: Duration,
     pub connect_timeout: Duration,
@@ -41,8 +46,10 @@ impl Default for RelayLimits {
     fn default() -> RelayLimits {
         RelayLimits {
             max_clients: 16,
+            max_pre_auth: 32,
+            max_pre_auth_per_peer: 4,
             max_head: 8 * 1024,
-            head_timeout: Duration::from_secs(10),
+            head_timeout: Duration::from_secs(2),
             connect_timeout: Duration::from_secs(5),
             idle: Duration::from_secs(600),
         }
@@ -55,7 +62,7 @@ pub struct Relay {
     /// The browser's DevTools address, as `host:port`.
     browser: String,
     limits: RelayLimits,
-    clients: Arc<Semaphore>,
+    admission: Arc<Admission>,
 }
 
 fn answer(code: u16, reason: &str) -> Vec<u8> {
@@ -99,7 +106,11 @@ impl Relay {
         Relay {
             keys,
             browser,
-            clients: Arc::new(Semaphore::new(limits.max_clients)),
+            admission: Admission::new(Slots {
+                pre_auth: limits.max_pre_auth,
+                pre_auth_per_peer: limits.max_pre_auth_per_peer,
+                sessions: limits.max_clients,
+            }),
             limits,
         }
     }
@@ -115,19 +126,18 @@ impl Relay {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
-            let Ok(permit) = Arc::clone(&self.clients).try_acquire_owned() else {
-                tracing::warn!(%peer, "render relay: too many clients, closing");
+            let Some(pre) = self.admission.enter(peer.ip()) else {
+                tracing::warn!(%peer, "render relay: too many unauthenticated clients, closing");
                 continue;
             };
             let me = Arc::clone(&self);
             tokio::spawn(async move {
-                me.handle(stream, peer).await;
-                drop(permit);
+                me.handle(stream, peer, pre).await;
             });
         }
     }
 
-    async fn handle(&self, mut client: TcpStream, peer: SocketAddr) {
+    async fn handle(&self, mut client: TcpStream, peer: SocketAddr, pre: PreAuth) {
         let head =
             match read_head(&mut client, self.limits.max_head, self.limits.head_timeout).await {
                 Ok(h) => h,
@@ -142,6 +152,11 @@ impl Relay {
             let _ = client.write_all(&answer(401, "Unauthorized")).await;
             return;
         }
+        let Some(_session) = self.admission.authenticate(pre) else {
+            tracing::warn!(%peer, "render relay: every session slot is taken");
+            let _ = client.write_all(&answer(503, "Service Unavailable")).await;
+            return;
+        };
         if !allowed_path(&head) {
             let _ = client.write_all(&answer(404, "Not Found")).await;
             return;

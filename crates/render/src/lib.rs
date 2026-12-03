@@ -12,6 +12,7 @@
 //!   browser's only way out, every address decision in [`guard`]), [`relay`] (the worker's
 //!   token-gated way in to the browser) and [`token`] (their credentials).
 
+pub mod admission;
 pub mod cdp;
 pub mod compare;
 pub mod gateway;

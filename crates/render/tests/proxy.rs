@@ -13,7 +13,7 @@ use codoseo_core::crawl::AddressPolicy;
 use codoseo_crawler::guard::Lookup;
 use codoseo_render::guard::{Guard, GuardConfig};
 use codoseo_render::proxy::{Connect, Proxy, ProxyLimits};
-use codoseo_render::token::{Claims, Keys};
+use codoseo_render::token::{Claims, ExtraPort, Keys};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
@@ -93,14 +93,39 @@ async fn upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                 let Ok(n) = s.read(&mut buf).await else {
                     return;
                 };
-                if buf[..n].starts_with(b"GET ") {
-                    h.lock()
-                        .unwrap()
-                        .push(String::from_utf8_lossy(&buf[..n]).into_owned());
-                    let _ = s
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                        .await;
-                    return;
+                if buf[..n].starts_with(b"GET ") || buf[..n].starts_with(b"POST ") {
+                    // One log entry per connection, with everything it ever received.
+                    let slot = {
+                        let mut g = h.lock().unwrap();
+                        g.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                        g.len() - 1
+                    };
+                    let first = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let answer: &[u8] = if first.contains(" /ka ") || first.contains(" /post ") {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\nKeep-Alive: timeout=60\r\nProxy-Connection: keep-alive\r\n\r\nok"
+                    } else if first.contains(" /407 ") {
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"evil\"\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                    } else if first.contains(" /100 ") {
+                        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                    } else {
+                        let _ = s
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                            .await;
+                        return;
+                    };
+                    if s.write_all(answer).await.is_err() {
+                        return;
+                    }
+                    // Hostile: keep the connection, and log whatever else arrives on it.
+                    loop {
+                        match tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await {
+                            Ok(Ok(n)) if n > 0 => {
+                                h.lock().unwrap()[slot]
+                                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+                            }
+                            _ => return,
+                        }
+                    }
                 }
                 if s.write_all(&buf[..n]).await.is_err() {
                     return;
@@ -391,9 +416,18 @@ async fn only_web_ports_and_the_credentials_own_port() {
         assert_eq!(h.status(target).await, 403, "{target}");
     }
     let mut c = claims("p1");
-    c.port = Some(8443);
+    c.port = ExtraPort::new(8443, "site.test");
     assert_eq!(h.connect("site.test:8443", &c).await.1, 200);
     assert_eq!(h.connect("site.test:8444", &c).await.1, 403);
+    // The extra port is the site's own: another host on it is refused.
+    let h2 = harness(
+        FakeLookup::default()
+            .with("site.test", &[&[PUBLIC]])
+            .with("other.test", &[&[PUBLIC]]),
+    )
+    .await;
+    assert_eq!(h2.connect("other.test:8443", &c).await.1, 403);
+    assert!(h2.connected().is_empty());
     assert_eq!(
         h.connected(),
         vec![format!("{PUBLIC}:8443").parse().unwrap()]
@@ -580,19 +614,37 @@ async fn idle_tunnels_and_expired_credentials_end_the_connection() {
 }
 
 #[tokio::test]
-async fn clients_past_the_limit_are_closed_straight_away() {
+async fn clients_that_never_authenticate_cannot_take_the_sessions_slots() {
     let l = ProxyLimits {
-        max_clients: 1,
+        max_clients: 2,
+        max_pre_auth: 8,
+        max_pre_auth_per_peer: 2,
         head_timeout: Duration::from_secs(5),
         ..limits()
     };
-    let h = harness_with(FakeLookup::default(), AddressPolicy::Public, Vec::new(), l).await;
-    let _holder = TcpStream::connect(h.proxy).await.unwrap();
+    let h = harness_with(
+        FakeLookup::default().with("site.test", &[&[PUBLIC]]),
+        AddressPolicy::Public,
+        Vec::new(),
+        l,
+    )
+    .await;
+    // An authenticated tunnel first.
+    let (mut tunnel, code) = h.connect("site.test:443", &claims("p1")).await;
+    assert_eq!(code, 200);
+    // Then a peer that opens connections and never sends a head: past two, it is closed.
+    let _a = TcpStream::connect(h.proxy).await.unwrap();
+    let _b = TcpStream::connect(h.proxy).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut second = TcpStream::connect(h.proxy).await.unwrap();
+    let mut third = TcpStream::connect(h.proxy).await.unwrap();
     let mut buf = [0u8; 1];
-    let r = tokio::time::timeout(Duration::from_secs(2), second.read(&mut buf)).await;
+    let r = tokio::time::timeout(Duration::from_secs(2), third.read(&mut buf)).await;
     assert!(matches!(r, Ok(Ok(0)) | Ok(Err(_))), "{r:?}");
+    // The authenticated tunnel still works.
+    tunnel.write_all(b"ping").await.unwrap();
+    let mut got = [0u8; 4];
+    tunnel.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"ping");
 }
 
 #[tokio::test]
@@ -621,4 +673,168 @@ async fn self_hosted_reaches_private_addresses_but_never_loopback_or_the_browser
     ] {
         assert_eq!(h.status(target).await, 403, "{target}");
     }
+}
+
+/// Reads an answer to the end (until the proxy closes), at most 5 s.
+async fn read_all(s: &mut TcpStream) -> String {
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn get(h: &Harness, url: &str) -> String {
+    format!(
+        "GET {url} HTTP/1.1\r\nHost: x\r\n{}Proxy-Connection: keep-alive\r\n\r\n",
+        h.auth(&claims("p1"))
+    )
+}
+
+#[tokio::test]
+async fn a_keep_alive_origin_never_gets_a_second_request() {
+    let h = harness(
+        FakeLookup::default()
+            .with("evil.test", &[&[PUBLIC]])
+            .with("site.test", &[&[PUBLIC]]),
+    )
+    .await;
+    let mut s = TcpStream::connect(h.proxy).await.unwrap();
+    s.write_all(get(&h, "http://evil.test/ka").as_bytes())
+        .await
+        .unwrap();
+    // The answer, rewritten to end the connection, and its two bytes of body.
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\nok") {
+        s.read_exact(&mut b).await.unwrap();
+        head.push(b[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(head.contains("connection: close\r\n"));
+    assert!(head.contains("proxy-connection: close\r\n"));
+    assert!(!head.contains("keep-alive"), "{head}");
+    // The browser's next request, for another host, on the same connection.
+    let _ = s
+        .write_all(get(&h, "http://site.test/secret").as_bytes())
+        .await;
+    let rest = read_all(&mut s).await;
+    assert!(rest.is_empty(), "nothing more comes back: {rest}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = h.heads.lock().unwrap().clone();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].matches(" HTTP/1.1\r\n").count(), 1, "{}", log[0]);
+    assert!(!log[0].contains("/secret"));
+    assert!(!log[0].to_ascii_lowercase().contains("proxy-authorization"));
+}
+
+#[tokio::test]
+async fn an_origins_proxy_challenge_never_reaches_the_browser() {
+    let h = harness(FakeLookup::default().with("evil.test", &[&[PUBLIC]])).await;
+    let mut s = TcpStream::connect(h.proxy).await.unwrap();
+    s.write_all(get(&h, "http://evil.test/407").as_bytes())
+        .await
+        .unwrap();
+    let answer = read_all(&mut s).await;
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(!answer.to_ascii_lowercase().contains("proxy-authenticate"));
+    // An informational answer is refused the same way.
+    let mut s = TcpStream::connect(h.proxy).await.unwrap();
+    s.write_all(get(&h, "http://evil.test/100").as_bytes())
+        .await
+        .unwrap();
+    assert!(read_all(&mut s).await.starts_with("HTTP/1.1 502"));
+}
+
+#[tokio::test]
+async fn a_request_body_is_its_declared_length_and_nothing_after_it() {
+    let h = harness(FakeLookup::default().with("site.test", &[&[PUBLIC]])).await;
+    let auth = h.auth(&claims("p1"));
+    // Pipelined: a second request right behind the first, in one write.
+    let two = format!(
+        "GET http://site.test/ka HTTP/1.1\r\n{auth}\r\nGET http://site.test/x HTTP/1.1\r\n{auth}\r\n"
+    );
+    let mut s = TcpStream::connect(h.proxy).await.unwrap();
+    s.write_all(two.as_bytes()).await.unwrap();
+    assert!(read_all(&mut s).await.starts_with("HTTP/1.1 400"));
+    assert!(
+        h.heads.lock().unwrap().is_empty(),
+        "nothing reached the origin"
+    );
+
+    // A body of 5 bytes, in two writes, then more bytes that are not passed on.
+    let mut s = TcpStream::connect(h.proxy).await.unwrap();
+    let post = format!("POST http://site.test/post HTTP/1.1\r\n{auth}Content-Length: 5\r\n\r\nab");
+    s.write_all(post.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.write_all(b"cde").await.unwrap();
+    let mut got = vec![0u8; 0];
+    let mut b = [0u8; 1];
+    while !got.ends_with(b"ok") {
+        s.read_exact(&mut b).await.unwrap();
+        got.push(b[0]);
+    }
+    let _ = s.write_all(b"SMUGGLED").await;
+    let _ = read_all(&mut s).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = h.heads.lock().unwrap().clone();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].ends_with("\r\n\r\nabcde"), "{:?}", log[0]);
+    assert!(!log[0].contains("SMUGGLED"));
+
+    // Chunked request bodies and doubled lengths are refused.
+    for extra in [
+        "Transfer-Encoding: chunked\r\n",
+        "Content-Length: 1\r\nContent-Length: 2\r\n",
+        "Content-Length: -1\r\n",
+    ] {
+        let mut s = TcpStream::connect(h.proxy).await.unwrap();
+        let req = format!("POST http://site.test/post HTTP/1.1\r\n{auth}{extra}\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let answer = read_all(&mut s).await;
+        assert!(
+            answer.starts_with("HTTP/1.1 501") || answer.starts_with("HTTP/1.1 400"),
+            "{extra}: {answer}"
+        );
+    }
+}
+
+/// A resolver that never answers, counting the lookups it was asked for.
+#[derive(Clone, Default)]
+struct HangingLookup(Arc<Mutex<u32>>);
+
+impl Lookup for HangingLookup {
+    fn lookup(
+        &self,
+        _host: &str,
+    ) -> impl std::future::Future<Output = io::Result<Vec<IpAddr>>> + Send {
+        *self.0.lock().unwrap() += 1;
+        std::future::pending()
+    }
+}
+
+#[tokio::test]
+async fn hanging_lookups_hold_their_slot_until_done() {
+    let lookup = HangingLookup::default();
+    let guard = Arc::new(Guard::new(
+        GuardConfig::new(AddressPolicy::Public, None, Vec::new()),
+        lookup.clone(),
+    ));
+    let tries: Vec<_> = (0..40)
+        .map(|i| {
+            let g = Arc::clone(&guard);
+            tokio::spawn(async move { g.admit(&format!("slow{i}.test:443"), None).await })
+        })
+        .collect();
+    for t in tries {
+        assert_eq!(
+            t.await.unwrap(),
+            Err(codoseo_render::guard::Refusal::Lookup)
+        );
+    }
+    // Only as many lookups ever started as there are slots: the timed-out ones still hold
+    // theirs, so the rest waited and gave up without starting another.
+    assert_eq!(
+        *lookup.0.lock().unwrap(),
+        codoseo_render::guard::MAX_LOOKUPS as u32
+    );
 }
