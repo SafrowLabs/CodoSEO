@@ -10,6 +10,7 @@
 use codoseo_core::check::CheckId;
 use codoseo_core::page::Indexability;
 use codoseo_core::serp::{description_px, title_px};
+use codoseo_core::structured::{Feature, ProblemKind};
 use codoseo_store::exports::{IssuePage, LinkProblem};
 
 use super::table::{Cell, Row};
@@ -60,6 +61,17 @@ pub enum Col {
     MixedContent,
     StructuredData,
     Hreflang,
+    /// The page's structured data items, by type.
+    StructuredItems,
+    /// The rich result features the page has markup for, and those it is eligible for.
+    RichResults,
+    RichEligible,
+    /// What the check found wrong, in plain words, from the page's stored items.
+    TypeProblems,
+    PropertyProblems,
+    RequiredProblems,
+    RecommendedProblems,
+    UnreadableProblems,
 }
 
 use Col::*;
@@ -255,6 +267,51 @@ pub fn shape(check: CheckId) -> Shape {
             Depth,
             Inlinks,
         ],
+        C::SchemaTypeUnknown => &[
+            Address,
+            Status,
+            TypeProblems,
+            StructuredItems,
+            Indexability,
+            Depth,
+            Inlinks,
+        ],
+        C::SchemaPropertyUnknown => &[
+            Address,
+            Status,
+            PropertyProblems,
+            StructuredItems,
+            Indexability,
+            Depth,
+            Inlinks,
+        ],
+        C::RichResultMissingRequired => &[
+            Address,
+            Status,
+            RequiredProblems,
+            RichResults,
+            RichEligible,
+            Depth,
+            Inlinks,
+        ],
+        C::RichResultMissingRecommended => &[
+            Address,
+            Status,
+            RecommendedProblems,
+            RichResults,
+            RichEligible,
+            Depth,
+            Inlinks,
+        ],
+        C::StructuredDataUnreadable => &[
+            Address,
+            Status,
+            UnreadableProblems,
+            StructuredItems,
+            Indexability,
+            Depth,
+            Inlinks,
+        ],
         C::HreflangMissingSelf
         | C::HreflangInvalidCode
         | C::HreflangToBroken
@@ -306,6 +363,14 @@ impl Col {
             MixedContent => "Insecure (http) resources",
             StructuredData => "Structured data",
             Hreflang => "Hreflang links",
+            StructuredItems => "Structured data items",
+            RichResults => "Rich results found",
+            RichEligible => "Rich results eligible",
+            TypeProblems => "Unknown types",
+            PropertyProblems => "Properties not defined",
+            RequiredProblems => "Missing required properties",
+            RecommendedProblems => "Missing recommended properties",
+            UnreadableProblems => "Markup that can't be read",
         }
     }
 
@@ -346,8 +411,51 @@ impl Col {
             MixedContent => Cell::opt_int(p.mixed_content),
             StructuredData => Cell::opt(p.jsonld_status.as_deref()),
             Hreflang => Cell::int(p.hreflang),
+            StructuredItems => joined(
+                p.structured_items
+                    .iter()
+                    .filter(|(t, _)| !t.is_empty())
+                    .map(|(t, _)| t.clone()),
+            ),
+            RichResults => {
+                joined(Feature::in_mask(p.structured.features).map(|f| f.label().to_owned()))
+            }
+            RichEligible => {
+                joined(Feature::in_mask(p.structured.eligible).map(|f| f.label().to_owned()))
+            }
+            TypeProblems => problems(p, &[ProblemKind::UnknownType]),
+            PropertyProblems => problems(
+                p,
+                &[
+                    ProblemKind::UnknownProperty,
+                    ProblemKind::PropertyNotForType,
+                ],
+            ),
+            RequiredProblems => problems(p, &[ProblemKind::RequiredMissing]),
+            RecommendedProblems => problems(p, &[ProblemKind::RecommendedMissing]),
+            UnreadableProblems => problems(p, &[ProblemKind::Unreadable]),
         }
     }
+}
+
+/// Values joined with `; `, or an empty cell.
+fn joined(values: impl Iterator<Item = String>) -> Cell {
+    let v: Vec<String> = values.collect();
+    if v.is_empty() {
+        Cell::opt(None)
+    } else {
+        Cell::text(v.join("; "))
+    }
+}
+
+/// The page's stored problems of these kinds, each in plain words.
+fn problems(p: &IssuePage, kinds: &[ProblemKind]) -> Cell {
+    joined(p.structured_items.iter().flat_map(|(types, list)| {
+        let shown = types.split(", ").next().unwrap_or("").to_owned();
+        list.iter()
+            .filter(|pr| kinds.contains(&pr.kind))
+            .map(move |pr| pr.message(&shown))
+    }))
 }
 
 /// The headers of a page-row layout.

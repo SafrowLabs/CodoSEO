@@ -324,6 +324,7 @@ fn report(robots: &str) -> AccessReport {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     };
     let important = important_urls(&out.pages, &out.origin, &HashSet::new());
     build_report(&out, &important)

@@ -20,7 +20,7 @@ use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
     CrawlOutput, Dropped, Edge, LinkGraph, LiveFiles, LivePhase, MAX_EDGES_PER_PAGE, OutboundKind,
-    OutboundReport, Progress, RobotsIgnored, SiteSignals, StopReason,
+    OutboundReport, Progress, RobotsIgnored, SiteSignals, StopReason, StructuredItems,
 };
 use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::sitemap::SitemapFile;
@@ -154,6 +154,7 @@ pub async fn crawl_shared(
             outbound: OutboundReport::default(),
             skipped_by_settings: 0,
             robots_ignored: None,
+            structured: Default::default(),
             urls_too_long: 0,
             dropped: Default::default(),
             retained_bytes: 0,
@@ -429,6 +430,8 @@ struct Run {
     anchors: HashMap<String, u32>,
     /// Links to other sites and the resources pages load, for the checks after the crawl.
     outbound: Targets,
+    /// The pages' structured data items, capped per crawl.
+    structured: StructuredItems,
     /// URLs already retried once after a 429 or 503.
     retried: HashSet<u64>,
     connections: usize,
@@ -491,6 +494,7 @@ impl Run {
             edges: Vec::new(),
             anchors: HashMap::new(),
             outbound: Targets::default(),
+            structured: StructuredItems::default(),
             retried: HashSet::new(),
             connections: cfg.politeness.per_site_connections.max(1) as usize,
             fetch_timeout: cfg.limits.request_timeout.saturating_mul(2),
@@ -713,6 +717,10 @@ impl Run {
             let n = self.outbound.note(&r.url, r.kind, from);
             self.grow(n);
         }
+        if !b.structured.is_empty() {
+            let n = self.structured.add(from, b.structured);
+            self.grow(n);
+        }
         let mut by_target: HashMap<u64, usize> = HashMap::new();
         for link in b.links {
             if !self.scope.is_internal(&link.url) || !self.frontier.is_seen(&link.url) {
@@ -931,6 +939,7 @@ impl Run {
             outbound,
             skipped_by_settings,
             robots_ignored,
+            structured: self.structured,
             urls_too_long,
             dropped: self.dropped,
             retained_bytes: self.held,

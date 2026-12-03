@@ -996,6 +996,26 @@ pub fn seo_hint(id: CheckId) -> (&'static str, &'static str) {
             "Headings work like an outline. Skipping a level (an H1 followed by an H3) or putting headings before the H1 makes the page harder to follow for screen readers and for search and AI tools.",
             "Start the page's headings with the H1 and go down one level at a time (H1, H2, H3). Use CSS to change how a heading looks instead of picking a level for its size.",
         ),
+        CheckId::SchemaTypeUnknown => (
+            "The page's structured data names a type that Schema.org doesn't have (often a typo or wrong capital letter, like 'product' for 'Product'), so search engines don't know what the item is and ignore it.",
+            "Open the page in the URL explorer: its Structured data tab names the type and suggests the right spelling. Change it in your theme, plugin or page template to the exact Schema.org type name.",
+        ),
+        CheckId::SchemaPropertyUnknown => (
+            "The structured data uses a property that Schema.org doesn't define for that kind of item (or at all), so search engines skip that piece of information.",
+            "Open the page's Structured data tab in the URL explorer to see which property and item. Fix the spelling, move the property to the item it belongs to (opening hours belong on a local business, not on an organization), or remove it.",
+        ),
+        CheckId::RichResultMissingRequired => (
+            "The page's markup is for a Google rich result (stars, prices, breadcrumbs, recipes, events, jobs) but leaves out something Google requires, so the page can't get that rich result.",
+            "Open the page's Structured data tab in the URL explorer: it lists each missing property and what the page loses without it. Add them in your theme, shop or SEO plugin settings, then check the page in Google's Rich Results Test.",
+        ),
+        CheckId::RichResultMissingRecommended => (
+            "The page can already get its rich result, but leaves out properties Google recommends, so the result shows less (no rating, no date, no image) than it could.",
+            "Optional: open the page's Structured data tab in the URL explorer to see which properties are suggested, and add the ones that are true for the page. Don't add values that aren't on the page.",
+        ),
+        CheckId::StructuredDataUnreadable => (
+            "Part of the page's structured data is written in a way search engines can't read (JSON-LD without @context, Microdata with an incomplete itemtype or an itemprop outside any item), so it is ignored.",
+            "Open the page's Structured data tab in the URL explorer to see the exact markup. Add \"@context\": \"https://schema.org\" to JSON-LD, use full addresses like https://schema.org/Product in itemtype, and put each itemprop inside the element that has itemscope.",
+        ),
         CheckId::PolicyAddress => (
             "Your site policy names one preferred address; other forms split signals and cost a redirect hop.",
             "301-redirect every other host and trailing-slash form to the preferred one, and point canonicals and internal links straight at it.",

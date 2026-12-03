@@ -7,7 +7,7 @@
 [![License: AGPL-3.0](https://img.shields.io/crates/l/codoseo)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![CI](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml/badge.svg)](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml)
 
-CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **85 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, schema and more (80 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (94 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
+CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **90 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, structured data and rich results, and more (85 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (99 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
 
 - **A CLI** for one-off audits and CI gates (`codoseo crawl`, `codoseo diff`).
 - **A local MCP server** (`codoseo mcp`) so an AI agent such as Claude Code can audit sites from your machine.
@@ -85,7 +85,7 @@ codoseo diff baseline.json audit.json
 # CodoSEO report for https://example.com/
 
 - **Health score:** 84 / 100
-- **Checks:** 71 of 80 checks passed
+- **Checks:** 76 of 85 checks passed
 - **Stop reason:** Completed
 
 ## Critical (1)
@@ -116,7 +116,7 @@ codoseo diff baseline.json audit.json
 
 | Command | Description |
 |---|---|
-| `codoseo crawl <URL>` | Crawl a site, run the 80 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
+| `codoseo crawl <URL>` | Crawl a site, run the 85 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
 | `codoseo check <URL>` | Inspect one page: fields, raw HTML content, redirect chain, page-level issues |
 | `codoseo robots <URL>` | Show the site's `robots.txt`, test whether CodoSEObot may fetch a path and what it says to each AI bot |
 | `codoseo bots` | List the AI crawlers, fetchers and control tokens CodoSEO knows (`--format json` prints the public registry file) |
@@ -217,9 +217,9 @@ Run `codoseo <command> --help` for the full flag list.
 
 ---
 
-## The 85 SEO checks
+## The 90 SEO checks
 
-Every crawl runs the 80 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
+Every crawl runs the 85 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
 
 ### Response
 
@@ -340,6 +340,11 @@ Every crawl runs the 80 standard checks below; the 5 [site policy checks](#site-
 | Hreflang points to a page that is broken, redirected or not indexable | W | `hreflang_to_broken` |
 | Hreflang target doesn't link back | W | `hreflang_no_return` |
 | Hreflang has no entry for the page itself | N | `hreflang_missing_self` |
+| Structured data uses a type Schema.org doesn't have | N | `schema_type_unknown` |
+| Structured data uses a property its type doesn't have | N | `schema_property_unknown` |
+| Rich result markup is missing a required property | N | `rich_result_missing_required` |
+| Rich result markup is missing a recommended property | N | `rich_result_missing_recommended` |
+| Structured data can't be read as written | N | `structured_data_unreadable` |
 
 ### URLs, security headers, titles and headings
 
@@ -351,6 +356,10 @@ These are all Notices, the lowest severity, and use Screaming Frog's default lim
 - **Headings**: `h2_missing` only asks indexable pages. `h2_duplicate` compares a page's whole list of H2s, so a template's standard section (the same first H2 on every post) is not a duplicate. `headings_out_of_order` is a skipped level (H1 then H3) or a heading before the H1; a page with no H1 at all is left to `h1_missing`.
 
 A crawl stored before these checks existed shows none of them, and the weekly digest and the audit's "new" marks treat them as new checks, not new issues, the first week they run.
+
+### Structured data and rich results
+
+The five structured data checks read every HTML page's JSON-LD, Microdata and RDFa (see [docs/structured-data.md](docs/structured-data.md)). Types and properties are checked against the Schema.org vocabulary (version 30.1, built in, nothing fetched while crawling), the way Google's parser reads them (letter case doesn't matter). Items for a Google rich result (article, breadcrumb, product snippet, merchant listing, review snippet, organization, local business, event, recipe, video, job posting, software app, course, discussion forum, Q&A, profile page, employer rating) are checked against the properties Google's documentation requires and recommends; the rich result checks only judge indexable pages. Features Google has retired (FAQ, How-to, sitelinks search box and others) are not checked. The URL explorer's **Structured data** tab lists each item on a page with what is wrong in plain words, a **Rich results** filter finds the pages with each feature, and the site audit counts the pages that are eligible. All five are Notices. `jsonld_invalid` is unchanged: it still means a JSON-LD block doesn't parse.
 
 ### Links to other sites, images, scripts and stylesheets
 
@@ -376,7 +385,7 @@ Five more checks run only when the site policy declares the rule behind them; th
 
 ## The 9 AI & GEO checks
 
-Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 85 + 9 = 94 checks in all (89 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
+Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 90 + 9 = 99 checks in all (94 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
 
 | Check | Slug |
 |---|---|
@@ -458,7 +467,7 @@ The action installs the release binary (checksum verified), annotates the run an
 
 ### Health score
 
-The score is 0–100 and reads only the SEO checks: the 80 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
+The score is 0–100 and reads only the SEO checks: the 85 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
 
 ---
 
@@ -575,6 +584,7 @@ DATABASE_URL=postgres://localhost/codoseo codoseo all
 - [docs/deploy-coolify.md](docs/deploy-coolify.md): Coolify template and the two-container layout
 - [docs/operations.md](docs/operations.md): logs, metrics, health checks, upgrades
 - [docs/mcp.md](docs/mcp.md) and [docs/api.md](docs/api.md): agent access, and the [deploy webhook](docs/api.md#deploy-webhook) that rechecks a monitored site after each deploy
+- [docs/structured-data.md](docs/structured-data.md): structured data (JSON-LD, Microdata, RDFa), the Schema.org checks and the Google rich result rules, with their sources
 - [docs/ai-access.md](docs/ai-access.md): AI access monitoring, the synthetic fetch checks, content in raw HTML, llms.txt, fixing and rechecking incidents, the intent model and the public AI bot registry
 - [RELEASING.md](RELEASING.md): how releases are cut
 
@@ -590,7 +600,7 @@ The project is a Cargo workspace:
 crates/
   core/       — shared types: URLs, page records, check IDs, audit format
   crawler/    — fetcher, robots.txt, sitemaps, politeness, crawl loop
-  checks/     — the 85 SEO check definitions, scoring, site-wide analysis
+  checks/     — the 90 SEO check definitions, scoring, site-wide analysis
   diff/       — audit comparison engine
   geo/        — AI bot registry (CC0 data), robots.txt verdicts, AI access report and findings
   mcp/        — MCP server: the 12 local tools and the hosted tools, over rmcp

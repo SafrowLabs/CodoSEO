@@ -1,0 +1,208 @@
+<!doctype html>
+<!-- Synthetic fixture: models a hosted-shop product page: a ProductGroup with variants, plus a block with a rating but no @context or @type. Names, text and addresses are invented. -->
+<html><head><meta charset="utf-8"><title>Cloud Slipper</title>
+<script type="application/ld+json">{
+ "@context": "https://schema.org/",
+ "@type": "ProductGroup",
+ "@id": "#cloud-slipper",
+ "productGroupID": "CLOUD_SLIPPER",
+ "name": "Cloud Slipper",
+ "brand": {
+  "@type": "Brand",
+  "name": "Examplewear"
+ },
+ "description": "A soft wool slipper for cold floors.",
+ "image": [
+  "https://shop.example.com/cdn/slipper-1.jpg",
+  "https://shop.example.com/cdn/slipper-2.jpg"
+ ],
+ "sku": "CLOUD_SLIPPER",
+ "offers": {
+  "@type": "Offer",
+  "url": "https://shop.example.com/products/cloud-slipper",
+  "priceCurrency": "USD",
+  "price": 75,
+  "itemCondition": "https://schema.org/NewCondition",
+  "availability": "https://schema.org/InStock"
+ },
+ "variesBy": [
+  "https://schema.org/size",
+  "https://schema.org/color"
+ ],
+ "hasVariant": [
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Sand - S",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS000",
+   "color": "Sand",
+   "size": "S",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=0"
+   }
+  },
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Sand - M",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS001",
+   "color": "Sand",
+   "size": "M",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=1"
+   }
+  },
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Sand - L",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS002",
+   "color": "Sand",
+   "size": "L",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=2"
+   }
+  },
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Sand - XL",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS003",
+   "color": "Sand",
+   "size": "XL",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=3"
+   }
+  },
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Charcoal - S",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS004",
+   "color": "Charcoal",
+   "size": "S",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=4"
+   }
+  },
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Charcoal - M",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS005",
+   "color": "Charcoal",
+   "size": "M",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=5"
+   }
+  },
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Charcoal - L",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS006",
+   "color": "Charcoal",
+   "size": "L",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=6"
+   }
+  },
+  {
+   "@type": "Product",
+   "name": "Cloud Slipper - Charcoal - XL",
+   "isVariantOf": {
+    "@id": "#cloud-slipper"
+   },
+   "sku": "CS007",
+   "color": "Charcoal",
+   "size": "XL",
+   "image": [
+    "https://shop.example.com/cdn/slipper-1.jpg"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "availability": "https://schema.org/InStock",
+    "price": 75,
+    "priceCurrency": "USD",
+    "url": "https://shop.example.com/products/cloud-slipper?variant=7"
+   }
+  }
+ ]
+}</script>
+<script type="application/ld+json">{
+ "aggregateRating": {
+  "@type": "AggregateRating",
+  "itemReviewed": {
+   "@type": "Product",
+   "name": "Cloud Slipper"
+  },
+  "ratingValue": "3.9",
+  "reviewCount": "212"
+ }
+}</script>
+</head>
+<body></body>
+</html>

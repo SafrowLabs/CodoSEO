@@ -117,6 +117,7 @@ fn crawl_of(robots_status: u16, robots_body: &str, meta_robots: Option<&str>) ->
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     }
 }
 

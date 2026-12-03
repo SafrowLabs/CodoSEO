@@ -98,6 +98,7 @@ fn out(pages: Vec<PageRecord>) -> CrawlOutput {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     }
 }
 
@@ -231,7 +232,7 @@ fn thresholds_flag_and_unflag_pages() {
         flagged(&o, CheckId::RedirectChain),
         ["/hops/two", "/hops/three"]
     );
-    assert_eq!(r.checks_total, 80);
+    assert_eq!(r.checks_total, 85);
 
     let mut p = SitePolicy::default();
     let t = &mut p.seo.thresholds;
@@ -256,7 +257,7 @@ fn thresholds_flag_and_unflag_pages() {
     assert!(flagged(&o, CheckId::DescriptionTooLong).is_empty());
     assert!(flagged(&o, CheckId::DescriptionTooShort).is_empty());
     // The image alt check is off, so it is not one of the checks run.
-    assert_eq!(r.checks_total, 79);
+    assert_eq!(r.checks_total, 84);
     assert_eq!(
         usize::from(r.checks_passed) + r.counts.len(),
         usize::from(r.checks_total)

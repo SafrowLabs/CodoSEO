@@ -145,3 +145,42 @@ fn sitemap_index_fan_out_keeps_memory_flat() {
     assert!(found.urls.is_empty());
     assert!(peak < 40 * MB, "peak {} MB", peak / MB);
 }
+
+#[test]
+fn hostile_structured_data_stays_within_a_few_megabytes() {
+    use codoseo_core::structured::StructuredFlags;
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let url = Url::parse("https://e.test/").unwrap();
+
+    // JSON-LD blocks just under the per-block limit, packed with empty arrays (each a JSON tree
+    // node), and as many as the page allows: read up to the per-page limit, the rest checked
+    // for valid JSON only.
+    let block = format!(
+        r#"<script type="application/ld+json">[{}[]]</script>"#,
+        "[],".repeat(80_000)
+    );
+    let html = format!(
+        "<html><head>{}</head><body>x</body></html>",
+        block.repeat(8)
+    );
+    let (e, peak) = peak_during(|| extract(&url, Some("text/html"), html.as_bytes()));
+    assert_eq!(e.fields.jsonld, JsonLdStatus::Valid(8));
+    assert!(peak < 12 * MB, "peak {} MB", peak / MB);
+
+    // Thousands of nested Microdata items with long text values.
+    let mut html = String::from("<html><body>");
+    for i in 0..20_000 {
+        html.push_str(&format!(
+            r#"<div itemscope itemtype="https://schema.org/Thing" itemprop="subjectOf"><span itemprop="name">{}</span>"#,
+            "word ".repeat(40 + i % 7)
+        ));
+    }
+    let (e, peak) = peak_during(|| extract(&url, Some("text/html"), html.as_bytes()));
+    assert!(
+        e.fields
+            .structured
+            .flags
+            .contains(StructuredFlags::TRUNCATED)
+    );
+    assert!(peak < 16 * MB, "peak {} MB", peak / MB);
+}

@@ -193,6 +193,7 @@ async fn crawl(pool: &PgPool, site: Uuid) -> (Uuid, CrawlOutput) {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     };
     let report = codoseo_checks::run_checks(&mut out);
     finalize(pool, crawl, site, WORKER, &out, &report, &[], None)

@@ -1,7 +1,7 @@
 //! `/s/{site}/explorer`: the URL explorer, modelled on Screaming Frog. Filters down the left
-//! (response codes, indexability, content type, failing checks), the URL grid with live search
-//! and infinite scroll, and a detail panel with four tabs: URL details, SERP snippet, inlinks
-//! and rebuilt HTTP headers. All state lives in the URL (`?filter=&q=&sel=&tab=`), so any view
+//! (response codes, indexability, content type, failing checks, rich results), the URL grid with
+//! live search and infinite scroll, and a detail panel with five tabs: URL details, SERP snippet,
+//! structured data, inlinks and rebuilt HTTP headers. All state lives in the URL (`?filter=&q=&sel=&tab=`), so any view
 //! can be shared or reloaded.
 //!
 //! Fragments: `explorer/rows` (100 grid rows per request, keyset-paginated on `pages.id`),
@@ -19,6 +19,7 @@ use axum::{Form, Router};
 use codoseo_checks::{MAX_INLINK_SAMPLES, Scope, def};
 use codoseo_core::check::{CheckId, Severity};
 use codoseo_core::page::Indexability;
+use codoseo_core::structured::{Feature, StructuredFlags};
 use codoseo_store::crawls::{Crawl, StoredSummary};
 use codoseo_store::explorer::{FilterCounts, GridRow, Inlink, PageDetail, PageFilter};
 use codoseo_store::sites::Site;
@@ -91,16 +92,24 @@ impl Params {
 pub enum Tab {
     Details,
     Serp,
+    Structured,
     Inlinks,
     Headers,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Details, Tab::Serp, Tab::Inlinks, Tab::Headers];
+    const ALL: [Tab; 5] = [
+        Tab::Details,
+        Tab::Serp,
+        Tab::Structured,
+        Tab::Inlinks,
+        Tab::Headers,
+    ];
 
     fn parse(s: &str) -> Tab {
         match s {
             "serp" => Tab::Serp,
+            "schema" => Tab::Structured,
             "inlinks" => Tab::Inlinks,
             "headers" => Tab::Headers,
             _ => Tab::Details,
@@ -111,6 +120,7 @@ impl Tab {
         match self {
             Tab::Details => "details",
             Tab::Serp => "serp",
+            Tab::Structured => "schema",
             Tab::Inlinks => "inlinks",
             Tab::Headers => "headers",
         }
@@ -120,6 +130,7 @@ impl Tab {
         match self {
             Tab::Details => "URL details",
             Tab::Serp => "SERP snippet",
+            Tab::Structured => "Structured data",
             Tab::Inlinks => "Inlinks",
             Tab::Headers => "HTTP headers",
         }
@@ -284,6 +295,44 @@ pub struct DetailView {
     pub inlinks: Option<InlinksTab>,
     /// The rebuilt response, one header per line.
     pub headers: Option<String>,
+    pub structured: Option<StructuredTab>,
+}
+
+/// The Structured data tab: the rich results the page can get, and each item with what is
+/// wrong with it.
+pub struct StructuredTab {
+    /// Shown instead of the items: nothing recorded, nothing found, or details not kept.
+    pub empty: Option<String>,
+    pub features: Vec<FeatureChip>,
+    pub items: Vec<StructuredItemView>,
+    /// A line under the items (more items than kept, a limit reached).
+    pub note: Option<String>,
+}
+
+pub struct FeatureChip {
+    pub label: &'static str,
+    pub eligible: bool,
+    /// Google's documentation for the feature.
+    pub href: &'static str,
+}
+
+pub struct StructuredItemView {
+    /// `JSON-LD`, `Microdata` or `RDFa`.
+    pub format: &'static str,
+    /// The item's types, or what the markup is when it belongs to no item.
+    pub title: String,
+    pub features: Vec<FeatureChip>,
+    pub problems: Vec<ProblemView>,
+    /// `and 3 more problems`.
+    pub more: Option<String>,
+}
+
+pub struct ProblemView {
+    pub text: String,
+    /// `Error` or `Suggestion`.
+    pub tag: &'static str,
+    /// `sev-warning` for errors, `sev-notice` for suggestions.
+    pub sev: &'static str,
 }
 
 pub struct TabLink {
@@ -592,6 +641,7 @@ fn filter_label(filter: PageFilter) -> String {
         PageFilter::Image => "Images",
         PageFilter::Other => "Other",
         PageFilter::Check(id) => def(id).title,
+        PageFilter::Rich(f) => f.label(),
     }
     .to_owned()
 }
@@ -700,6 +750,34 @@ fn filter_groups(
         groups.push(FilterGroup {
             title: "Issues",
             items: issues,
+        });
+    }
+    // The rich result features the crawl found, by pages that have them.
+    let mut rich: Vec<FilterLink> = summary
+        .map(|s| {
+            s.report_summary
+                .structured
+                .features
+                .iter()
+                .filter_map(|(slug, pages, _)| {
+                    Some(link(
+                        PageFilter::Rich(Feature::from_slug(slug)?),
+                        i64::from(*pages),
+                        "bg-blue",
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let PageFilter::Rich(f) = active
+        && !rich.iter().any(|l| l.active)
+    {
+        rich.push(link(PageFilter::Rich(f), 0, "bg-blue"));
+    }
+    if !rich.is_empty() {
+        groups.push(FilterGroup {
+            title: "Rich results",
+            items: rich,
         });
     }
     groups
@@ -905,7 +983,13 @@ async fn detail_panel(
             label: t.label(),
             href: format!("{base}/explorer/detail?sel={h}&tab={}", t.key()),
             active: t == tab,
-            count: (t == Tab::Inlinks).then(|| fmt::thousands(p.inlinks)),
+            count: match t {
+                Tab::Inlinks => Some(fmt::thousands(p.inlinks)),
+                Tab::Structured if p.structured.items > 0 => {
+                    Some(fmt::thousands(u32::from(p.structured.items)))
+                }
+                _ => None,
+            },
         })
         .collect();
     let mut view = DetailView {
@@ -924,6 +1008,7 @@ async fn detail_panel(
         serp: None,
         inlinks: None,
         headers: None,
+        structured: None,
     };
     match tab {
         Tab::Details => {
@@ -949,8 +1034,136 @@ async fn detail_panel(
             view.inlinks = Some(inlinks_tab(&base, links));
         }
         Tab::Headers => view.headers = Some(headers_text(&p)),
+        Tab::Structured => {
+            let recorded = crawl
+                .summary()
+                .is_some_and(|s| s.ran(CheckId::SchemaTypeUnknown));
+            let items = if recorded {
+                codoseo_store::explorer::structured_items(
+                    &state.pool,
+                    crawl.id,
+                    p.url_hash,
+                    STRUCTURED_SHOWN,
+                )
+                .await?
+            } else {
+                Vec::new()
+            };
+            view.structured = Some(structured_tab(&p, recorded, items));
+        }
     }
     Ok(DetailPanel { page: Some(view) })
+}
+
+/// Structured data items shown for one page (the crawl keeps at most 20 per page).
+const STRUCTURED_SHOWN: i64 = 20;
+
+fn feature_chips(features: u32, eligible: u32) -> Vec<FeatureChip> {
+    Feature::in_mask(features)
+        .map(|f| FeatureChip {
+            label: f.label(),
+            eligible: eligible & f.mask() != 0,
+            href: f.doc_url(),
+        })
+        .collect()
+}
+
+pub fn structured_tab(
+    p: &PageDetail,
+    recorded: bool,
+    items: Vec<codoseo_store::explorer::StructuredItem>,
+) -> StructuredTab {
+    let s = p.structured;
+    let mut tab = StructuredTab {
+        empty: None,
+        features: feature_chips(s.features, s.eligible),
+        items: Vec::new(),
+        note: None,
+    };
+    if !recorded {
+        tab.empty = Some(
+            "No structured data was recorded for this crawl: it ran before CodoSEO read structured data. The next crawl will show it."
+                .to_owned(),
+        );
+        return tab;
+    }
+    if items.is_empty() {
+        tab.empty = Some(if s.items == 0 && s.flags.is_empty() {
+            if is_html_ok(p.status, p.content_type.as_deref()) {
+                "No structured data found on this page (no JSON-LD, Microdata or RDFa with a Schema.org type).".to_owned()
+            } else {
+                "Structured data is only read on HTML pages that answer 200.".to_owned()
+            }
+        } else {
+            format!(
+                "This page has {} structured data {}, but the crawl kept details for its first {} items only. The checks above still count this page.",
+                s.items,
+                if s.items == 1 { "item" } else { "items" },
+                fmt::thousands(codoseo_core::output::StructuredItems::MAX_ITEMS as u32),
+            )
+        });
+        return tab;
+    }
+    tab.items = items
+        .into_iter()
+        .map(|item| {
+            let title = if item.types.is_empty() {
+                "Markup that can't be read".to_owned()
+            } else {
+                item.types.clone()
+            };
+            let shown_type = item.types.split(", ").next().unwrap_or("").to_owned();
+            StructuredItemView {
+                format: item.format.label(),
+                title,
+                features: feature_chips(item.features, item.eligible),
+                problems: item
+                    .problems
+                    .iter()
+                    .map(|pr| {
+                        let error = pr.kind.is_error();
+                        ProblemView {
+                            text: pr.message(&shown_type),
+                            tag: if error { "Error" } else { "Suggestion" },
+                            sev: if error { "sev-warning" } else { "sev-notice" },
+                        }
+                    })
+                    .collect(),
+                more: (item.more > 0).then(|| {
+                    format!(
+                        "and {} more {}",
+                        item.more,
+                        if item.more == 1 {
+                            "problem"
+                        } else {
+                            "problems"
+                        }
+                    )
+                }),
+            }
+        })
+        .collect();
+    let mut notes = Vec::new();
+    if usize::from(s.items)
+        > tab
+            .items
+            .iter()
+            .filter(|i| i.title != "Markup that can't be read")
+            .count()
+    {
+        notes.push(format!(
+            "{} items on the page; the first {} are shown.",
+            s.items,
+            tab.items.len()
+        ));
+    }
+    if s.flags.contains(StructuredFlags::TRUNCATED) {
+        notes.push("The page has more structured data than CodoSEO reads (over 400 items or 2 MB of JSON-LD); only the first part was checked.".to_owned());
+    }
+    if !notes.is_empty() {
+        tab.note = Some(notes.join(" "));
+    }
+    tab
 }
 
 fn field(k: &'static str, v: impl Into<String>, class: &'static str) -> Field {

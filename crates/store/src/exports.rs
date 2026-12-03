@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::page::Indexability;
+use codoseo_core::structured::{Problem, StructuredSummary};
 use futures_util::TryStreamExt;
 use sqlx::{FromRow, PgPool, Row};
 use time::OffsetDateTime;
@@ -79,6 +80,11 @@ pub struct IssuePage {
     /// The hreflang links the page declares.
     pub hreflang: u32,
     pub issues: IssueBits,
+    /// The page's structured data summary (zero on crawls from before it was read).
+    pub structured: StructuredSummary,
+    /// The page's stored structured data items as `(types, problems)`, read only for the
+    /// structured data checks' downloads; empty otherwise.
+    pub structured_items: Vec<(String, Vec<Problem>)>,
 }
 
 #[derive(FromRow)]
@@ -111,6 +117,35 @@ struct IssuePageDb {
     hreflang: i32,
     #[sqlx(flatten)]
     issues: crate::issues::IssueWords,
+    structured: i32,
+    rich_found: i32,
+    rich_eligible: i32,
+    structured_items: Option<serde_json::Value>,
+}
+
+/// `[{"t": types, "p": problems}, ...]` as the export query aggregates `structured_items`.
+fn structured_items_of(v: Option<serde_json::Value>) -> Vec<(String, Vec<Problem>)> {
+    let Some(serde_json::Value::Array(items)) = v else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .map(|item| {
+            let types = item
+                .get("t")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let problems = match item.get("p") {
+                Some(serde_json::Value::Array(list)) => list
+                    .iter()
+                    .filter_map(|p| serde_json::from_value(p.clone()).ok())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (types, problems)
+        })
+        .collect()
 }
 
 impl From<IssuePageDb> for IssuePage {
@@ -143,8 +178,25 @@ impl From<IssuePageDb> for IssuePage {
             jsonld_status: r.jsonld_status,
             hreflang: unsigned(r.hreflang),
             issues: r.issues.into(),
+            structured: StructuredSummary::from_packed(r.structured, r.rich_found, r.rich_eligible),
+            structured_items: structured_items_of(r.structured_items),
         }
     }
+}
+
+/// Whether a filter is one of the structured data checks, whose downloads list the problems
+/// found in each page's items.
+fn wants_structured_items(filter: PageFilter) -> bool {
+    matches!(
+        filter,
+        PageFilter::Check(
+            CheckId::SchemaTypeUnknown
+                | CheckId::SchemaPropertyUnknown
+                | CheckId::RichResultMissingRequired
+                | CheckId::RichResultMissingRecommended
+                | CheckId::StructuredDataUnreadable
+        ) | PageFilter::Rich(_)
+    )
 }
 
 /// Up to `limit` pages of the crawl with `id > after`, in `id` order, matching `filter` and,
@@ -165,11 +217,19 @@ pub async fn issue_pages(
                 p.redirect_target, p.redirect_chain, p.images_missing_alt, p.mixed_content, \
                 p.jsonld_status, \
                 CASE jsonb_typeof(p.hreflang) WHEN 'array' THEN jsonb_array_length(p.hreflang) \
-                     ELSE 0 END AS hreflang, {} \
+                     ELSE 0 END AS hreflang, {}, p.structured, p.rich_found, p.rich_eligible, \
+                {} AS structured_items \
          FROM pages p \
          WHERE p.crawl_id = $1 AND p.id > $2 AND ({}) AND {} \
          ORDER BY p.id LIMIT $4",
         crate::issues::columns("p."),
+        if wants_structured_items(filter) {
+            "(SELECT jsonb_agg(jsonb_build_object('t', s.types, 'p', s.problems) \
+              ORDER BY s.position) FROM structured_items s \
+              WHERE s.crawl_id = p.crawl_id AND s.from_url_hash = p.url_hash)"
+        } else {
+            "NULL::jsonb"
+        },
         filter.predicate(),
         search(3),
     );

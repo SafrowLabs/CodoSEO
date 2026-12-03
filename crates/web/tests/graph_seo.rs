@@ -90,6 +90,7 @@ async fn crawl(
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
         outbound: Default::default(),
         origin: url("/"),
         pages,

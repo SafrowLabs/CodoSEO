@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- Synthetic fixture: models a newspaper article page: an array of a NewsArticle and its WebPage, each with its own @context. Names, text and addresses are invented. -->
+<html><head><meta charset="utf-8"><title>A small harbour bakery doubles its ovens</title>
+<script type="application/ld+json">[
+ {
+  "@type": "NewsArticle",
+  "@context": "https://schema.org",
+  "@id": "https://news.example.com/business/2026/dec/02/harbour-bakery-expands",
+  "publisher": {
+   "@type": "Organization",
+   "@context": "https://schema.org",
+   "@id": "https://news.example.com#publisher",
+   "name": "The Daily Example",
+   "url": "https://news.example.com/",
+   "logo": {
+    "@type": "ImageObject",
+    "url": "https://img.example.com/logo.png",
+    "width": 190,
+    "height": 60
+   },
+   "sameAs": [
+    "https://social.example.org/dailyexample",
+    "https://video.example.org/dailyexample"
+   ]
+  },
+  "isAccessibleForFree": true,
+  "isPartOf": {
+   "@type": [
+    "CreativeWork",
+    "Product"
+   ],
+   "name": "The Daily Example",
+   "productID": "news.example.com:basic"
+  },
+  "image": [
+   "https://img.example.com/media/a1.jpg?width=1200&height=630",
+   "https://img.example.com/media/a1.jpg?width=1200&height=1200",
+   "https://img.example.com/media/a1.jpg?width=1200&height=900"
+  ],
+  "author": [
+   {
+    "@type": "Person",
+    "name": "Alex Rivera",
+    "sameAs": "https://news.example.com/profile/alex-rivera"
+   }
+  ],
+  "datePublished": "2026-12-02T16:43:06.000Z",
+  "headline": "A small harbour bakery doubles its ovens – and its queue",
+  "dateModified": "2026-12-02T16:43:06.000Z",
+  "mainEntityOfPage": "https://news.example.com/business/2026/dec/02/harbour-bakery-expands"
+ },
+ {
+  "@type": "WebPage",
+  "@context": "https://schema.org",
+  "@id": "https://news.example.com/business/2026/dec/02/harbour-bakery-expands",
+  "potentialAction": {
+   "@type": "ViewAction",
+   "target": "android-app://com.example.news/https/news.example.com/business/2026/dec/02/harbour-bakery-expands"
+  }
+ }
+]</script>
+</head>
+<body></body>
+</html>

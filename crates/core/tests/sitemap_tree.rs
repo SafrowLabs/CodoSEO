@@ -167,6 +167,7 @@ fn an_output_without_sitemap_files_still_reads() {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     };
     let mut json = serde_json::to_value(&out).unwrap();
     assert!(json["sitemap_files"][0].get("urls").is_none());

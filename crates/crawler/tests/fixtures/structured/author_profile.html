@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- Synthetic fixture: models a WordPress author archive where an SEO plugin links the Person to the ProfilePage by mainEntityOfPage instead of mainEntity. Names, text and addresses are invented. -->
+<html><head><meta charset="utf-8"><title>Sam Baker, Author at Example Recipes</title>
+<script type="application/ld+json">{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "ProfilePage",
+   "@id": "https://recipes.example.com/author/sam/",
+   "url": "https://recipes.example.com/author/sam/",
+   "name": "Sam Baker, Author at Example Recipes",
+   "isPartOf": {
+    "@id": "https://recipes.example.com/#website"
+   },
+   "breadcrumb": {
+    "@id": "https://recipes.example.com/author/sam/#breadcrumb"
+   },
+   "inLanguage": "en-US",
+   "potentialAction": [
+    {
+     "@type": "ReadAction",
+     "target": [
+      "https://recipes.example.com/author/sam/"
+     ]
+    }
+   ]
+  },
+  {
+   "@type": "BreadcrumbList",
+   "@id": "https://recipes.example.com/author/sam/#breadcrumb",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Home",
+     "item": "https://recipes.example.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Archives for Sam Baker"
+    }
+   ]
+  },
+  {
+   "@type": "WebSite",
+   "@id": "https://recipes.example.com/#website",
+   "url": "https://recipes.example.com/",
+   "name": "Example Recipes",
+   "inLanguage": "en-US"
+  },
+  {
+   "@type": "Person",
+   "@id": "https://recipes.example.com/#/schema/person/1",
+   "name": "Sam Baker",
+   "url": "https://recipes.example.com/author/sam/",
+   "sameAs": [
+    "https://social.example.org/sambaker"
+   ],
+   "mainEntityOfPage": {
+    "@id": "https://recipes.example.com/author/sam/"
+   }
+  }
+ ]
+}</script>
+</head>
+<body></body>
+</html>

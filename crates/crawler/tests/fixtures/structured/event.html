@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Synthetic fixture: models a ticketing site's event page: a WebPage whose speakable spells xpath as xPath, a Festival with an AggregateOffer, and a breadcrumb whose items are relative @id references. Names, text and addresses are invented. -->
+<html><head><meta charset="utf-8"><title>Winter Makers Market</title>
+<script type="application/ld+json">{
+ "@context": "https://schema.org",
+ "@type": "WebPage",
+ "name": "Winter Makers Market",
+ "speakable": {
+  "@type": "SpeakableSpecification",
+  "xPath": [
+   "/html/head/meta[@property='og:title']/@content",
+   "/html/head/meta[@name='description']/@content"
+  ]
+ },
+ "url": "https://tickets.example.com/e/winter-makers-market-1001"
+}</script>
+<script type="application/ld+json">{
+ "@context": "https://schema.org",
+ "@type": "Festival",
+ "name": "Winter Makers Market",
+ "description": "One day of local makers, food stalls and music.",
+ "url": "https://tickets.example.com/e/winter-makers-market-1001",
+ "image": "https://img.example.com/events/market.jpg",
+ "eventStatus": "https://schema.org/EventScheduled",
+ "location": {
+  "@type": "Place",
+  "name": "Example Hall",
+  "address": {
+   "@type": "PostalAddress",
+   "addressLocality": "Exampletown",
+   "addressRegion": "EX",
+   "addressCountry": "US",
+   "streetAddress": "1 Example Street, Exampletown, EX 00000"
+  }
+ },
+ "organizer": {
+  "@type": "Organization",
+  "name": "Example Markets",
+  "url": "https://tickets.example.com/o/example-markets"
+ },
+ "eventAttendanceMode": "https://schema.org/OfflineEventAttendanceMode",
+ "inLanguage": "en-US",
+ "startDate": "2026-12-05T12:00:00-05:00",
+ "endDate": "2026-12-05T20:00:00-05:00",
+ "offers": [
+  {
+   "@type": "AggregateOffer",
+   "lowPrice": "0.0",
+   "highPrice": "0.0",
+   "url": "https://tickets.example.com/e/winter-makers-market-1001",
+   "availability": "InStock",
+   "availabilityStarts": "2026-10-27T04:00:00Z",
+   "availabilityEnds": "2026-12-06T15:00:00Z",
+   "validFrom": "2026-10-27T04:00:00Z",
+   "priceCurrency": "USD"
+  }
+ ]
+}</script>
+<script type="application/ld+json">{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "item": {
+    "@id": "/d/us/events/",
+    "name": "US Events"
+   }
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "item": {
+    "@id": "/d/us--ex/events/",
+    "name": "Exampletown Events"
+   }
+  },
+  {
+   "@type": "ListItem",
+   "position": 3,
+   "item": {
+    "@id": "/d/ex/festival/",
+    "name": "Exampletown festivals"
+   }
+  }
+ ]
+}</script>
+</head>
+<body></body>
+</html>

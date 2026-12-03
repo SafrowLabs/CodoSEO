@@ -1,6 +1,6 @@
 //! The CodoSEO check registry and the checks themselves.
 //!
-//! [`CHECKS`] describes all 85 checks (severity, category, scope, title): the 80 every crawl runs
+//! [`CHECKS`] describes all 90 checks (severity, category, scope, title): the 85 every crawl runs
 //! ([`BASE_CHECKS`]) and the 5 policy checks a site policy's SEO rules turn on (set by
 //! `codoseo-policy` after [`run_checks`]). Per-page checks
 //! live in [`page`] and are run with [`page_issues`]. [`run_checks`] runs everything over a

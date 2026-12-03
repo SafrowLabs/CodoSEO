@@ -12,8 +12,9 @@
 
 use std::fs;
 
-/// The spec's per-page memory estimate for a typical page (what [`fits`] reserves). Pages that
-/// carry far more data are bounded by [`crawl_allowance`] instead.
+/// The spec's per-page memory estimate for a typical page (what [`fits`] reserves). It is only
+/// the pre-check: what a crawl really keeps (structured data summaries, item references and the
+/// crawl's item reports included) is counted as it runs and bounded by [`crawl_allowance`].
 const RESERVATION_PER_PAGE: u64 = 1536;
 
 /// The most a crawl capped at `max_pages` may keep in memory within `budget`: its page cap at

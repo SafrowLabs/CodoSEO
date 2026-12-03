@@ -202,6 +202,7 @@ async fn full_crawl(pool: &PgPool, site: Uuid, robots: &str) -> Uuid {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     };
     let important = important_urls(&out.pages, &out.origin, &HashSet::new());
     let input = GeoInput::new(build_report(&out, &important));
@@ -446,6 +447,7 @@ async fn checked_crawl(pool: &PgPool, site: Uuid, pages: Vec<PageRecord>) -> Uui
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     };
     let report =
         codoseo_policy::run_checks_with(&SitePolicy::default(), &mut out, &HashSet::new(), &[]);

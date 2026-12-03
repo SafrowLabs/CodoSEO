@@ -94,6 +94,7 @@ fn output(pages: Vec<PageRecord>) -> CrawlOutput {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     }
 }
 

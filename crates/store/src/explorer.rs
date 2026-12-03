@@ -10,6 +10,7 @@
 
 use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::page::Indexability;
+use codoseo_core::structured::{Feature, Format, Problem, StructuredSummary};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -32,6 +33,8 @@ pub enum PageFilter {
     Other,
     /// Pages with this check's issue bit set.
     Check(CheckId),
+    /// Pages with structured data for this rich result feature.
+    Rich(Feature),
 }
 
 impl PageFilter {
@@ -48,10 +51,14 @@ impl PageFilter {
             "html" => PageFilter::Html,
             "img" => PageFilter::Image,
             "oth" => PageFilter::Other,
-            _ => s
-                .strip_prefix("check:")
-                .and_then(CheckId::from_slug)
-                .map_or(PageFilter::All, PageFilter::Check),
+            _ => {
+                if let Some(f) = s.strip_prefix("rich:").and_then(Feature::from_slug) {
+                    return PageFilter::Rich(f);
+                }
+                s.strip_prefix("check:")
+                    .and_then(CheckId::from_slug)
+                    .map_or(PageFilter::All, PageFilter::Check)
+            }
         }
     }
 
@@ -70,6 +77,7 @@ impl PageFilter {
             PageFilter::Image => "img".to_owned(),
             PageFilter::Other => "oth".to_owned(),
             PageFilter::Check(id) => format!("check:{}", id.slug()),
+            PageFilter::Rich(f) => format!("rich:{}", f.slug()),
         }
     }
 
@@ -91,6 +99,7 @@ impl PageFilter {
                                   OR coalesce(p.content_type, '') ILIKE 'image/%')"
                 .to_owned(),
             PageFilter::Check(id) => crate::issues::has_check("p.", *id),
+            PageFilter::Rich(f) => format!("(p.rich_found & {}) <> 0", f.mask()),
         }
     }
 }
@@ -127,7 +136,8 @@ pub struct FilterCounts {
 }
 
 impl FilterCounts {
-    /// The count for a fixed filter; `None` for a check filter (those come from the summary).
+    /// The count for a fixed filter; `None` for a check or rich result filter (those come from
+    /// the summary).
     pub fn get(&self, filter: PageFilter) -> Option<i64> {
         Some(match filter {
             PageFilter::All => self.all,
@@ -141,7 +151,7 @@ impl FilterCounts {
             PageFilter::Html => self.html,
             PageFilter::Image => self.img,
             PageFilter::Other => self.oth,
-            PageFilter::Check(_) => return None,
+            PageFilter::Check(_) | PageFilter::Rich(_) => return None,
         })
     }
 }
@@ -394,6 +404,8 @@ pub struct PageDetail {
     pub outlinks_external: u32,
     /// The checks the page fails.
     pub issues: IssueBits,
+    /// The page's structured data summary; empty on a crawl that didn't read it.
+    pub structured: StructuredSummary,
 }
 
 #[derive(FromRow)]
@@ -423,6 +435,9 @@ struct PageDetailDb {
     outlinks_external: i32,
     #[sqlx(flatten)]
     issues: crate::issues::IssueWords,
+    structured: i32,
+    rich_found: i32,
+    rich_eligible: i32,
 }
 
 impl From<PageDetailDb> for PageDetail {
@@ -452,6 +467,7 @@ impl From<PageDetailDb> for PageDetail {
             outlinks_internal: unsigned(r.outlinks_internal),
             outlinks_external: unsigned(r.outlinks_external),
             issues: r.issues.into(),
+            structured: StructuredSummary::from_packed(r.structured, r.rich_found, r.rich_eligible),
         }
     }
 }
@@ -467,7 +483,7 @@ pub async fn page(
         "SELECT id, url, url_hash, status, redirect_chain, redirect_target, response_ms, \
                 size_bytes, content_type, depth, in_sitemap, indexability::text AS indexability, title, meta_description, \
                 meta_robots, x_robots_tag, canonical, h1, h2, word_count, inlinks, \
-                outlinks_internal, outlinks_external, {} \
+                outlinks_internal, outlinks_external, {}, structured, rich_found, rich_eligible \
          FROM pages WHERE site_id = $1 AND url_hash = $2 AND crawl_id = $3 \
          ORDER BY id LIMIT 1",
         crate::issues::columns(""),
@@ -541,6 +557,57 @@ pub async fn broken_targets(
     .bind(limit)
     .fetch_all(pool)
     .await
+}
+
+/// One structured data item of a page, as the crawl stored it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredItem {
+    pub format: Format,
+    pub types: String,
+    pub features: u32,
+    pub eligible: u32,
+    pub problems: Vec<Problem>,
+    /// Problems found past the stored ones.
+    pub more: u16,
+}
+
+/// The stored structured data items of the page with `url_hash`, in page order (at most
+/// `limit`).
+pub async fn structured_items(
+    pool: &PgPool,
+    crawl_id: Uuid,
+    url_hash: u64,
+    limit: i64,
+) -> Result<Vec<StructuredItem>, sqlx::Error> {
+    let rows: Vec<(String, String, i32, i32, serde_json::Value, i16)> = sqlx::query_as(
+        "SELECT format, types, features, eligible, problems, more_problems FROM structured_items \
+         WHERE crawl_id = $1 AND from_url_hash = $2 ORDER BY position LIMIT $3",
+    )
+    .bind(crawl_id)
+    .bind(hash::to_db(url_hash))
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(format, types, features, eligible, problems, more)| {
+            Some(StructuredItem {
+                format: Format::from_slug(&format)?,
+                types,
+                features: features as u32,
+                eligible: eligible as u32,
+                // A problem a later version wrote and this one can't read is left out.
+                problems: match problems {
+                    serde_json::Value::Array(list) => list
+                        .into_iter()
+                        .filter_map(|p| serde_json::from_value(p).ok())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                more: u16::try_from(more).unwrap_or(0),
+            })
+        })
+        .collect())
 }
 
 /// What the site graph draws for one page of a crawl.
@@ -650,6 +717,7 @@ mod tests {
             PageFilter::Other,
         ];
         all.extend(CheckId::ALL.iter().map(|&c| PageFilter::Check(c)));
+        all.extend(Feature::ALL.iter().map(|&f| PageFilter::Rich(f)));
         for f in all {
             assert_eq!(PageFilter::parse(&f.key()), f, "{}", f.key());
         }

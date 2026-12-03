@@ -149,6 +149,18 @@
       </div>
       {% endif %}
     </section>
+    {% if let Some(r) = d.rich %}
+    <section class="card au-card" aria-labelledby="rr-h">
+      <div class="au-card-head"><h2 id="rr-h">Rich results</h2><span class="muted au-small">{{ r.aside }}</span></div>
+      {% if r.rows.is_empty() %}
+      <p class="au-empty">No page has structured data for a Google rich result (products, reviews, breadcrumbs, articles, recipes, events, jobs and more).</p>
+      {% else %}
+      <ul class="au-list">
+        {% for x in r.rows %}<li>{% if let Some(h) = x.href %}<a href="{{ h }}">{% else %}<span>{% endif %}<span class="k">{{ x.label }}</span><span class="mono num {{ x.class }}">{{ x.value }}</span>{% if x.href.is_some() %}</a>{% else %}</span>{% endif %}</li>{% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endif %}
   </div>
 {% else if let Some(live) = live %}
   <div class="page-head au-head">

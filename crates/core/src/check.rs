@@ -148,6 +148,11 @@ check_ids! {
     H2Duplicate = 82 => "h2_duplicate",
     H2TooLong = 83 => "h2_too_long",
     HeadingsOutOfOrder = 84 => "headings_out_of_order",
+    SchemaTypeUnknown = 85 => "schema_type_unknown",
+    SchemaPropertyUnknown = 86 => "schema_property_unknown",
+    RichResultMissingRequired = 87 => "rich_result_missing_required",
+    RichResultMissingRecommended = 88 => "rich_result_missing_recommended",
+    StructuredDataUnreadable = 89 => "structured_data_unreadable",
 }
 
 // IDs are unique, below `IssueBits::BITS` (256: every `u8`, the most `#[repr(u8)]` allows), and

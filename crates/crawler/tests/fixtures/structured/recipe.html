@@ -1,0 +1,254 @@
+<!doctype html>
+<!-- Synthetic fixture: models a WordPress recipe page using an SEO plugin's @graph (with @id references) and a recipe plugin. Names, text and addresses are invented. -->
+<html><head><meta charset="utf-8"><title>Lemon Lentil Soup</title>
+<script type="application/ld+json">{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Article",
+   "@id": "https://recipes.example.com/lemon-lentil-soup/#article",
+   "isPartOf": {
+    "@id": "https://recipes.example.com/lemon-lentil-soup/"
+   },
+   "author": {
+    "name": "Sam Baker",
+    "@id": "https://recipes.example.com/#/schema/person/1"
+   },
+   "headline": "Lemon Lentil Soup",
+   "datePublished": "2017-05-13T20:03:20+00:00",
+   "dateModified": "2025-05-12T17:49:55+00:00",
+   "wordCount": 784,
+   "commentCount": 28,
+   "publisher": {
+    "@id": "https://recipes.example.com/#organization"
+   },
+   "image": {
+    "@id": "https://recipes.example.com/lemon-lentil-soup/#primaryimage"
+   },
+   "thumbnailUrl": "https://recipes.example.com/img/soup.jpg",
+   "keywords": [
+    "Lentils",
+    "Lemon"
+   ],
+   "articleSection": [
+    "Soup Recipes",
+    "Vegetarian"
+   ],
+   "inLanguage": "en-US",
+   "potentialAction": [
+    {
+     "@type": "CommentAction",
+     "name": "Comment",
+     "target": [
+      "https://recipes.example.com/lemon-lentil-soup/#respond"
+     ]
+    }
+   ]
+  },
+  {
+   "@type": "WebPage",
+   "@id": "https://recipes.example.com/lemon-lentil-soup/",
+   "url": "https://recipes.example.com/lemon-lentil-soup/",
+   "name": "Lemon Lentil Soup",
+   "isPartOf": {
+    "@id": "https://recipes.example.com/#website"
+   },
+   "primaryImageOfPage": {
+    "@id": "https://recipes.example.com/lemon-lentil-soup/#primaryimage"
+   },
+   "image": {
+    "@id": "https://recipes.example.com/lemon-lentil-soup/#primaryimage"
+   },
+   "thumbnailUrl": "https://recipes.example.com/img/soup.jpg",
+   "datePublished": "2017-05-13T20:03:20+00:00",
+   "dateModified": "2025-05-12T17:49:55+00:00",
+   "breadcrumb": {
+    "@id": "https://recipes.example.com/lemon-lentil-soup/#breadcrumb"
+   },
+   "inLanguage": "en-US",
+   "potentialAction": [
+    {
+     "@type": "ReadAction",
+     "target": [
+      "https://recipes.example.com/lemon-lentil-soup/"
+     ]
+    }
+   ]
+  },
+  {
+   "@type": "ImageObject",
+   "inLanguage": "en-US",
+   "@id": "https://recipes.example.com/lemon-lentil-soup/#primaryimage",
+   "url": "https://recipes.example.com/img/soup.jpg",
+   "contentUrl": "https://recipes.example.com/img/soup.jpg",
+   "width": 1200,
+   "height": 1800,
+   "caption": "A bowl of lentil soup"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "@id": "https://recipes.example.com/lemon-lentil-soup/#breadcrumb",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "Home",
+     "item": "https://recipes.example.com/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Soup Recipes",
+     "item": "https://recipes.example.com/soup/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 3,
+     "name": "Lemon Lentil Soup"
+    }
+   ]
+  },
+  {
+   "@type": "WebSite",
+   "@id": "https://recipes.example.com/#website",
+   "url": "https://recipes.example.com/",
+   "name": "Example Recipes",
+   "description": "Recipes on a budget",
+   "publisher": {
+    "@id": "https://recipes.example.com/#organization"
+   },
+   "potentialAction": [
+    {
+     "@type": "SearchAction",
+     "target": {
+      "@type": "EntryPoint",
+      "urlTemplate": "https://recipes.example.com/?s={search_term_string}"
+     },
+     "query-input": {
+      "@type": "PropertyValueSpecification",
+      "valueRequired": true,
+      "valueName": "search_term_string"
+     }
+    }
+   ],
+   "inLanguage": "en-US"
+  },
+  {
+   "@type": "Organization",
+   "@id": "https://recipes.example.com/#organization",
+   "name": "Example Recipes",
+   "url": "https://recipes.example.com/",
+   "logo": {
+    "@type": "ImageObject",
+    "inLanguage": "en-US",
+    "@id": "https://recipes.example.com/#/schema/logo/image/",
+    "url": "https://recipes.example.com/img/logo.png",
+    "contentUrl": "https://recipes.example.com/img/logo.png",
+    "width": 600,
+    "height": 120,
+    "caption": "Example Recipes"
+   },
+   "image": {
+    "@id": "https://recipes.example.com/#/schema/logo/image/"
+   },
+   "sameAs": [
+    "https://social.example.org/examplerecipes"
+   ]
+  },
+  {
+   "@type": "Person",
+   "@id": "https://recipes.example.com/#/schema/person/1",
+   "name": "Sam Baker",
+   "image": {
+    "@type": "ImageObject",
+    "inLanguage": "en-US",
+    "@id": "https://recipes.example.com/#/schema/person/image/",
+    "url": "https://recipes.example.com/img/sam.jpg",
+    "contentUrl": "https://recipes.example.com/img/sam.jpg",
+    "caption": "Sam Baker"
+   },
+   "url": "https://recipes.example.com/author/sam/"
+  },
+  {
+   "@type": "Recipe",
+   "name": "Lemon Lentil Soup",
+   "author": {
+    "@type": "Person",
+    "name": "Sam Baker",
+    "url": "https://recipes.example.com/about/"
+   },
+   "description": "A bright lentil soup with lemon and herbs.",
+   "datePublished": "2017-05-13T20:03:20+00:00",
+   "image": [
+    "https://recipes.example.com/img/soup-225.jpg",
+    "https://recipes.example.com/img/soup-260.jpg"
+   ],
+   "recipeYield": [
+    "4",
+    "4 servings"
+   ],
+   "prepTime": "PT15M",
+   "cookTime": "PT30M",
+   "totalTime": "PT45M",
+   "recipeIngredient": [
+    "1 cup red lentils",
+    "1 onion",
+    "2 lemons",
+    "4 cups stock"
+   ],
+   "recipeInstructions": [
+    {
+     "@type": "HowToStep",
+     "text": "Chop the onion and soften it in oil.",
+     "name": "Chop the onion and soften it in oil.",
+     "url": "https://recipes.example.com/lemon-lentil-soup/#step-1"
+    },
+    {
+     "@type": "HowToStep",
+     "text": "Add the lentils and stock and simmer.",
+     "name": "Add the lentils and stock and simmer.",
+     "url": "https://recipes.example.com/lemon-lentil-soup/#step-2"
+    }
+   ],
+   "aggregateRating": {
+    "@type": "AggregateRating",
+    "ratingValue": "4.8",
+    "ratingCount": "41"
+   },
+   "keywords": "lentil soup",
+   "nutrition": {
+    "@type": "NutritionInformation",
+    "servingSize": "1 bowl",
+    "calories": "310 kcal",
+    "carbohydrateContent": "40 g",
+    "proteinContent": "18 g",
+    "fatContent": "7 g",
+    "sodiumContent": "600 mg",
+    "fiberContent": "9 g"
+   },
+   "review": [
+    {
+     "@type": "Review",
+     "reviewRating": {
+      "@type": "Rating",
+      "ratingValue": "5"
+     },
+     "author": {
+      "@type": "Person",
+      "name": "Jo"
+     },
+     "datePublished": "2024-01-02",
+     "reviewBody": "Lovely."
+    }
+   ],
+   "@id": "https://recipes.example.com/lemon-lentil-soup/#recipe",
+   "isPartOf": {
+    "@id": "https://recipes.example.com/lemon-lentil-soup/#article"
+   },
+   "mainEntityOfPage": "https://recipes.example.com/lemon-lentil-soup/"
+  }
+ ]
+}</script>
+</head>
+<body></body>
+</html>

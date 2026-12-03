@@ -83,6 +83,7 @@ fn sample_page(idx: u64) -> PageRecord {
             ai: AiMeta::default(),
             raw: Default::default(),
             flags: PageFlags::EMPTY,
+            structured: Default::default(),
         },
         inlinks: 0,
         outlinks_internal: 0,
@@ -112,6 +113,7 @@ fn empty_output(pages: Vec<PageRecord>, stop: StopReason) -> CrawlOutput {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     }
 }
 
@@ -1263,4 +1265,151 @@ async fn a_page_stored_before_page_flags_reads_as_nothing_found() {
     ] {
         assert!(!again.contains(id), "{id:?}");
     }
+}
+
+fn structured_item(
+    types: &str,
+    problems: Vec<codoseo_core::structured::Problem>,
+) -> codoseo_core::structured::ItemReport {
+    use codoseo_core::structured::{Feature, Format, ItemReport};
+    ItemReport {
+        format: Format::JsonLd,
+        types: types.to_owned(),
+        features: Feature::ProductSnippet.mask(),
+        eligible: 0,
+        problems,
+        more: 2,
+    }
+}
+
+#[tokio::test]
+async fn finalize_writes_the_structured_data_items_and_summary() {
+    use codoseo_core::structured::{
+        Feature, Problem, ProblemKind, StructuredFlags, StructuredSummary,
+    };
+    let db = TestDb::new().await;
+    let site_id = make_site(&db.pool, "schema.example").await;
+    let crawl_id = make_crawl(&db.pool, site_id, "schema.example").await;
+
+    let mut with_data = sample_page(1);
+    let mut flags = StructuredFlags::EMPTY;
+    flags.insert(StructuredFlags::JSON_LD);
+    flags.insert(StructuredFlags::REQUIRED_MISSING);
+    with_data.fields.structured = StructuredSummary {
+        flags,
+        items: 2,
+        features: Feature::ProductSnippet.mask() | Feature::Breadcrumb.mask(),
+        eligible: Feature::Breadcrumb.mask(),
+    };
+    let problem = Problem {
+        kind: ProblemKind::RequiredMissing,
+        feature: Some(Feature::ProductSnippet),
+        subject: "offers|review|aggregateRating".into(),
+        extra: None,
+        // A tab, a backslash and a quote must survive the COPY.
+        on: Some("Pro\tduct \\ \"x\"".into()),
+    };
+    let mut out = empty_output(
+        vec![sample_page(2), with_data.clone()],
+        StopReason::Completed,
+    );
+    out.structured.add(
+        1,
+        vec![
+            structured_item("Product", vec![problem.clone()]),
+            structured_item("BreadcrumbList", Vec::new()),
+        ],
+    );
+    finalize(
+        &db.pool,
+        crawl_id,
+        site_id,
+        WORKER_ID,
+        &out,
+        &empty_report(),
+        &[],
+        None,
+    )
+    .await
+    .expect("finalize");
+
+    let items = codoseo_store::explorer::structured_items(&db.pool, crawl_id, 1, 20)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].types, "Product");
+    assert_eq!(items[0].problems, vec![problem]);
+    assert_eq!(items[0].more, 2);
+    assert_eq!(items[1].types, "BreadcrumbList");
+    assert!(items[1].problems.is_empty());
+    assert!(
+        codoseo_store::explorer::structured_items(&db.pool, crawl_id, 2, 20)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // The page summary round-trips through the columns, for the next crawl's checks and the
+    // page detail; the page without structured data reads empty.
+    let snapshot = CrawlQueue::new(db.pool.clone())
+        .previous_snapshot(site_id)
+        .await
+        .unwrap()
+        .expect("a done crawl exists");
+    let by_hash = |h: u64| snapshot.pages.iter().find(|p| p.url_hash == h).unwrap();
+    assert_eq!(by_hash(1).fields.structured, with_data.fields.structured);
+    assert!(by_hash(2).fields.structured.is_empty());
+    let detail = codoseo_store::explorer::page(&db.pool, site_id, crawl_id, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.structured, with_data.fields.structured);
+
+    // The rich result filter finds the page.
+    use codoseo_store::explorer::PageFilter;
+    let n: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM pages p WHERE p.crawl_id = $1 AND {}",
+        PageFilter::Rich(Feature::ProductSnippet).predicate()
+    ))
+    .bind(crawl_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn structured_items_go_with_the_crawls_retention_drops() {
+    let db = TestDb::new().await;
+    let site_id = make_site(&db.pool, "keep.example").await;
+    let mut crawls = Vec::new();
+    for _ in 0..3 {
+        let crawl_id = make_crawl(&db.pool, site_id, "keep.example").await;
+        let mut out = empty_output(vec![sample_page(1)], StopReason::Completed);
+        out.structured
+            .add(0, vec![structured_item("Product", Vec::new())]);
+        finalize(
+            &db.pool,
+            crawl_id,
+            site_id,
+            WORKER_ID,
+            &out,
+            &empty_report(),
+            &[],
+            None,
+        )
+        .await
+        .expect("finalize");
+        crawls.push(crawl_id);
+    }
+    let kept: Vec<Uuid> =
+        sqlx::query_scalar("SELECT DISTINCT crawl_id FROM structured_items ORDER BY crawl_id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(
+        !kept.contains(&crawls[0]),
+        "the oldest crawl's items are gone"
+    );
 }

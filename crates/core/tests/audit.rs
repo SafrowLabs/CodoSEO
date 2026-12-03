@@ -27,6 +27,7 @@ fn output() -> CrawlOutput {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
     }
 }
 
@@ -64,6 +65,7 @@ fn audit() -> Audit {
                 urls_too_long: 0,
                 dropped: Default::default(),
                 robots_ignored: None,
+                structured: Default::default(),
             },
             excluded: Default::default(),
         },

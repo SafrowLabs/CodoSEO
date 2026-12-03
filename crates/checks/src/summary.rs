@@ -3,6 +3,7 @@
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::report::{CrawlSummary, StatusCounts};
+use codoseo_core::structured::SiteStructured;
 
 /// Depth buckets: 0 to 9, then 10 and deeper.
 const DEPTH_BUCKETS: usize = 11;
@@ -58,6 +59,12 @@ pub(crate) fn summarise(out: &CrawlOutput) -> CrawlSummary {
             .robots_ignored
             .as_ref()
             .map(|r| u32::try_from(r.pages.len()).unwrap_or(u32::MAX)),
+        structured: SiteStructured::from_summaries(
+            out.pages
+                .iter()
+                .filter(|p| p.is_html_ok())
+                .map(|p| &p.fields.structured),
+        ),
     }
 }
 

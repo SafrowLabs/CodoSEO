@@ -61,7 +61,7 @@ use Scope::{Page, Site, SiteWide};
 use Severity::{Critical as C, Notice as N, Warning as W};
 
 /// Every check, in `CheckId` order.
-pub static CHECKS: [CheckDef; 85] = [
+pub static CHECKS: [CheckDef; 90] = [
     d(
         CheckId::Http4xx,
         C,
@@ -632,6 +632,41 @@ pub static CHECKS: [CheckDef; 85] = [
         OnPage,
         Page,
         "Headings skip a level or come before the H1",
+    ),
+    d(
+        CheckId::SchemaTypeUnknown,
+        N,
+        Schema,
+        Page,
+        "Structured data uses a type Schema.org doesn't have",
+    ),
+    d(
+        CheckId::SchemaPropertyUnknown,
+        N,
+        Schema,
+        Page,
+        "Structured data uses a property its type doesn't have",
+    ),
+    d(
+        CheckId::RichResultMissingRequired,
+        N,
+        Schema,
+        Page,
+        "Rich result markup is missing a required property",
+    ),
+    d(
+        CheckId::RichResultMissingRecommended,
+        N,
+        Schema,
+        Page,
+        "Rich result markup is missing a recommended property",
+    ),
+    d(
+        CheckId::StructuredDataUnreadable,
+        N,
+        Schema,
+        Page,
+        "Structured data can't be read as written",
     ),
 ];
 

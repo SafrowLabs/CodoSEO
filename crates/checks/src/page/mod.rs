@@ -10,12 +10,14 @@
 //! - `url.rs`: the page's own address (`url_*`)
 //! - `security.rs`: security headers, insecure forms, unsafe and protocol-relative links
 //! - `social.rs`: Open Graph, plus the Schema checks (`jsonld_invalid`, `hreflang_missing_self`)
+//! - `structured.rs`: structured data against Schema.org and Google's rich result rules
 
 mod content;
 mod onpage;
 mod response;
 mod security;
 mod social;
+mod structured;
 mod technical;
 mod url;
 
@@ -69,7 +71,7 @@ pub fn threshold_issues(page: &PageRecord, t: &Thresholds) -> IssueBits {
 }
 
 /// Every other Page-scope check, in `CheckId` order.
-const PAGE_CHECKS: [(CheckId, PageCheck); 51] = [
+const PAGE_CHECKS: [(CheckId, PageCheck); 56] = [
     (CheckId::Http4xx, response::http_4xx),
     (CheckId::Http5xx, response::http_5xx),
     (CheckId::FetchFailed, response::fetch_failed),
@@ -142,6 +144,23 @@ const PAGE_CHECKS: [(CheckId, PageCheck); 51] = [
     (CheckId::H2Missing, onpage::h2_missing),
     (CheckId::H2TooLong, onpage::h2_too_long),
     (CheckId::HeadingsOutOfOrder, onpage::headings_out_of_order),
+    (CheckId::SchemaTypeUnknown, structured::schema_type_unknown),
+    (
+        CheckId::SchemaPropertyUnknown,
+        structured::schema_property_unknown,
+    ),
+    (
+        CheckId::RichResultMissingRequired,
+        structured::rich_result_missing_required,
+    ),
+    (
+        CheckId::RichResultMissingRecommended,
+        structured::rich_result_missing_recommended,
+    ),
+    (
+        CheckId::StructuredDataUnreadable,
+        structured::structured_data_unreadable,
+    ),
 ];
 
 /// The Page-scope checks that fail on this page, under the default thresholds.

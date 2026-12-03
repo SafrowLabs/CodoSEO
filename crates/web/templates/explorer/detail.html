@@ -33,6 +33,18 @@
       </div>
     </div>
   {% endif %}
+  {% if let Some(sd) = p.structured %}
+    <div class="sd">
+      {% if !sd.features.is_empty() %}<div class="sd-features"><span class="k">Rich results</span><span class="sd-chips">{% for f in sd.features %}<a class="badge {% if f.eligible %}t-ok{% else %}t-warn{% endif %}" href="{{ f.href }}" target="_blank" rel="noopener noreferrer" hx-boost="false" title="Google's requirements for {{ f.label }}">{{ f.label }} · {% if f.eligible %}eligible{% else %}not eligible{% endif %}</a>{% endfor %}</span></div>{% endif %}
+      {% if let Some(e) = sd.empty %}<div class="empty-sm" style="padding:8px 0">{{ e }}</div>{% endif %}
+      {% for i in sd.items %}<div class="sd-item">
+        <div class="sd-head"><span class="tag">{{ i.format }}</span><span class="sd-type">{{ i.title }}</span>{% for f in i.features %}<span class="badge {% if f.eligible %}t-ok{% else %}t-warn{% endif %}">{{ f.label }}</span>{% endfor %}</div>
+        {% if i.problems.is_empty() %}<div class="sd-ok c-ok">No problems found</div>{% else %}<ul class="sd-problems">{% for pr in i.problems %}<li><span class="badge {{ pr.sev }}">{{ pr.tag }}</span><span>{{ pr.text }}</span></li>{% endfor %}</ul>{% endif %}
+        {% if let Some(m) = i.more %}<div class="hint" style="margin-top:4px">{{ m }}</div>{% endif %}
+      </div>{% endfor %}
+      {% if let Some(n) = sd.note %}<p class="hint" style="margin-top:10px">{{ n }}</p>{% endif %}
+    </div>
+  {% endif %}
   {% if let Some(l) = p.inlinks %}
     {% if l.rows.is_empty() %}
     <div class="empty-sm" style="padding:8px 0">No inlinks were kept for this URL.</div>

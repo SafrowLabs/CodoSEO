@@ -5,6 +5,7 @@ use url::Url;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::check::IssueBits;
+use crate::structured::StructuredSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +82,11 @@ pub struct PageFields {
     /// were.
     #[serde(default, skip_serializing_if = "PageFlags::is_empty")]
     pub flags: PageFlags,
+    /// The page's structured data in a few bytes: the formats, what is wrong, the rich result
+    /// features found and those it is eligible for. Empty for a page without any, and for a
+    /// page recorded before structured data was read; the per-item detail is kept apart.
+    #[serde(default, skip_serializing_if = "StructuredSummary::is_empty")]
+    pub structured: StructuredSummary,
 }
 
 /// Problems with a page's response headers and markup, one bit each, set only when the page has

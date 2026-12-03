@@ -90,6 +90,7 @@ pub fn out(pages: Vec<PageRecord>, edges: &[(u32, u32)]) -> CrawlOutput {
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,
+        structured: Default::default(),
         origin: u("https://e.com/"),
         pages,
         links: LinkGraph {

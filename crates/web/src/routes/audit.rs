@@ -23,6 +23,7 @@ use codoseo_core::crawl::CrawlLimits;
 use codoseo_core::output::StopReason;
 use codoseo_core::plan::{Plan, PlanLimits};
 use codoseo_core::report::CrawlSummary;
+use codoseo_core::structured::Feature;
 use codoseo_geo::Intent;
 use codoseo_geo::report::AccessReport;
 use codoseo_store::crawls::{self, Crawl, CrawlStatus, LiveFilter, StoredSummary};
@@ -155,6 +156,27 @@ pub struct DoneAudit {
     /// `Average 182 ms`
     pub times_aside: String,
     pub areas: Vec<CategoryBar>,
+    /// The rich result features the pages have structured data for; `None` on a crawl from
+    /// before structured data was read.
+    pub rich: Option<RichCard>,
+}
+
+/// The site's structured data at a glance: per Google rich result feature, the pages that have
+/// it and how many of them are eligible.
+pub struct RichCard {
+    /// `112 of 230 pages have structured data`
+    pub aside: String,
+    pub rows: Vec<RichRow>,
+}
+
+pub struct RichRow {
+    pub label: &'static str,
+    /// `98 of 112 eligible`
+    pub value: String,
+    /// `c-ok` when every page with it is eligible, `c-warn` otherwise.
+    pub class: &'static str,
+    /// The explorer, filtered to the pages with it.
+    pub href: Option<String>,
 }
 
 pub struct FailedBanner {
@@ -726,6 +748,39 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
         times: time_bars(times),
         times_aside: format!("Average {} ms", fmt::thousands(summary.avg_response_ms)),
         areas,
+        rich: stored
+            .as_ref()
+            .filter(|s| s.ran(CheckId::SchemaTypeUnknown))
+            .map(|_| rich_card(&base, demo, &summary)),
+    }
+}
+
+fn rich_card(base: &str, demo: bool, s: &CrawlSummary) -> RichCard {
+    let sd = &s.structured;
+    let rows = sd
+        .features
+        .iter()
+        .filter_map(|(slug, pages, eligible)| {
+            let f = Feature::from_slug(slug)?;
+            Some(RichRow {
+                label: f.label(),
+                value: format!(
+                    "{} of {} eligible",
+                    fmt::thousands(*eligible),
+                    fmt::thousands(*pages)
+                ),
+                class: if eligible >= pages { "c-ok" } else { "c-warn" },
+                href: (!demo).then(|| format!("{base}/explorer?filter=rich:{slug}")),
+            })
+        })
+        .collect();
+    RichCard {
+        aside: format!(
+            "{} of {} pages have structured data",
+            fmt::thousands(sd.pages),
+            fmt::thousands(s.pages)
+        ),
+        rows,
     }
 }
 

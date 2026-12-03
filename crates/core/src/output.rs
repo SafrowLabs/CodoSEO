@@ -599,6 +599,100 @@ pub struct CrawlOutput {
     /// the file would still block. `None` on every other crawl.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub robots_ignored: Option<RobotsIgnored>,
+    /// Each page's structured data items, for the page detail; the page records keep only a
+    /// summary. Capped per crawl ([`StructuredItems::MAX_ITEMS`]).
+    #[serde(default, skip_serializing_if = "StructuredItems::is_empty")]
+    pub structured: StructuredItems,
+}
+
+/// The structured data items of a crawl's pages. Pages built from one template repeat the same
+/// items (an item report holds no page text, only types, features and property names), so
+/// each distinct report is kept once and pages refer to it: about 8 bytes per item per page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuredItems {
+    /// Each distinct item report, once.
+    pub distinct: Vec<crate::structured::ItemReport>,
+    /// `(page index, index in distinct)`, in page order.
+    pub items: Vec<(u32, u32)>,
+    /// Items left out once the crawl reached [`StructuredItems::MAX_ITEMS`] or
+    /// [`StructuredItems::MAX_DISTINCT`].
+    #[serde(default)]
+    pub dropped: u32,
+    /// Distinct reports by hash, to find a repeat.
+    #[serde(skip)]
+    index: std::collections::HashMap<u64, Vec<u32>>,
+    /// What the distinct reports and their index take, as [`StructuredItems::add`] counts it.
+    #[serde(skip)]
+    distinct_bytes: usize,
+}
+
+/// A distinct report's entry in the index: the hash key, its list and one id, near enough.
+const INDEX_ENTRY: usize = 48;
+
+impl StructuredItems {
+    /// The most items one crawl keeps (and stores, one row each). A large site with several
+    /// items on every page keeps the detail of its first pages; every page's summary, and so
+    /// every check, still counts.
+    pub const MAX_ITEMS: usize = 50_000;
+    /// The most distinct item reports one crawl keeps.
+    pub const MAX_DISTINCT: usize = 20_000;
+    /// The most bytes the distinct item reports may take. A report holds a site's type and
+    /// property names, so a hostile site could make each one large; past this, new reports
+    /// are dropped (the pages' summaries, and so the checks, still count).
+    pub const MAX_DISTINCT_BYTES: usize = 8 * 1024 * 1024;
+
+    /// Adds page `page`'s items, as far as the caps allow. Returns the bytes this added: 8 per
+    /// item reference, and a new distinct report's size with its index entry.
+    pub fn add(&mut self, page: u32, items: Vec<crate::structured::ItemReport>) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut added = 0;
+        for item in items {
+            if self.items.len() >= StructuredItems::MAX_ITEMS {
+                self.dropped = self.dropped.saturating_add(1);
+                continue;
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            item.hash(&mut h);
+            let key = h.finish();
+            let found = self.index.get(&key).and_then(|ids| {
+                ids.iter()
+                    .copied()
+                    .find(|&i| self.distinct[i as usize] == item)
+            });
+            let id = match found {
+                Some(id) => id,
+                None => {
+                    let size = item.retained_bytes() + INDEX_ENTRY;
+                    if self.distinct.len() >= StructuredItems::MAX_DISTINCT
+                        || self.distinct_bytes + size > StructuredItems::MAX_DISTINCT_BYTES
+                    {
+                        self.dropped = self.dropped.saturating_add(1);
+                        continue;
+                    }
+                    let id = u32::try_from(self.distinct.len()).unwrap_or(u32::MAX);
+                    self.distinct.push(item);
+                    self.index.entry(key).or_default().push(id);
+                    self.distinct_bytes += size;
+                    added += size;
+                    id
+                }
+            };
+            self.items.push((page, id));
+            added += std::mem::size_of::<(u32, u32)>();
+        }
+        added
+    }
+
+    /// The items as `(page index, item)`, in page order.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, &crate::structured::ItemReport)> {
+        self.items
+            .iter()
+            .filter_map(|&(page, id)| Some((page, self.distinct.get(id as usize)?)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.dropped == 0
+    }
 }
 
 /// What robots.txt disallows on a crawl that was told to fetch past it. The file is still read
