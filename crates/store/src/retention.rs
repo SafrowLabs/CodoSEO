@@ -83,16 +83,16 @@ pub async fn run(
            DELETE FROM sites \
            WHERE account_id IS NULL AND created_at < now() - interval '7 days' \
            RETURNING id, domain, start_url, created_at) \
-         INSERT INTO audit_records (site_id, domain, start_url, source, status, health_score, \
-                                    checks_passed, checks_total, pages, audited_at) \
-         SELECT g.id, g.domain, g.start_url, c.source, c.status::text, c.health_score, \
+         INSERT INTO audit_records (site_id, crawl_id, domain, start_url, source, status, \
+                                    health_score, checks_passed, checks_total, pages, audited_at) \
+         SELECT g.id, c.id, g.domain, g.start_url, c.source, c.status::text, c.health_score, \
                 c.checks_passed, c.checks_total, \
                 (c.summary -> 'report_summary' ->> 'pages')::bigint, g.created_at \
          FROM gone g \
          LEFT JOIN LATERAL ( \
-           SELECT source, status, health_score, checks_passed, checks_total, summary \
+           SELECT id, source, status, health_score, checks_passed, checks_total, summary \
            FROM crawls WHERE site_id = g.id ORDER BY created_at DESC, id DESC LIMIT 1) c ON TRUE \
-         ON CONFLICT (site_id) DO NOTHING",
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?

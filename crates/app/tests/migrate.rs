@@ -350,3 +350,132 @@ async fn the_crawl_totals_start_from_the_finished_crawls() {
         .await
         .expect("drop test database");
 }
+
+/// 0037 rebuilds a record for each audit the cleanup already deleted, from the events it left:
+/// the domain and time from `audit_started`, the score from `audit_finished`. An audit whose
+/// crawl still exists, and a repeat that only joined one, get no row.
+#[tokio::test]
+async fn deleted_audits_are_rebuilt_from_their_events() {
+    let name = format!("codoseo_cli_test_{}", uuid::Uuid::new_v4().simple());
+    let mut admin = PgConnection::connect(&admin_url())
+        .await
+        .expect("connect to admin database");
+    admin
+        .execute(format!(r#"CREATE DATABASE "{name}""#).as_str())
+        .await
+        .expect("create test database");
+    let mut db_url = url::Url::parse(&admin_url()).expect("valid admin url");
+    db_url.set_path(&format!("/{name}"));
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(db_url.as_str())
+        .await
+        .expect("connect to test database");
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../store/migrations");
+    let all = sqlx::migrate::Migrator::new(dir.clone())
+        .await
+        .expect("read migrations");
+    let mut before = sqlx::migrate::Migrator::new(dir)
+        .await
+        .expect("read migrations");
+    before.migrations = before
+        .migrations
+        .iter()
+        .filter(|m| m.version < 37)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    before.run(&pool).await.expect("migrate to before 0037");
+
+    // An audit that still exists.
+    let site: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO sites (domain, start_url) VALUES ('live.test', 'https://live.test/') \
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert site");
+    let live: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO crawls (site_id, domain, trigger, priority) \
+         VALUES ($1, 'live.test', 'quick', 0) RETURNING id",
+    )
+    .bind(site)
+    .fetch_one(&pool)
+    .await
+    .expect("insert crawl");
+    let finished = uuid::Uuid::new_v4();
+    let unfinished = uuid::Uuid::new_v4();
+    for (kind, payload) in [
+        (
+            "audit_started",
+            serde_json::json!({"crawl_id": live, "domain": "live.test", "outcome": "started"}),
+        ),
+        (
+            "audit_started",
+            serde_json::json!({"crawl_id": finished, "domain": "gone.test", "outcome": "started"}),
+        ),
+        (
+            "audit_started",
+            serde_json::json!({"crawl_id": finished, "domain": "gone.test", "outcome": "joined"}),
+        ),
+        (
+            "audit_finished",
+            serde_json::json!({"crawl_id": finished, "score": 74, "source": "web"}),
+        ),
+        (
+            "audit_started",
+            serde_json::json!({
+                "crawl_id": unfinished, "domain": "agent.test", "outcome": "started",
+                "source": "agent",
+            }),
+        ),
+    ] {
+        sqlx::query("INSERT INTO events (kind, payload) VALUES ($1, $2)")
+            .bind(kind)
+            .bind(payload)
+            .execute(&pool)
+            .await
+            .expect("insert event");
+    }
+    all.run(&pool).await.expect("migrate to the newest");
+
+    type Row = (
+        String,
+        Option<uuid::Uuid>,
+        Option<String>,
+        Option<String>,
+        Option<i16>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT domain, crawl_id, source, status, health_score FROM audit_records ORDER BY domain",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read records");
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "agent.test".to_owned(),
+                Some(unfinished),
+                Some("agent".to_owned()),
+                None,
+                None
+            ),
+            (
+                "gone.test".to_owned(),
+                Some(finished),
+                Some("web".to_owned()),
+                Some("done".to_owned()),
+                Some(74)
+            ),
+        ]
+    );
+    pool.close().await;
+
+    admin
+        .execute(format!(r#"DROP DATABASE "{name}" WITH (FORCE)"#).as_str())
+        .await
+        .expect("drop test database");
+}
