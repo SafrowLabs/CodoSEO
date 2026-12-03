@@ -1,0 +1,108 @@
+# The rendered JavaScript sample: a headless browser and the render gateway, added to the cloud
+# stack. Use it together with compose.cloud.yml, in the same project:
+#
+#   docker compose -f deploy/compose.cloud.yml -f deploy/compose.render.yml up -d
+#
+# Without this file (or with CODOSEO_RENDER_CDP_URL empty) the feature is off: no sample is
+# queued and no page shows it. See docs/rendering.md before switching it on.
+#
+#   browser   headless Chromium (deploy/render-browser: chromedp/headless-shell pinned by digest,
+#             under a watchdog that restarts it when DevTools stops answering). It is on the
+#             `render` network only, which is internal: no route out, no route to the app or
+#             Postgres. Its one way out is the gateway's proxy.
+#   gateway   the app image in the `render-gateway` role. On both networks: its proxy listens
+#             on the render network only (alias `render-proxy`), its CDP relay on the app's
+#             network only (alias `render-relay`), so the worker reaches the browser through the
+#             relay and the browser reaches nothing but the proxy. Every connection the browser
+#             asks for is checked against the cloud address policy (CODOSEO_MODE=cloud) and
+#             CODOSEO_RENDER_DENY.
+#   web, worker   gain the three render variables (same values on both).
+#
+# Secrets: CODOSEO_RENDER_TOKEN (at least 32 characters, `openssl rand -hex 32`) is shared by
+# the gateway, the web app and the worker. It signs each page's proxy credential and is the
+# relay's bearer token.
+
+x-render-app-env: &render-app-env
+  CODOSEO_RENDER_CDP_URL: ${CODOSEO_RENDER_CDP_URL-ws://render-relay:9223}
+  CODOSEO_RENDER_TOKEN: ${CODOSEO_RENDER_TOKEN:?set CODOSEO_RENDER_TOKEN (openssl rand -hex 32)}
+  CODOSEO_RENDER_PROXY: http://render-proxy:3128
+
+services:
+  web:
+    environment: *render-app-env
+
+  worker:
+    environment: *render-app-env
+
+  browser:
+    build:
+      context: ./render-browser
+    image: codoseo-render-browser:local
+    restart: unless-stopped
+    environment:
+      RENDER_PROXY: http://render-proxy:3128
+    # One browser, one render at a time (CODOSEO_RENDER_CDP_SESSIONS=1 on the gateway).
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 512
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    shm_size: 64m
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - render
+    # The watchdog (the image's healthcheck probes the same endpoint) restarts the browser
+    # itself; `restart` covers the watchdog script dying.
+    stop_grace_period: 10s
+
+  gateway:
+    image: ${CODOSEO_IMAGE:-ghcr.io/safrowlabs/codoseo}:${CODOSEO_VERSION:-latest}
+    pull_policy: always
+    command: ["render-gateway"]
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 256
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      CODOSEO_MODE: cloud
+      BASE_URL: ${BASE_URL:?set BASE_URL (the public https URL)}
+      CODOSEO_RENDER_TOKEN: ${CODOSEO_RENDER_TOKEN}
+      CODOSEO_RENDER_CHROME: browser:9222
+      # Each listener resolves its own alias, which exists on one network only.
+      CODOSEO_RENDER_PROXY_BIND: render-proxy:3128
+      CODOSEO_RENDER_RELAY_BIND: render-relay:9223
+      CODOSEO_RENDER_CDP_SESSIONS: "1"
+      # The origin server's own public addresses (IPv4 and IPv6, ranges allowed), so a page
+      # can't reach this machine's other services through its public address.
+      CODOSEO_RENDER_DENY: ${CODOSEO_RENDER_DENY:-}
+      RUST_LOG: ${RUST_LOG:-}
+      CODOSEO_LOG_FORMAT: ${CODOSEO_LOG_FORMAT:-}
+    networks:
+      render:
+        aliases: [render-proxy]
+      default:
+        aliases: [render-relay]
+    depends_on:
+      - browser
+    # The image's healthcheck probes the web port, which this role doesn't serve.
+    healthcheck:
+      disable: true
+
+networks:
+  # No route out and none to the app's network (internal), and no address of the host's on it
+  # either (gateway mode isolated, Docker 28 or newer): otherwise the host's bridge address
+  # would answer the browser on every port the host listens on all interfaces.
+  render:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
