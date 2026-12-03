@@ -73,6 +73,8 @@ pub struct FakePage {
     pub child: Option<FakeChild>,
     /// A request with a URL of this many characters, after the requests.
     pub big_url: Option<usize>,
+    /// A child attaches (paused) just after the snapshot, as the render ends.
+    pub late_child: bool,
     /// A POST with a body of this many bytes (Chrome sends the body in the event).
     pub post_body: Option<usize>,
     /// A later navigation of the main frame to this URL, after the requests.
@@ -320,6 +322,9 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
                     })
                     .to_string();
                     out.push(reply(json!({ "result": { "type": "string", "value": snapshot } })));
+                    if p.page.late_child {
+                        out.push(attached(Some(SESSION), "LATE-SESSION", "LATE", "iframe", "https://late.test/"));
+                    }
                 }
             }
             _ => out.push(reply(json!({}))),

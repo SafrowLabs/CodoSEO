@@ -10,7 +10,8 @@
 //! - only with `Authorization: Bearer <relay token>` ([`Keys::verify_relay`], constant time):
 //!   otherwise 401;
 //!
-//! and at most [`RelayLimits::max_cdp_sessions`] DevTools sessions at once (409 past that);
+//! and at most [`RelayLimits::max_cdp_sessions`] DevTools sessions at once (with one, the
+//! default, a new authenticated session replaces the old one; with more, 409 past them);
 //! then the head goes on to the browser without the `Authorization` header and with
 //! `Host: localhost` (the DevTools server refuses other host names), and bytes flow both ways
 //! until either side closes or the connection idles for [`RelayLimits::idle`].
@@ -44,7 +45,8 @@ pub struct RelayLimits {
     pub max_head: usize,
     pub head_timeout: Duration,
     pub connect_timeout: Duration,
-    /// A CDP session with no message either way for this long ends.
+    /// A CDP session with no message either way for this long ends (the CDP client pings every
+    /// 15 seconds, so a live session never idles).
     pub idle: Duration,
 }
 
@@ -58,7 +60,7 @@ impl Default for RelayLimits {
             max_head: 8 * 1024,
             head_timeout: Duration::from_secs(2),
             connect_timeout: Duration::from_secs(5),
-            idle: Duration::from_secs(600),
+            idle: Duration::from_secs(60),
         }
     }
 }
@@ -71,6 +73,17 @@ pub struct Relay {
     limits: RelayLimits,
     admission: Arc<Admission>,
     cdp_sessions: Arc<tokio::sync::Semaphore>,
+    /// The newest DevTools session, to cut when another replaces it.
+    current: std::sync::Mutex<Option<CancellationToken>>,
+}
+
+/// TCP keepalive, so a peer that vanished without closing (a dead container) is noticed in
+/// about half a minute rather than never.
+fn keepalive(s: &TcpStream) {
+    let ka = socket2::TcpKeepalive::new().with_time(Duration::from_secs(15));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let ka = ka.with_interval(Duration::from_secs(5)).with_retries(3);
+    let _ = socket2::SockRef::from(s).set_tcp_keepalive(&ka);
 }
 
 fn answer(code: u16, reason: &str) -> Vec<u8> {
@@ -115,6 +128,7 @@ impl Relay {
             keys,
             browser,
             cdp_sessions: Arc::new(tokio::sync::Semaphore::new(limits.max_cdp_sessions)),
+            current: std::sync::Mutex::new(None),
             admission: Admission::new(Slots {
                 pre_auth: limits.max_pre_auth,
                 pre_auth_per_peer: limits.max_pre_auth_per_peer,
@@ -171,11 +185,40 @@ impl Relay {
             return;
         }
         // A DevTools session holds one of the few CDP slots for as long as it lasts.
-        let _cdp = if head.target.starts_with("/devtools/browser/") {
+        let devtools = head.target.starts_with("/devtools/browser/");
+        let _cdp = if devtools {
             match Arc::clone(&self.cdp_sessions).try_acquire_owned() {
                 Ok(p) => Some(p),
+                // With one session per browser, the newest authenticated one wins: the old one
+                // is cut (a worker that died without closing its socket can't lock its
+                // replacement out until the idle limit).
+                Err(_) if self.limits.max_cdp_sessions == 1 => {
+                    if let Some(old) = self
+                        .current
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                    {
+                        old.cancel();
+                    }
+                    let freed = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        Arc::clone(&self.cdp_sessions).acquire_owned(),
+                    )
+                    .await;
+                    match freed {
+                        Ok(Ok(p)) => {
+                            tracing::warn!(%peer, "render relay: a new session replaced the old one");
+                            Some(p)
+                        }
+                        _ => {
+                            let _ = client.write_all(&answer(409, "Conflict")).await;
+                            return;
+                        }
+                    }
+                }
                 Err(_) => {
-                    tracing::warn!(%peer, "render relay: the browser already has its session");
+                    tracing::warn!(%peer, "render relay: the browser already has its sessions");
                     let _ = client.write_all(&answer(409, "Conflict")).await;
                     return;
                 }
@@ -183,6 +226,10 @@ impl Relay {
         } else {
             None
         };
+        let cut = CancellationToken::new();
+        if devtools {
+            *self.current.lock().unwrap_or_else(|p| p.into_inner()) = Some(cut.clone());
+        }
         let upstream = tokio::time::timeout(
             self.limits.connect_timeout,
             TcpStream::connect(self.browser.as_str()),
@@ -212,6 +259,11 @@ impl Relay {
             deadline: None,
             budget: None,
         };
-        pipe(client, upstream, limits).await;
+        keepalive(&client);
+        keepalive(&upstream);
+        tokio::select! {
+            _ = pipe(client, upstream, limits) => {}
+            () = cut.cancelled() => {}
+        }
     }
 }

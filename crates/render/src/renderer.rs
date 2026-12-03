@@ -319,6 +319,16 @@ impl RenderError {
     }
 }
 
+/// Run in every new document of the page and of its out-of-process iframes, before their own
+/// scripts: takes away the two ways a page reaches a target its interception can't follow.
+/// Shared workers are not children of the page (page-level auto-attach never reaches them), and
+/// a popup is a page of its own. Both properties are made non-configurable, so the page can't
+/// put them back; anchors and forms aimed at a new window need a user gesture, which the
+/// popup blocker requires and a render never has.
+const LOCKDOWN: &str = "(() => { const lock = (k, v) => { try { Object.defineProperty(window, k, \
+    { value: v, writable: false, configurable: false }); } catch (e) {} }; \
+    lock('SharedWorker', undefined); lock('open', function () { return null; }); })();";
+
 /// How many times a page may answer a proxy challenge.
 const MAX_PROXY_AUTH: u32 = 400;
 /// Child targets (iframes, workers) one page may have running. Past this a new child is left
@@ -388,6 +398,8 @@ pub async fn render(cdp: &Cdp, opts: &RenderOptions) -> Result<Rendered, RenderE
             Duration::from_secs(5),
         )
         .await;
+    // The context is gone: its sessions with it.
+    cdp.release_held();
     if disposed.is_err() {
         // The context may live on (a page that keeps the browser too busy to answer): closing
         // the connection makes the browser dispose of every context it created. The caller
@@ -430,6 +442,15 @@ async fn adopt(cdp: &Cdp, session: &str, kind: &str) -> Result<bool, CdpError> {
         Err(CdpError::Protocol { .. }) if kind == "worker" => {}
         Err(CdpError::Protocol { .. }) => return Ok(false),
         Err(e) => return Err(e),
+    }
+    if kind == "iframe" {
+        let _ = cdp
+            .call(
+                s,
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": LOCKDOWN, "runImmediately": true }),
+            )
+            .await;
     }
     // Its own children (an iframe's iframes, a worker's workers), paused the same way. A
     // target without the domain simply has none.
@@ -495,6 +516,12 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         )
         .await?;
         cdp.call(s, "Page.enable", json!({})).await?;
+        cdp.call(
+            s,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": LOCKDOWN, "runImmediately": true }),
+        )
+        .await?;
         cdp.call(s, "Page.setLifecycleEventsEnabled", json!({ "enabled": true }))
             .await?;
         cdp.call(
@@ -653,7 +680,7 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             if !adopt(cdp, sid, kind).await? {
                                 // Can't be watched: left paused, never run.
                                 children.remove(sid);
-                                cdp.forget(Some(sid));
+                                cdp.hold(Some(sid));
                             }
                         }
                         "Target.detachedFromTarget" => {
@@ -685,6 +712,19 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                         "Page.javascriptDialogOpening" => {
                             cdp.call(on, "Page.handleJavaScriptDialog", json!({ "accept": false })).await?;
                         }
+                        // A window opened despite the lockdown and the popup blocker: any page
+                        // of this context but ours is closed.
+                        "Page.windowOpen" => {
+                            let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
+                            for t in targets["targetInfos"].as_array().into_iter().flatten().take(256) {
+                                if t["type"] == "page"
+                                    && t["browserContextId"].as_str() == Some(ctx)
+                                    && t["targetId"].as_str() != Some(target.as_str())
+                                {
+                                    cdp.send(None, "Target.closeTarget", json!({ "targetId": t["targetId"] })).await?;
+                                }
+                            }
+                        }
                         "Inspector.targetCrashed" if child.is_none() => return Err(RenderError::Crashed),
                         _ => {}
                     }
@@ -715,10 +755,12 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
         })
     }
     .await;
+    // Held, not forgotten: a child attaching between here and the context's disposal stays
+    // paused (its event goes nowhere and nobody lets it run) instead of running unwatched.
     for sid in children.keys() {
-        cdp.forget(Some(sid));
+        cdp.hold(Some(sid));
     }
-    cdp.forget(s);
+    cdp.hold(s);
     outcome
 }
 

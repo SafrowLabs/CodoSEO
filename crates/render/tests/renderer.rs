@@ -522,3 +522,17 @@ async fn a_request_with_a_large_body_is_read_without_it() {
     assert_eq!(decision(&chrome, "post").0, "Fetch.continueRequest");
     assert_eq!(r.stats.blocked, 0);
 }
+
+#[tokio::test]
+async fn a_child_attaching_as_the_render_ends_stays_paused() {
+    let mut page = html_page();
+    page.late_child = true;
+    let (chrome, r) = run(page, |_| {}).await;
+    r.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        calls_on(&chrome, "Runtime.runIfWaitingForDebugger", "LATE-SESSION"),
+        0
+    );
+    assert!(disposed(&chrome));
+}

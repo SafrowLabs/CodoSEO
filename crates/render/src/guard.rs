@@ -12,7 +12,7 @@
 //! | 3. Our own host | the host (lowercase, trailing dot and leading `www.` aside) is one of ours (`BASE_URL`'s) | `OwnHost` |
 //! | 4. Name | `localhost` or a name under `.localhost` | `Blocked` |
 //! | 5. IP literal | see step 7, for the literal itself (the URL parser reads `127.1`, `0x7f.0.0.1`, `2130706433` and `[::ffff:127.0.0.1]` as the addresses they are) | `Blocked` |
-//! | 6. Resolve | the lookup fails or takes longer than [`LOOKUP_TIMEOUT`] (the name is then refused for [`NEGATIVE_TTL`]), or waits that long for one of the page's [`MAX_LOOKUPS_PER_PAGE`] or all pages' [`MAX_LOOKUPS`] slots | `Lookup` |
+//! | 6. Resolve | waiting [`LOOKUP_TIMEOUT`] for one of the page's [`MAX_LOOKUPS_PER_PAGE`] slots and one of all pages' [`MAX_LOOKUPS`]; then the lookup fails or itself takes longer than [`LOOKUP_TIMEOUT`] (the name is then refused to that page, and only to it, for [`NEGATIVE_TTL`]) | `Lookup` |
 //! | 7. Every resolved address | in the cloud ([`AddressPolicy::Public`]): `codoseo_crawler::guard::is_blocked` (private, loopback, link-local and cloud metadata, CGNAT, documentation, multicast, reserved, and the IPv4 embedded in mapped, compatible, NAT64 and 6to4 IPv6); always: loopback, unspecified, and the addresses in `never` (the browser's, the gateway's own, and `CODOSEO_RENDER_DENY`, kept fresh by the gateway) | dropped from the answer |
 //! | 8. | no address is left | `Blocked` |
 //!
@@ -47,7 +47,8 @@ pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_LOOKUPS: usize = 128;
 /// Name lookups one page (one credential) may have running at once.
 pub const MAX_LOOKUPS_PER_PAGE: usize = 4;
-/// How long a name whose lookup timed out is refused without being looked up again.
+/// How long a name whose lookup timed out is refused to the page that asked, without being
+/// looked up again.
 pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
 /// Names remembered as timed out, at most.
 const MAX_NEGATIVE: usize = 4096;
@@ -208,19 +209,23 @@ impl<L: Lookup + Clone> Guard<L> {
     ///
     /// The lookup runs in a task of its own that holds a slot of the page's
     /// ([`MAX_LOOKUPS_PER_PAGE`]) and one of all pages' ([`MAX_LOOKUPS`]) until it is done, even
-    /// after [`LOOKUP_TIMEOUT`] gave up on it; a name that timed out is refused for
-    /// [`NEGATIVE_TTL`] without a new lookup. So a page that asks for many names in a zone whose
-    /// servers never answer holds at most its own few slots, and only fresh names cost anything.
+    /// after [`LOOKUP_TIMEOUT`] gave up on it. Its timeout starts once both slots are held, and
+    /// only a lookup that ran that whole time marks its name as timed out, for the asking page
+    /// alone, for [`NEGATIVE_TTL`]. So a page that asks for many names in a zone whose servers
+    /// never answer holds at most its own few slots and pays only for fresh names, and it can't
+    /// make a name (a CDN's, another customer's) fail for any other page.
     async fn resolve(&self, page: &str, name: &str) -> Result<Vec<IpAddr>, Refusal> {
-        let key = name.trim_end_matches('.').to_ascii_lowercase();
-        let now = tokio::time::Instant::now();
+        let name_key = name.trim_end_matches('.').to_ascii_lowercase();
+        // Per page: one page's slow names never make a name fail for another page.
+        let key = format!("{page}\n{name_key}");
         if lock(&self.timed_out)
             .get(&key)
-            .is_some_and(|until| *until > now)
+            .is_some_and(|until| *until > tokio::time::Instant::now())
         {
             return Err(Refusal::Lookup);
         }
-        let wait = now + LOOKUP_TIMEOUT;
+        // Waiting for a slot has its own limit; the lookup's starts once both are held.
+        let wait = tokio::time::Instant::now() + LOOKUP_TIMEOUT;
         let page_slots = {
             let mut map = lock(&self.per_page);
             if map.len() >= 4096 {
@@ -263,10 +268,11 @@ impl<L: Lookup + Clone> Guard<L> {
             drop(page_permit);
             r
         });
-        match tokio::time::timeout_at(wait, task).await {
+        match tokio::time::timeout(LOOKUP_TIMEOUT, task).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(Refusal::Lookup),
             Err(_) => {
+                // The lookup itself ran its whole time: remembered, for this page only.
                 let mut cache = lock(&self.timed_out);
                 if cache.len() >= MAX_NEGATIVE {
                     let now = tokio::time::Instant::now();
@@ -326,7 +332,12 @@ impl Cidr {
     pub fn parse(s: &str) -> Option<Cidr> {
         let s = s.trim();
         let (ip, prefix) = match s.split_once('/') {
-            Some((ip, p)) => (ip.parse::<IpAddr>().ok()?, Some(p.parse::<u8>().ok()?)),
+            Some((ip, p)) => {
+                if p.is_empty() || p.len() > 3 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                (ip.parse::<IpAddr>().ok()?, Some(p.parse::<u8>().ok()?))
+            }
             None => (s.parse::<IpAddr>().ok()?, None),
         };
         let max = if ip.is_ipv4() { 32 } else { 128 };
@@ -576,6 +587,8 @@ mod tests {
         assert!(c("2001:db8::/32").contains(ip("2001:db8:1::5")));
         assert!(!c("203.0.113.0/24").contains(ip("::ffff:203.0.113.7")));
         assert_eq!(Cidr::parse("1.2.3.4/33"), None);
+        assert_eq!(Cidr::parse("1.2.3.4/+8"), None);
+        assert_eq!(Cidr::parse("1.2.3.4/"), None);
         assert_eq!(Cidr::parse("nope"), None);
         assert_eq!(c("10.1.2.3/8"), c("10.0.0.0/8"));
         let denied = c("203.0.113.0/24");

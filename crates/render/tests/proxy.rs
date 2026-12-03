@@ -848,10 +848,11 @@ async fn hanging_lookups_are_capped_per_page_and_not_repeated() {
         *lookup.0.lock().unwrap(),
         codoseo_render::guard::MAX_LOOKUPS_PER_PAGE as u32 + 2
     );
-    // A name that timed out is refused at once for a while, without another lookup.
+    // A name whose lookup timed out is refused at once, for a while, to the page that asked,
+    // without another lookup.
     let started = std::time::Instant::now();
     assert_eq!(
-        guard.admit_for("third", "slow10.test:443", None).await,
+        guard.admit_for("other", "slow10.test:443", None).await,
         Err(codoseo_render::guard::Refusal::Lookup)
     );
     assert!(started.elapsed() < Duration::from_millis(100));
@@ -929,4 +930,77 @@ async fn an_answer_with_many_headers_comes_through() {
         &answer[..answer.len().min(200)]
     );
     assert!(answer.contains("X-H99: v"));
+}
+
+/// Names starting `slow` never resolve; any other resolves to the public test address.
+#[derive(Clone, Default)]
+struct MixedLookup(Arc<Mutex<Vec<String>>>);
+
+impl Lookup for MixedLookup {
+    fn lookup(
+        &self,
+        host: &str,
+    ) -> impl std::future::Future<Output = io::Result<Vec<IpAddr>>> + Send {
+        self.0.lock().unwrap().push(host.to_owned());
+        let slow = host.starts_with("slow");
+        async move {
+            if slow {
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![PUBLIC.parse().unwrap()])
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_can_not_make_a_name_fail_for_other_pages() {
+    let lookup = MixedLookup::default();
+    let guard = Arc::new(Guard::new(
+        GuardConfig::new(AddressPolicy::Public, None, Vec::new()),
+        lookup.clone(),
+    ));
+    // A hostile page holds its slots with names it controls...
+    let holders: Vec<_> = (0..codoseo_render::guard::MAX_LOOKUPS_PER_PAGE)
+        .map(|i| {
+            let g = Arc::clone(&guard);
+            tokio::spawn(async move {
+                g.admit_for("evil", &format!("slow{i}.test:443"), None)
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // ...then asks for a victim's name: it waits for a slot and gives up, never looked up.
+    assert_eq!(
+        guard.admit_for("evil", "victim.test:443", None).await,
+        Err(codoseo_render::guard::Refusal::Lookup)
+    );
+    assert!(!lookup.0.lock().unwrap().contains(&"victim.test".to_owned()));
+    // Another page gets the victim's name at once.
+    assert!(
+        guard
+            .admit_for("good", "victim.test:443", None)
+            .await
+            .is_ok()
+    );
+    for h in holders {
+        assert_eq!(
+            h.await.unwrap(),
+            Err(codoseo_render::guard::Refusal::Lookup)
+        );
+    }
+    // The slow names are remembered for the page that asked, not for others.
+    let before = lookup.0.lock().unwrap().len();
+    assert_eq!(
+        guard
+            .admit_for("evil-2", "slow0.test:443", None)
+            .await
+            .err(),
+        Some(codoseo_render::guard::Refusal::Lookup)
+    );
+    assert_eq!(
+        lookup.0.lock().unwrap().len(),
+        before + 1,
+        "looked up anew for another page"
+    );
 }

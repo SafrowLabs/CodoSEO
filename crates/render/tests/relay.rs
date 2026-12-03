@@ -172,23 +172,62 @@ async fn clients_that_never_send_a_head_cannot_lock_the_worker_out() {
 }
 
 #[tokio::test]
-async fn one_devtools_session_at_a_time_by_default() {
+async fn a_new_session_replaces_a_silent_stale_one() {
     let chrome = FakeChrome::start(FakePage::default()).await;
     let (addr, keys, _stop) = relay(&chrome).await;
     let base = Url::parse(&format!("ws://{addr}")).unwrap();
-    let first = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
+    // The first session goes silent (as a worker that died without closing its socket).
+    let stale = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
         .await
         .unwrap();
-    let second = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5)).await;
+    let started = std::time::Instant::now();
+    let fresh = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
+        .await
+        .expect("the newest session wins");
+    assert!(started.elapsed() < Duration::from_secs(3));
     assert!(
-        second.is_err(),
-        "a second session is refused while the first lasts"
+        fresh
+            .call(None, "Target.createBrowserContext", json!({}))
+            .await
+            .is_ok()
     );
-    drop(first);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The stale one was cut.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        stale
+            .call(None, "Target.createBrowserContext", json!({}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn past_several_sessions_a_new_one_is_refused() {
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let keys = Keys::from_secret(SECRET).unwrap();
+    let r = Arc::new(Relay::new(
+        keys.clone(),
+        chrome.addr.to_string(),
+        RelayLimits {
+            max_cdp_sessions: 2,
+            ..RelayLimits::default()
+        },
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    tokio::spawn(r.serve(listener, stop.clone()));
+    let _guard = stop.drop_guard();
+    let base = Url::parse(&format!("ws://{addr}")).unwrap();
+    let _a = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    let _b = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
+        .await
+        .unwrap();
     assert!(
         Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(5))
             .await
-            .is_ok()
+            .is_err()
     );
 }

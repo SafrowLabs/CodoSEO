@@ -50,6 +50,8 @@ pub const MAX_LARGE_EVENT_BYTES: usize = 4 * 1024 * 1024;
 pub const EVENT_QUEUE: usize = 1024;
 /// Bytes of events (as received) queued per queue.
 pub const MAX_QUEUE_BYTES: usize = 32 * 1024 * 1024;
+/// How often the client pings the browser (through the relay).
+pub const PING_EVERY: Duration = Duration::from_secs(15);
 /// Commands waiting for a reply at once.
 pub const MAX_PENDING: usize = 256;
 /// Largest `/json/version` answer read.
@@ -101,6 +103,11 @@ struct Route {
 struct Shared {
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>,
     routes: Mutex<HashMap<String, Route>>,
+    /// Sessions routed to [`Shared::sink`] until their context is disposed.
+    held: Mutex<Vec<String>>,
+    /// A queue nobody reads: events routed to it are dropped, and a target attached paused on
+    /// it stays paused (the reader lets run only targets of sessions no route takes).
+    sink: Route,
     closed: AtomicBool,
 }
 
@@ -285,11 +292,31 @@ impl Cdp {
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
             routes: Mutex::new(HashMap::new()),
+            held: Mutex::new(Vec::new()),
+            sink: {
+                let (tx, _) = mpsc::channel(1);
+                Route {
+                    tx,
+                    overflowed: Arc::new(AtomicBool::new(true)),
+                    bytes: Arc::new(AtomicUsize::new(0)),
+                }
+            },
             closed: AtomicBool::new(false),
         });
         let (out, mut out_rx) = mpsc::channel::<Message>(64);
         let writer = tokio::spawn(async move {
-            while let Some(m) = out_rx.recv().await {
+            // A ping every PING_EVERY keeps a quiet session alive through the relay, whose idle
+            // limit ends sessions a dead worker left behind.
+            let mut ping = tokio::time::interval(PING_EVERY);
+            ping.tick().await;
+            loop {
+                let m = tokio::select! {
+                    m = out_rx.recv() => match m {
+                        Some(m) => m,
+                        None => return,
+                    },
+                    _ = ping.tick() => Message::Ping(Vec::new().into()),
+                };
                 if sink.send(m).await.is_err() {
                     return;
                 }
@@ -326,12 +353,11 @@ impl Cdp {
                         if let Some(s) = session {
                             msg["sessionId"] = Value::String(s);
                         }
-                        if reader_out
-                            .send(Message::text(msg.to_string()))
-                            .await
-                            .is_err()
-                        {
-                            break;
+                        // Never waits: if the command can't be queued (the browser stopped
+                        // reading), the connection is given up.
+                        if reader_out.try_send(Message::text(msg.to_string())).is_err() {
+                            close(&reader_shared);
+                            return;
                         }
                     }
                 }
@@ -389,6 +415,26 @@ impl Cdp {
         q
     }
 
+    /// Routes `session` to a sink until [`Cdp::release_held`]: its events are dropped, and a
+    /// target attaching on it stays paused.
+    pub fn hold(&self, session: Option<&str>) {
+        let key = session_key(session);
+        lock(&self.shared.routes).insert(key.clone(), self.shared.sink.clone());
+        let mut held = lock(&self.shared.held);
+        if held.len() < 4096 {
+            held.push(key);
+        }
+    }
+
+    /// Forgets every held session (after their context was disposed).
+    pub fn release_held(&self) {
+        let held: Vec<String> = lock(&self.shared.held).drain(..).collect();
+        let mut routes = lock(&self.shared.routes);
+        for k in held {
+            routes.remove(&k);
+        }
+    }
+
     /// Stops routing `session`'s events.
     pub fn forget(&self, session: Option<&str>) {
         lock(&self.shared.routes).remove(&session_key(session));
@@ -402,10 +448,24 @@ impl Cdp {
         method: &str,
         params: Value,
     ) -> Result<(), CdpError> {
-        self.out
-            .send(self.command(session, method, params))
+        self.queue_command(self.command(session, method, params))
             .await
-            .map_err(|_| CdpError::Closed)
+    }
+
+    /// Queues a message within [`Cdp::call_timeout`]; past it (the browser stopped reading and
+    /// everything backed up) the connection is closed.
+    async fn queue_command(&self, m: Message) -> Result<(), CdpError> {
+        if self.is_closed() {
+            return Err(CdpError::Closed);
+        }
+        match tokio::time::timeout(self.call_timeout, self.out.send(m)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(CdpError::Closed),
+            Err(_) => {
+                self.close();
+                Err(CdpError::Timeout("sending".into()))
+            }
+        }
     }
 
     /// [`Cdp::send`] from where nothing can wait (a render dropped half-way): if the command
@@ -472,9 +532,9 @@ impl Cdp {
         if let Some(s) = session {
             msg["sessionId"] = Value::String(s.to_owned());
         }
-        if self.out.send(Message::text(msg.to_string())).await.is_err() {
+        if let Err(e) = self.queue_command(Message::text(msg.to_string())).await {
             lock(&self.shared.pending).remove(&id);
-            return Err(CdpError::Closed);
+            return Err(e);
         }
         let result = tokio::time::timeout(timeout, rx).await;
         match result {
@@ -693,4 +753,39 @@ fn close(shared: &Shared) {
         let _ = tx.send(Err(CdpError::Closed));
     }
     lock(&shared.routes).clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    #[tokio::test]
+    async fn a_browser_that_stops_reading_closes_the_connection_instead_of_hanging() {
+        // The other end never reads: once the pipe is full, nothing more can be sent.
+        let (ours, _theirs) = tokio::io::duplex(256);
+        let ws = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
+        let mut cdp = Cdp::from_stream(ws);
+        cdp.call_timeout = Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let mut failed = None;
+        for _ in 0..1000 {
+            if let Err(e) = cdp
+                .send(None, "Page.enable", json!({ "pad": "x".repeat(100) }))
+                .await
+            {
+                failed = Some(e);
+                break;
+            }
+        }
+        assert!(failed.is_some(), "a send gave up");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(cdp.is_closed());
+        // And a call fails at once rather than waiting.
+        assert!(matches!(
+            cdp.call(None, "Page.enable", json!({})).await,
+            Err(CdpError::Closed)
+        ));
+    }
 }

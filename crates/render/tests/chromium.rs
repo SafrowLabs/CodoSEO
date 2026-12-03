@@ -201,6 +201,24 @@ window.open("http://site.test/popup-target");
 window.addEventListener("load", () => setTimeout(() => { location = "/private/next"; }, 100));
 </script></body></html>"#;
 
+/// Workers that make one allowed and one disallowed request each, and a popup the browser's
+/// popup blocker would otherwise stop (the test browser runs with it off).
+const WORKERS_PAGE: &str = r#"<!doctype html><html><head><title>workers</title></head><body>
+<p>workers page</p>
+<script>
+navigator.serviceWorker.register("/sw2.js").catch(() => {});
+new SharedWorker("/shared.js");
+window.open("http://site.test/popup-target");
+const a = document.createElement("a"); a.href = "/popup-anchor"; a.target = "_blank";
+document.body.appendChild(a); a.click();
+</script></body></html>"#;
+
+const SW2_JS: &str = r#"fetch("/sw-allowed").catch(() => {});
+fetch("/private/sw-denied").catch(() => {});"#;
+
+const SHARED_JS: &str = r#"fetch("/shared-allowed").catch(() => {});
+fetch("/private/shared-denied").catch(() => {});"#;
+
 const WORKER_JS: &str = r#"fetch("/private/from-worker").catch(() => {});"#;
 
 const SW_JS: &str = r#"self.addEventListener("install", () => { fetch("/private/from-sw").catch(() => {}); });
@@ -283,6 +301,24 @@ async fn site(secret: u16) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
                         WORKER_JS.to_owned(),
                     ),
                     "/sw.js" => ("200 OK", String::new(), "text/javascript", SW_JS.to_owned()),
+                    "/workers" => (
+                        "200 OK",
+                        String::new(),
+                        "text/html",
+                        WORKERS_PAGE.to_owned(),
+                    ),
+                    "/sw2.js" => (
+                        "200 OK",
+                        String::new(),
+                        "text/javascript",
+                        SW2_JS.to_owned(),
+                    ),
+                    "/shared.js" => (
+                        "200 OK",
+                        String::new(),
+                        "text/javascript",
+                        SHARED_JS.to_owned(),
+                    ),
                     "/keepalive" => (
                         "200 OK",
                         String::new(),
@@ -395,6 +431,8 @@ async fn browser(proxy: SocketAddr) -> Option<Browser> {
             "--js-flags=--max-old-space-size=256",
             // Service workers need a secure origin; the test site is plain http.
             "--unsafely-treat-insecure-origin-as-secure=http://site.test",
+            // Popups open, so the test shows what happens to them without the blocker's help.
+            "--disable-popup-blocking",
             "about:blank",
         ])
         .stdout(Stdio::null())
@@ -894,4 +932,57 @@ async fn a_large_post_body_goes_through() {
         r.as_ref().map(|r| r.stats)
     );
     assert!(paths.contains(&"/echo".to_owned()), "{paths:?}");
+}
+
+/// A service worker's requests get the page's rules: its script loads, its allowed fetch
+/// reaches the site, its disallowed one never does and is counted. A shared worker can't be
+/// made and a popup can't open (the popup blocker is off here), so neither makes a request.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn service_and_shared_workers_and_popups_are_policed() {
+    let Some(rig) = rig().await else { return };
+    let mut opts = rig.options("http://site.test/workers", "workers");
+    opts.site = SiteRequests::new(
+        &Access::default(),
+        AccessScope::new(&opts.url, false),
+        Some(RobotsRules::parse(
+            b"User-agent: *\nDisallow: /private/\n",
+            "CodoSEObot",
+        )),
+    );
+    let r = render(&rig.cdp, &opts).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let paths: Vec<String> = rig
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.path.clone())
+        .collect();
+    eprintln!("site saw: {paths:?}");
+    eprintln!("outcome: {:?}", r.as_ref().map(|r| r.stats));
+    let r = r.expect("rendered");
+    // The service worker is attached through the page: its script and its allowed fetch reach
+    // the site, its disallowed fetch is failed (counted in `blocked`).
+    for p in ["/sw2.js", "/sw-allowed"] {
+        assert!(paths.contains(&p.to_owned()), "{p} missing: {paths:?}");
+    }
+    for p in &paths {
+        assert!(
+            !p.starts_with("/private/"),
+            "robots.txt was not kept for {p}"
+        );
+    }
+    // Shared workers are no children of the page, so the page can't make one at all.
+    assert!(!paths.iter().any(|p| p.starts_with("/shared")), "{paths:?}");
+    // Nor can it open a window (the popup blocker is off in this browser).
+    assert!(
+        !paths.contains(&"/popup-target".to_owned()),
+        "the popup made a request"
+    );
+    assert!(
+        !paths.contains(&"/popup-anchor".to_owned()),
+        "a popup through a link made a request"
+    );
+    assert!(r.stats.blocked >= 1, "{:?}", r.stats);
 }
