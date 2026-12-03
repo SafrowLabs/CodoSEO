@@ -1,6 +1,6 @@
 //! The four no-key tools (cloud only): a free quick audit of any public site, its results, and
-//! `start_monitoring`, which turns an audit into monitored site once the user confirms by
-//! email. They are what a claude.ai or ChatGPT connector sees, since those connect without an
+//! `start_monitoring`, which hands back a link where the user asks to have a site monitored
+//! and confirms by email. They are what a claude.ai or ChatGPT connector sees, since those connect without an
 //! API key. Each is a thin layer over [`AnonBackend`].
 //!
 //! `quick_audit` does the waiting here, like the local `audit_site`: it starts the audit, looks
@@ -60,12 +60,12 @@ pub trait AnonBackend: CloudBackend {
         offset: Option<u32>,
     ) -> impl Future<Output = Result<AuditIssueUrls, String>> + Send;
 
-    /// Emails `email` a link that, once opened and confirmed, starts monitoring `url`.
+    /// A link for the user to open, where they ask for the email that starts monitoring `url`.
+    /// Sends nothing itself.
     fn start_monitoring(
         &self,
         who: &Self::Anon,
         url: &str,
-        email: &str,
     ) -> impl Future<Output = Result<MonitoringRequested, String>> + Send;
 }
 
@@ -97,8 +97,6 @@ struct AuditIssueUrlsArgs {
 struct StartMonitoringArgs {
     /// The site to monitor: a domain like "example.com" or a full address. Public sites only.
     url: String,
-    /// The email address of the person who owns the site. The confirmation link goes here.
-    email: String,
 }
 
 #[tool_router(router = anon_router, vis = "pub(super)")]
@@ -205,28 +203,27 @@ impl<B: AnonBackend> CloudMcp<B> {
     }
 
     #[tool(
-        description = "Start free weekly monitoring of a site for its owner. Sends the owner's \
-            email address a confirmation link; when they open it and press the button, \
+        description = "Start free weekly monitoring of a site for its owner. Returns a link; \
+            give it to the user and ask them to open it. On that page they enter their own \
+            email address and CodoSEO emails them a confirmation link. When they confirm, \
             CodoSEO starts weekly monitoring on their free CodoSEO account (one is created if \
             they don't have one), crawls the site (up to 500 pages) now, emails them when \
             something important breaks, and shows them an API key once to connect you with \
-            their own data. Nothing starts until they confirm. Ask the user for their email \
-            address first and never invent one; use the address of the person who owns the \
-            site.",
+            their own data. This tool sends no email and starts nothing by itself.",
         annotations(
             title = "Start monitoring a site",
-            read_only_hint = false,
-            idempotent_hint = false,
+            read_only_hint = true,
+            idempotent_hint = true,
             destructive_hint = false,
-            open_world_hint = true
+            open_world_hint = false
         )
     )]
     async fn start_monitoring(
         &self,
-        Parameters(StartMonitoringArgs { url, email }): Parameters<StartMonitoringArgs>,
+        Parameters(StartMonitoringArgs { url }): Parameters<StartMonitoringArgs>,
         Extension(parts): Extension<Parts>,
     ) -> Result<String, String> {
         let who = self.anon(&parts)?;
-        to_json(&self.backend.start_monitoring(who, &url, &email).await?)
+        to_json(&self.backend.start_monitoring(who, &url).await?)
     }
 }

@@ -288,11 +288,10 @@ impl AnonBackend for AgentBackend {
         &self,
         who: &AnonCaller,
         url: &str,
-        email: &str,
     ) -> Result<MonitoringRequested, String> {
         anon(
             AnonService::new(&self.state)
-                .start_monitoring(who, url, email)
+                .start_monitoring(who, url)
                 .await,
         )
     }
