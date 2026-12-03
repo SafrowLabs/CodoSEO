@@ -3,7 +3,6 @@
 //! and the finished sample (finding counts, the comparison, failed pages) on paid plans; the
 //! Rendered tab on sampled pages only.
 
-#[allow(dead_code)]
 mod support;
 
 use codoseo_core::plan::Plan;
