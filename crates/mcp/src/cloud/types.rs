@@ -683,13 +683,15 @@ pub struct AuditIssueUrls {
     pub next_offset: Option<u32>,
 }
 
-/// `start_monitoring`: the confirmation email is on its way. The same answer whether or not the
-/// address already has an account.
+/// `start_monitoring`: a link for the user to open. The tool sends no email itself; the user
+/// asks for the confirmation email on the page behind the link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitoringRequested {
-    /// Always `confirmation_sent`.
+    /// Always `open_link`.
     pub status: String,
     pub domain: String,
+    /// The page the user must open to enter their email and confirm.
+    pub link: String,
     /// What to tell the user.
     pub message: String,
 }
@@ -730,7 +732,7 @@ mod tests {
             more_failing_checks: 0,
             report_url: format!("https://codoseo.com/audit/{}", Uuid::new_v4()),
             note: "To keep monitoring example.com weekly and get an email when something \
-                   breaks, call start_monitoring with this site's URL and the user's email."
+                   breaks, call start_monitoring with this site's URL."
                 .to_owned(),
         }
     }

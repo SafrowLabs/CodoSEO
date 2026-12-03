@@ -1,4 +1,6 @@
-//! M8 T4: `start_monitoring` end to end. The no-key MCP tool emails a link; opening it (GET)
+//! M8 T4: `start_monitoring` end to end. The no-key MCP tool sends nothing: it hands back a link
+//! to a form where the person types their own address (behind Turnstile and the email caps), and
+//! that form emails the confirmation link. Opening the emailed link (GET)
 //! shows a confirm page and changes nothing; pressing the button (POST) creates or reuses the
 //! account, adds the weekly site with its first crawl and default alert rules, mints one API
 //! key shown once, and starts a session. Plus the email caps and the guards.
@@ -27,14 +29,24 @@ async fn count(app: &TestApp, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(app.pool()).await.unwrap()
 }
 
-/// Asks for monitoring and returns the tool's JSON.
-async fn request(app: &TestApp, email: &str) -> Value {
-    client(app)
-        .call_ok(
-            "start_monitoring",
-            json!({"url": "https://example.com/blog", "email": email}),
-        )
-        .await
+fn form(email: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("url", "https://example.com/blog")
+        .append_pair("email", email)
+        .finish()
+}
+
+/// Submits the form the tool's link opens, as the person would.
+async fn submit(app: &TestApp, email: &str) -> TestResponse {
+    app.post("/monitoring/request", &form(email), None).await
+}
+
+/// Asks for the confirmation email and expects it to be sent.
+async fn request(app: &TestApp, email: &str) -> TestResponse {
+    let res = submit(app, email).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert!(res.body.contains("Check your email"), "{}", res.body);
+    res
 }
 
 /// The path of the confirmation link in the last email sent to `to`.
@@ -60,17 +72,107 @@ fn key_in(res: &TestResponse) -> String {
 }
 
 #[tokio::test]
-async fn the_tool_emails_a_confirmation_link_and_stores_only_its_hash() {
+async fn the_tool_sends_no_email_and_hands_back_a_link_to_the_form() {
     let app = cloud().await;
-    let answer = request(&app, "Owner@Example.org").await;
-    assert_eq!(answer["status"], "confirmation_sent");
-    assert_eq!(answer["domain"], DOMAIN);
+    // An older client may still pass an address: it is ignored, never mailed.
+    for args in [
+        json!({"url": "https://example.com/blog"}),
+        json!({"url": "https://example.com/blog", "email": "victim@example.org"}),
+    ] {
+        let answer = client(&app).call_ok("start_monitoring", args).await;
+        assert_eq!(answer["status"], "open_link");
+        assert_eq!(answer["domain"], DOMAIN);
+        assert_eq!(
+            answer["link"],
+            "https://codoseo.com/monitoring/request?url=https%3A%2F%2Fexample.com%2Fblog"
+        );
+        assert!(!answer.to_string().contains("victim@example.org"));
+    }
+    assert_eq!(mails(&app), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM login_tokens").await, 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM events").await, 0);
+
+    // The link opens a form for that site; opening it changes nothing.
+    let page = app
+        .get(
+            "/monitoring/request?url=https%3A%2F%2Fexample.com%2Fblog",
+            None,
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Monitor example.com?"), "{}", page.body);
     assert!(
-        answer["message"]
-            .as_str()
-            .unwrap()
-            .contains("Owner@Example.org")
+        page.body
+            .contains(r#"name="url" value="https://example.com/blog""#),
+        "{}",
+        page.body
     );
+    assert_eq!(page.header("cache-control"), Some("no-store"));
+    assert_eq!(mails(&app), 0);
+    // A private or malformed site is refused before any form shows.
+    for bad in ["", "http://localhost/", "not a url"] {
+        let q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("url", bad)
+            .finish();
+        let res = app.get(&format!("/monitoring/request?{q}"), None).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn the_form_is_gated_by_turnstile_when_it_is_configured() {
+    use axum::routing::post;
+    async fn verify(
+        axum::Form(form): axum::Form<std::collections::HashMap<String, String>>,
+    ) -> axum::Json<Value> {
+        let ok = form.get("response").map(String::as_str) == Some("good");
+        axum::Json(json!({ "success": ok, "action": "monitor", "hostname": "codoseo.com" }))
+    }
+    let server =
+        codoseo_testkit::TestServer::start(axum::Router::new().route("/verify", post(verify)))
+            .await;
+    let app = TestApp::with_config(cloud_config_with(&[
+        ("TURNSTILE_SITE_KEY", "site-key-123"),
+        ("TURNSTILE_SECRET", "shh-secret"),
+        ("TURNSTILE_VERIFY_URL", &format!("{}/verify", server.base())),
+    ]))
+    .await;
+    let page = app.get("/monitoring/request?url=example.com", None).await;
+    assert!(
+        page.body
+            .contains(r#"data-sitekey="site-key-123" data-action="monitor""#),
+        "{}",
+        page.body
+    );
+    for token in ["", "&cf-turnstile-response=forged"] {
+        let res = app
+            .post(
+                "/monitoring/request",
+                &format!("{}{token}", form("owner@example.org")),
+                None,
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{token}");
+        assert!(res.body.contains("human"), "{}", res.body);
+    }
+    assert_eq!(mails(&app), 0, "no email without a pass");
+    assert_eq!(count(&app, "SELECT count(*) FROM login_tokens").await, 0);
+    let res = app
+        .post(
+            "/monitoring/request",
+            &format!("{}&cf-turnstile-response=good", form("owner@example.org")),
+            None,
+        )
+        .await;
+    assert!(res.body.contains("Check your email"), "{}", res.body);
+    assert_eq!(mails(&app), 1);
+}
+
+#[tokio::test]
+async fn the_form_emails_a_confirmation_link_and_stores_only_its_hash() {
+    let app = cloud().await;
+    let res = request(&app, "Owner@Example.org").await;
+    assert!(res.body.contains("Owner@Example.org"), "{}", res.body);
 
     let (to, subject, text) = {
         let mail = app.mail.lock().unwrap();
@@ -584,10 +686,9 @@ async fn the_answer_is_the_same_whether_or_not_the_address_has_an_account() {
     app.login("known@example.org").await;
     let known = request(&app, "known@example.org").await;
     let unknown = request(&app, "stranger@example.org").await;
-    let normalise = |v: &Value, addr: &str| v.to_string().replace(addr, "ADDRESS");
     assert_eq!(
-        normalise(&known, "known@example.org"),
-        normalise(&unknown, "stranger@example.org")
+        known.body.replace("known@example.org", "ADDRESS"),
+        unknown.body.replace("stranger@example.org", "ADDRESS")
     );
     assert_eq!(mails(&app), 2);
 }
@@ -597,7 +698,6 @@ async fn the_answer_is_the_same_whether_or_not_the_address_has_an_account() {
 #[tokio::test]
 async fn bad_and_throwaway_addresses_get_no_email() {
     let app = cloud().await;
-    let c = client(&app);
     for (email, expect) in [
         ("not an email", "email address"),
         ("a@@example.org", "email address"),
@@ -605,13 +705,9 @@ async fn bad_and_throwaway_addresses_get_no_email() {
         ("someone@mailinator.com", "permanent email"),
         ("someone@sub.guerrillamail.com", "permanent email"),
     ] {
-        let err = c
-            .call_err(
-                "start_monitoring",
-                json!({"url": "example.com", "email": email}),
-            )
-            .await;
-        assert!(err.contains(expect), "{email}: {err}");
+        let res = submit(&app, email).await;
+        assert!(res.body.contains(expect), "{email}: {}", res.body);
+        assert!(!res.body.contains("Check your email"), "{email}");
     }
     assert_eq!(mails(&app), 0);
     assert_eq!(count(&app, "SELECT count(*) FROM login_tokens").await, 0);
@@ -624,17 +720,13 @@ async fn an_address_gets_two_emails_an_hour_whoever_asks() {
         request(&app, "victim@example.org").await;
     }
     // Spelling variants are the same address.
-    let c = client(&app);
     for variant in ["victim@example.org", "VICTIM+x@Example.org"] {
-        let err = c
-            .call_err(
-                "start_monitoring",
-                json!({"url": "example.com", "email": variant}),
-            )
-            .await;
+        let res = submit(&app, variant).await;
+        assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS, "{variant}");
         assert!(
-            err.contains("several emails to that address"),
-            "{variant}: {err}"
+            res.body.contains("several emails to that address"),
+            "{variant}: {}",
+            res.body
         );
     }
     assert_eq!(mails(&app), 2);
@@ -649,44 +741,34 @@ async fn an_address_gets_two_emails_an_hour_whoever_asks() {
 }
 
 #[tokio::test]
-async fn a_direct_client_is_capped_per_ip_and_a_connector_is_not() {
+async fn a_visitor_is_capped_per_ip_whatever_user_agent_it_sends() {
     let app = cloud().await;
-    let ip = "203.0.113.9";
-    let direct = Client::new(&app, Duration::ZERO, Some(DIRECT_UA)).with_ip(ip);
+    let from = |ip: &'static str, n: usize, agent: &'static str| {
+        let app = &app;
+        async move {
+            app.post_with_headers(
+                "/monitoring/request",
+                &form(&format!("p{n}@example.org")),
+                None,
+                &[("cf-connecting-ip", ip), ("user-agent", agent)],
+            )
+            .await
+        }
+    };
     for n in 0..3 {
-        direct
-            .call_ok(
-                "start_monitoring",
-                json!({"url": "example.com", "email": format!("p{n}@example.org")}),
-            )
-            .await;
+        let res = from("203.0.113.9", n, DIRECT_UA).await;
+        assert!(res.body.contains("Check your email"), "{}", res.body);
     }
-    let err = direct
-        .call_err(
-            "start_monitoring",
-            json!({"url": "example.com", "email": "p9@example.org"}),
-        )
-        .await;
-    assert!(err.contains("This client has asked for several"), "{err}");
-    // Another address is its own client.
-    Client::new(&app, Duration::ZERO, Some(DIRECT_UA))
-        .with_ip("203.0.113.10")
-        .call_ok(
-            "start_monitoring",
-            json!({"url": "example.com", "email": "p9@example.org"}),
-        )
-        .await;
-    // A hosted connector from the capped address is not capped per client.
-    let shared = Client::new(&app, Duration::ZERO, Some(SHARED_UA)).with_ip(ip);
-    for n in 0..5 {
-        shared
-            .call_ok(
-                "start_monitoring",
-                json!({"url": "example.com", "email": format!("q{n}@example.org")}),
-            )
-            .await;
+    // A hosted connector's User-Agent buys nothing here: the cap is the visitor's address.
+    for agent in [DIRECT_UA, SHARED_UA] {
+        let res = from("203.0.113.9", 9, agent).await;
+        assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(res.body.contains("from your connection"), "{}", res.body);
     }
-    assert_eq!(mails(&app), 9);
+    // Another address is its own visitor.
+    let res = from("203.0.113.10", 9, DIRECT_UA).await;
+    assert!(res.body.contains("Check your email"), "{}", res.body);
+    assert_eq!(mails(&app), 4);
 }
 
 #[tokio::test]
@@ -700,35 +782,38 @@ async fn the_daily_email_cap_stops_everyone_and_an_eighth_of_it_is_the_hourly_ca
             .await
             .unwrap();
     }
-    let err = client(&app)
-        .call_err(
-            "start_monitoring",
-            json!({"url": "example.com", "email": "c@example.org"}),
-        )
-        .await;
-    assert!(err.contains("all the monitoring emails"), "{err}");
+    let res = submit(&app, "c@example.org").await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        res.body.contains("send more of these emails"),
+        "{}",
+        res.body
+    );
     assert_eq!(mails(&app), 2);
 
-    // 32 a day is 4 an hour; twelve at once get four, and the rest hear it is the hour's cap.
+    // 32 a day is 4 an hour; twelve at once get four, and the rest are refused.
     let app = TestApp::with_config(cloud_config_with(&[("MCP_ANON_DAILY_EMAILS", "32")])).await;
-    let c = client(&app);
     let emails: Vec<String> = (0..12).map(|n| format!("p{n}@example.org")).collect();
-    let results = futures_util::future::join_all(emails.iter().map(|e| {
-        c.call(
-            "start_monitoring",
-            json!({"url": "example.com", "email": e}),
-        )
-    }))
-    .await;
-    assert_eq!(results.iter().filter(|(is_error, _)| !is_error).count(), 4);
+    let results = futures_util::future::join_all(emails.iter().map(|e| submit(&app, e))).await;
+    let sent = |r: &&TestResponse| r.body.contains("Check your email");
+    assert_eq!(results.iter().filter(sent).count(), 4);
     assert!(
         results
             .iter()
-            .filter(|(is_error, _)| *is_error)
-            .all(|(_, text)| text.contains("this hour")),
-        "{results:?}"
+            .filter(|r| !sent(r))
+            .all(|r| r.body.contains("send more of these emails")),
     );
     assert_eq!(mails(&app), 4);
+
+    // Zero switches the email off altogether.
+    let app = TestApp::with_config(cloud_config_with(&[("MCP_ANON_DAILY_EMAILS", "0")])).await;
+    let res = submit(&app, "a@example.org").await;
+    assert!(
+        res.body.contains("send more of these emails"),
+        "{}",
+        res.body
+    );
+    assert_eq!(mails(&app), 0);
 }
 
 #[tokio::test]
@@ -744,18 +829,13 @@ async fn an_address_gets_two_emails_in_a_day_however_the_hours_fall() {
         .execute(app.pool())
         .await
         .unwrap();
-    let err = client(&app)
-        .call_err(
-            "start_monitoring",
-            json!({"url": "example.com", "email": "Victim@example.org"}),
-        )
-        .await;
-    assert!(err.contains("for today"), "{err}");
+    let res = submit(&app, "Victim@example.org").await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(mails(&app), 2);
 }
 
 #[tokio::test]
-async fn an_address_that_opted_out_gets_no_email_and_the_agent_is_told() {
+async fn an_address_that_opted_out_gets_no_email_and_the_page_says_so() {
     let app = cloud().await;
     codoseo_store::suppressions::add(
         app.pool(),
@@ -765,13 +845,12 @@ async fn an_address_that_opted_out_gets_no_email_and_the_agent_is_told() {
     )
     .await
     .unwrap();
-    let err = client(&app)
-        .call_err(
-            "start_monitoring",
-            json!({"url": "example.com", "email": "Victim+x@example.org"}),
-        )
-        .await;
-    assert!(err.contains("asked CodoSEO not to email it"), "{err}");
+    let res = submit(&app, "Victim+x@example.org").await;
+    assert!(
+        res.body.contains("asked us not to email it"),
+        "{}",
+        res.body
+    );
     assert_eq!(mails(&app), 0);
     // An unsubscribe from notifications is not an opt-out: the confirmation still goes.
     codoseo_store::suppressions::add(
@@ -885,12 +964,21 @@ async fn the_first_crawl_is_an_agents_in_the_funnel_and_the_websites_funnel_stay
 #[tokio::test]
 async fn a_start_monitoring_site_with_a_trailing_dot_is_stored_without_it() {
     let app = cloud().await;
-    client(&app)
+    let answer = client(&app)
         .call_ok(
             "start_monitoring",
-            json!({"url": "https://Example.com./blog", "email": "owner@example.org"}),
+            json!({"url": "https://Example.com./blog"}),
         )
         .await;
+    assert_eq!(answer["domain"], "example.com");
+    // The form posts back the address the link carried.
+    let link = url::Url::parse(answer["link"].as_str().unwrap()).unwrap();
+    let (_, site) = link.query_pairs().find(|(k, _)| k == "url").unwrap();
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("url", &site)
+        .append_pair("email", "owner@example.org")
+        .finish();
+    app.post("/monitoring/request", &body, None).await;
     let payload: Value = sqlx::query_scalar("SELECT payload FROM login_tokens")
         .fetch_one(app.pool())
         .await

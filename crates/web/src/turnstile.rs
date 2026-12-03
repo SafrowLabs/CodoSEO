@@ -1,6 +1,7 @@
 //! Cloudflare Turnstile on the public forms that take an email address (cloud only, and only
-//! when keys are configured): the sign-in form, an audit's sign-in card, and the signed-out
-//! "bigger or JavaScript crawls" interest form (which stores the address and sends nothing). The page loads Cloudflare's
+//! when keys are configured): the sign-in form, an audit's sign-in card, the start-monitoring
+//! form an AI assistant sends its user to, and the signed-out "bigger or JavaScript crawls"
+//! interest form (which stores the address and sends nothing). The page loads Cloudflare's
 //! script, which adds a `cf-turnstile-response` field to the form; the server checks that token
 //! with Cloudflare before sending an email. The landing page's audit form has no challenge: it
 //! sends nothing, and its crawls are capped per client and per day.
@@ -34,6 +35,8 @@ pub enum Action {
     Unlock,
     /// The interest form at `/interest`, signed out.
     Interest,
+    /// The start-monitoring form at `/monitoring/request`, where an agent sends its user.
+    Monitor,
 }
 
 impl Action {
@@ -42,6 +45,7 @@ impl Action {
             Action::Login => "login",
             Action::Unlock => "unlock",
             Action::Interest => "interest",
+            Action::Monitor => "monitor",
         }
     }
 }

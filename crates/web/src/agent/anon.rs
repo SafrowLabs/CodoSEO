@@ -2,7 +2,8 @@
 //! does over the same store the website's no-signup audit uses. Nothing here is charged to an
 //! API key; abuse is held back by the limits of `store::quick`: one fresh audit per domain per
 //! 24 hours, a daily budget over all agents, the per-IP limits (shared with the website, for
-//! clients that connect directly) and the start-monitoring email caps.
+//! clients that connect directly). No tool here sends email: `start_monitoring` hands back a
+//! link, and the person asks for the confirmation email on the page behind it.
 //!
 //! Errors are `String`s, the message an agent reads as a tool error. Database trouble is logged
 //! and read as the generic message.
@@ -16,23 +17,17 @@ use codoseo_mcp::cloud::types::{
 };
 use codoseo_store::crawls::CrawlStatus;
 use codoseo_store::events::{self, EventKind};
-use codoseo_store::quick::{
-    self, LimitWindow, Limits, MonitoringCaps, MonitoringSlot, Requester, Source, StartOutcome,
-    StartRequest,
-};
-use codoseo_store::suppressions::{self, Scope};
+use codoseo_store::quick::{self, LimitWindow, Limits, Source, StartOutcome, StartRequest};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::error::AgentError;
 use super::service::{crawl_health, issue_page, parse_check};
 use crate::abuse;
-use crate::auth::{email, session};
+use crate::auth::session;
 use crate::routes::quick::no_report_notice;
 use crate::routes::sites::{check_public_target, parse_start_url};
 use crate::state::AppState;
-use crate::unsubscribe::Unsubscribe;
-use codoseo_notify::letters;
 
 /// How long a start-monitoring link works. Longer than a sign-in link: the person has to see
 /// the email, which an agent's user may do later.
@@ -94,7 +89,7 @@ fn db(e: sqlx::Error) -> String {
 }
 
 /// A site address as the agent typed it, or why it can't be used.
-fn public_target(raw: &str) -> Result<url::Url, String> {
+pub fn public_target(raw: &str) -> Result<url::Url, String> {
     parse_start_url(raw).and_then(|u| check_public_target(&u).map(|()| u))
 }
 
@@ -284,7 +279,7 @@ impl<'a> AnonService<'a> {
                 report_url: self.link(&format!("/audit/{id}")),
                 note: format!(
                     "To monitor {} every week and get an email when something breaks, call \
-                     start_monitoring with the site's URL and the owner's email address.",
+                     start_monitoring with the site's URL.",
                     audit.domain
                 ),
             }
@@ -341,139 +336,31 @@ impl<'a> AnonService<'a> {
 
     // ---- start_monitoring ----
 
+    /// Hands the agent a link for the user to open. The tool sends no email: an agent's word for
+    /// whose address it is isn't enough to mail it. The person types their own address on the
+    /// page behind the link ([`crate::routes::monitoring`]), behind the same bot check as the
+    /// sign-in form, and the confirmation email goes out from there.
     pub async fn start_monitoring(
         &self,
         who: &AnonCaller,
         raw_url: &str,
-        raw_email: &str,
     ) -> Result<MonitoringRequested, String> {
         self.throttle(who)?;
-        let state = self.state;
         let url = public_target(raw_url)?;
-        let address = email::parse(raw_email)
-            .ok_or_else(|| "That doesn't look like an email address.".to_owned())?
-            .to_owned();
-        if abuse::is_disposable(&address) {
-            return Err(
-                "Please use a permanent email address. Throwaway inboxes can't keep \
-                        a site's alerts."
-                    .to_owned(),
-            );
-        }
         let domain = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        let canonical = email::canonical(&address);
-        if suppressions::blocks_all(&state.pool, &canonical)
-            .await
-            .map_err(db)?
-        {
-            return Err(
-                "That address asked CodoSEO not to email it. Ask the user to add the site at \
-                 the website instead."
-                    .to_owned(),
-            );
-        }
-        let token = session::random_token();
-        let hashes = who.ip_hashes(state);
-        let slot = quick::create_monitoring_token(
-            &state.pool,
-            &canonical,
-            hashes.as_ref().map(|(today, prev)| Requester {
-                ip_hash: today,
-                previous_ip_hash: prev.as_deref(),
-            }),
-            &session::hash(&token),
-            json!({
-                "email": address,
-                "canonical": canonical,
-                "start_url": url.as_str(),
-                "domain": domain,
-                "source": "agent",
-            }),
-            START_TTL,
-            MonitoringCaps::with_daily(state.config.mcp.daily_emails),
-        )
-        .await
-        .map_err(db)?;
-        match slot {
-            MonitoringSlot::Created => {}
-            MonitoringSlot::AddressDayCapReached => {
-                return Err(
-                    "We already sent that address its emails for today. Ask the user \
-                            to check their inbox and spam folder, or try again tomorrow."
-                        .to_owned(),
-                );
-            }
-            MonitoringSlot::HourlyCapReached => {
-                return Err(
-                    "CodoSEO has sent as many monitoring emails as it allows for AI \
-                            assistants this hour. Try again in an hour."
-                        .to_owned(),
-                );
-            }
-            MonitoringSlot::AddressCapReached => {
-                return Err(
-                    "We already sent several emails to that address in the last hour. \
-                            Ask the user to check their inbox and spam folder, or try again in \
-                            an hour."
-                        .to_owned(),
-                );
-            }
-            MonitoringSlot::IpCapReached => {
-                return Err(
-                    "This client has asked for several monitoring emails in the last \
-                            hour, which is the limit. Try again in an hour."
-                        .to_owned(),
-                );
-            }
-            MonitoringSlot::DailyCapReached => {
-                return Err(
-                    "CodoSEO has sent all the monitoring emails it allows for AI \
-                            assistants today. Try again tomorrow, or ask the user to add the \
-                            site at the website."
-                        .to_owned(),
-                );
-            }
-        }
-
-        let link = self.link(&format!("/monitoring/start/{token}"));
-        // The agent chose the address: its owner can stop every email.
-        let opt_out = state.unsubscribe.link(
-            &state.config.base_url,
-            &Unsubscribe {
-                address: address.clone(),
-                scope: Scope::All,
-                account_id: None,
-            },
-        );
-        let email =
-            letters::confirm_monitoring(&state.email_images(), &domain, &link, opt_out.as_str())
-                .email(&address)
-                .map_err(|e| format!("the confirmation email did not render: {e}"))?;
-        if let Err(e) = state.mailer.send(email).await {
-            // The answer is the same either way; a broken mail server is for the operator.
-            tracing::error!(error = %e, "could not send the start-monitoring link");
-        }
-        // The email is out, so the agent is told it was sent even when this note can't be kept:
-        // an error here would make it ask again and mail the address a second time.
-        if let Err(error) = events::record(
-            &state.pool,
-            EventKind::EmailGiven,
-            None,
-            None,
-            Some(json!({ "source": "agent", "domain": domain })),
-        )
-        .await
-        {
-            tracing::error!(%error, "could not record the email_given event");
-        }
+        let mut link = self.state.config.base_url.clone();
+        link.set_path(crate::routes::monitoring::REQUEST_PATH);
+        link.query_pairs_mut().append_pair("url", url.as_str());
         Ok(MonitoringRequested {
-            status: "confirmation_sent".to_owned(),
+            status: "open_link".to_owned(),
             domain: domain.clone(),
+            link: link.to_string(),
             message: format!(
-                "We emailed a confirmation link to {address}. Tell the user to open it and \
-                 press the button within 24 hours. Then CodoSEO crawls {domain} every week, \
-                 emails them when something important breaks, and shows them an API key to \
-                 connect you to their own data. Nothing starts until they confirm."
+                "Nothing has started yet and no email was sent. Give the user this link and ask \
+                 them to open it: there they enter their own email address, and CodoSEO emails \
+                 them a confirmation link. Once they confirm, CodoSEO crawls {domain} every \
+                 week, emails them when something important breaks, and shows them an API key \
+                 to connect you to their own data."
             ),
         })
     }
