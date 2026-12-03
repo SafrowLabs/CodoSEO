@@ -488,7 +488,8 @@ async fn settle(
            status = CASE WHEN NOT y.closing THEN s.status \
                          WHEN y.done > 0 THEN 'done' ELSE 'failed' END, \
            finished_at = CASE WHEN y.closing THEN now() ELSE s.finished_at END, \
-           failure_reason = CASE WHEN y.closing AND y.done = 0 THEN $2 \
+           failure_reason = CASE WHEN y.closing AND y.done = 0 AND s.failure_reason IS NULL \
+                                 THEN $2 \
                                  ELSE s.failure_reason END, \
            summary = CASE WHEN y.open = 0 THEN jsonb_build_object( \
              'done', y.done, 'failed', y.failed, 'findings', y.findings) ELSE s.summary END \

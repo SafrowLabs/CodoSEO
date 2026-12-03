@@ -1,0 +1,284 @@
+//! The rendered sample in the worker: off unless configured; queued after a monitored crawl by
+//! plan; each page rendered (against a fake browser here), compared with the page as the
+//! crawler fetches it, and stored; a browser that doesn't answer gives the page back; a
+//! sample whose pages keep crashing the renderer is stopped.
+
+#[allow(dead_code)]
+mod support;
+
+use std::sync::Arc;
+
+use codoseo::worker::render::{RenderSettings, RenderState, Step, render_once};
+use codoseo::worker::{DEFAULT_MEMORY_BUDGET, WorkerSettings, worker_loop_once_with};
+use codoseo_core::check::CheckId;
+use codoseo_core::crawl::AddressPolicy;
+use codoseo_store::crawl_queue::{CrawlQueue, CrawlTrigger};
+use codoseo_store::jobs::JobQueue;
+use codoseo_store::render::{self as store, PageStatus, SampleStatus};
+use codoseo_testkit::SiteBuilder;
+use codoseo_testkit::cdp::{FakeChrome, FakePage};
+use support::TestDb;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+fn settings_for(cdp: &str) -> RenderSettings {
+    let token = "t".repeat(40);
+    let vars = |k: &str| match k {
+        "CODOSEO_RENDER_CDP_URL" => Some(cdp.to_owned()),
+        "CODOSEO_RENDER_TOKEN" => Some(token.clone()),
+        "CODOSEO_RENDER_PROXY" => Some("http://render-gw:3128".to_owned()),
+        _ => None,
+    };
+    RenderSettings::from_vars(vars).unwrap().unwrap()
+}
+
+/// A crawled site of an account on `plan`, with five pages; returns the site and its crawl.
+async fn crawled(
+    db: &TestDb,
+    plan: &str,
+    render: Option<RenderSettings>,
+    trigger: CrawlTrigger,
+) -> (Uuid, Option<Uuid>) {
+    let site = SiteBuilder::new()
+        .html("/", "Home", &["/a", "/b", "/c", "/d"])
+        .html("/a", "A", &["/"])
+        .html("/b", "B", &["/"])
+        .html("/c", "C", &["/"])
+        .html("/d", "D", &["/"])
+        .start()
+        .await;
+    let start = site.url("/");
+    let account: Uuid =
+        sqlx::query_scalar("INSERT INTO accounts (email, plan) VALUES ($1, $2::plan) RETURNING id")
+            .bind(format!("{}@example.com", Uuid::new_v4().simple()))
+            .bind(plan)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let site_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO sites (account_id, domain, start_url) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(account)
+    .bind("example.test")
+    .bind(start.as_str())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let crawl_queue = CrawlQueue::new(db.pool.clone());
+    let job_queue = JobQueue::new(db.pool.clone());
+    crawl_queue
+        .enqueue(site_id, "example.test", trigger, 2, None, None)
+        .await
+        .unwrap();
+    let settings = WorkerSettings {
+        render: render.map(Arc::new),
+        ..WorkerSettings::default()
+    };
+    assert!(
+        worker_loop_once_with(
+            &db.pool,
+            &crawl_queue,
+            &job_queue,
+            "w",
+            DEFAULT_MEMORY_BUDGET,
+            AddressPolicy::AllowPrivate,
+            &settings,
+        )
+        .await
+        .unwrap()
+    );
+    // Keep the site's server up for the test's renders.
+    std::mem::forget(site);
+    let crawl: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM crawls WHERE site_id = $1 AND status = 'done'")
+            .bind(site_id)
+            .fetch_optional(&db.pool)
+            .await
+            .unwrap();
+    (site_id, crawl)
+}
+
+async fn sample_count(db: &TestDb) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM render_samples")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn with_the_feature_off_nothing_is_queued() {
+    let db = TestDb::new().await;
+    let (_, crawl) = crawled(&db, "pro", None, CrawlTrigger::Manual).await;
+    assert!(crawl.is_some());
+    assert_eq!(sample_count(&db).await, 0);
+}
+
+#[tokio::test]
+async fn free_plans_and_no_signup_audits_get_no_sample() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    crawled(&db, "free", Some(s.clone()), CrawlTrigger::Manual).await;
+    crawled(&db, "pro", Some(s), CrawlTrigger::Quick).await;
+    assert_eq!(sample_count(&db).await, 0);
+}
+
+#[tokio::test]
+async fn a_pro_crawl_is_sampled_and_each_page_rendered_and_compared() {
+    let db = TestDb::new().await;
+    let page = FakePage {
+        html: "<html><head><title>Rendered by script</title></head><body><h1>Hi</h1></body></html>"
+            .into(),
+        ..FakePage::default()
+    };
+    let chrome = FakeChrome::start(page).await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .expect("a sample was queued");
+    assert_eq!(sample.pages_total, 5);
+    let mut state = RenderState::default();
+    let stop = CancellationToken::new();
+    for _ in 0..5 {
+        let step = render_once(
+            &mut state,
+            &db.pool,
+            "w",
+            &s,
+            None,
+            AddressPolicy::AllowPrivate,
+            &stop,
+        )
+        .await
+        .unwrap();
+        assert_eq!(step, Step::Rendered);
+    }
+    let step = render_once(
+        &mut state,
+        &db.pool,
+        "w",
+        &s,
+        None,
+        AddressPolicy::AllowPrivate,
+        &stop,
+    )
+    .await
+    .unwrap();
+    assert_eq!(step, Step::Idle);
+    let done = store::get(&db.pool, sample.id).await.unwrap().unwrap();
+    assert_eq!(done.status, SampleStatus::Done);
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert!(
+        pages.iter().all(|p| p.status == PageStatus::Done),
+        "{pages:?}"
+    );
+    // The page as served has its own title; the "rendered" one (the fake's) another.
+    assert!(pages[0].findings.contains(&CheckId::RenderTitleChanged));
+    let result = pages[0].result.as_ref().unwrap();
+    assert_eq!(result["rendered"]["title"], "Rendered by script");
+    assert!(result["raw"]["title"].as_str().is_some());
+    // Every page ran in a context of its own, through the gateway's proxy, disposed after.
+    assert_eq!(chrome.calls_to("Target.createBrowserContext").len(), 5);
+    assert_eq!(chrome.calls_to("Target.disposeBrowserContext").len(), 5);
+    assert!(
+        chrome
+            .calls_to("Target.createBrowserContext")
+            .iter()
+            .all(|c| c["proxyServer"] == "http://render-gw:3128")
+    );
+    // And each was preceded by the liveness probe.
+    assert_eq!(chrome.calls_to("Browser.getVersion").len(), 5);
+}
+
+#[tokio::test]
+async fn a_browser_that_does_not_answer_gives_the_page_back() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "lite", Some(s), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    // Nothing listens there.
+    let down = settings_for("ws://127.0.0.1:9");
+    let step = render_once(
+        &mut RenderState::default(),
+        &db.pool,
+        "w",
+        &down,
+        None,
+        AddressPolicy::AllowPrivate,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(step, Step::Unavailable);
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert!(
+        pages
+            .iter()
+            .all(|p| p.status == PageStatus::Queued && p.attempt == 0),
+        "{pages:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_sample_whose_pages_keep_crashing_the_renderer_is_stopped() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        crash: true,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut state = RenderState::default();
+    let stop = CancellationToken::new();
+    let mut rendered = 0;
+    loop {
+        let step = render_once(
+            &mut state,
+            &db.pool,
+            "w",
+            &s,
+            None,
+            AddressPolicy::AllowPrivate,
+            &stop,
+        )
+        .await
+        .unwrap();
+        match step {
+            Step::Idle => break,
+            _ => rendered += 1,
+        }
+        assert!(rendered <= 5);
+    }
+    assert_eq!(rendered, 3, "three crashes, then the rest is skipped");
+    let s = store::get(&db.pool, sample.id).await.unwrap().unwrap();
+    assert_eq!(s.status, SampleStatus::Failed);
+    assert_eq!(s.failure_reason.as_deref(), Some(store::STOPPED_REASON));
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    let failed: Vec<_> = pages
+        .iter()
+        .filter(|p| p.status == PageStatus::Failed)
+        .collect();
+    assert_eq!(failed.len(), 3);
+    assert_eq!(
+        failed[0].error.as_deref(),
+        Some("The page crashed the renderer")
+    );
+    assert_eq!(
+        pages
+            .iter()
+            .filter(|p| p.status == PageStatus::Skipped)
+            .count(),
+        2
+    );
+}

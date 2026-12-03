@@ -312,6 +312,111 @@ pub fn spawn(
     ]
 }
 
+/// What one turn of the render loop did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Nothing was queued.
+    Idle,
+    /// A page was rendered or failed, and stored.
+    Rendered,
+    /// The browser did not answer: the page went back to the queue.
+    Unavailable,
+    /// The page was no longer this worker's, or the worker is shutting down.
+    Dropped,
+}
+
+/// What the loop keeps from one page to the next.
+pub struct RenderState {
+    lockups: HashMap<Uuid, u32>,
+    access: AccessCache,
+}
+
+impl Default for RenderState {
+    fn default() -> RenderState {
+        RenderState {
+            lockups: HashMap::new(),
+            access: AccessCache {
+                entries: HashMap::new(),
+            },
+        }
+    }
+}
+
+/// One turn of the render loop: claims one page and renders it (see the module doc).
+pub async fn render_once(
+    state: &mut RenderState,
+    pool: &PgPool,
+    worker_id: &str,
+    settings: &RenderSettings,
+    access_key: Option<&AccessKey>,
+    policy: AddressPolicy,
+    shutdown: &CancellationToken,
+) -> Result<Step, sqlx::Error> {
+    let Some(page) = store::claim(pool, worker_id, 1).await? else {
+        return Ok(Step::Idle);
+    };
+    let cdp = match connect(settings).await {
+        Ok(c) => c,
+        Err(e) => {
+            // The browser is down or busy: no fault of the page.
+            tracing::warn!(error = %e, "render: the browser did not answer");
+            store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
+            return Ok(Step::Unavailable);
+        }
+    };
+    let started = Instant::now();
+    let work = render_one(
+        pool,
+        settings,
+        &cdp,
+        &page,
+        &mut state.access,
+        access_key,
+        policy,
+    );
+    let beat = async {
+        loop {
+            tokio::time::sleep(HEARTBEAT).await;
+            if let Ok(false) = store::heartbeat(pool, page.sample_id, page.n, worker_id).await {
+                return;
+            }
+        }
+    };
+    let end = tokio::select! {
+        end = work => end,
+        // The page is no longer ours (queued again after a stale heartbeat).
+        () = beat => return Ok(Step::Dropped),
+        // Left running: the stale sweep queues it again.
+        () = shutdown.cancelled() => return Ok(Step::Dropped),
+    };
+    tracing::info!(
+        sample = %page.sample_id,
+        n = page.n,
+        ms = started.elapsed().as_millis() as u64,
+        failed = matches!(end.outcome, PageOutcome::Failed { .. }),
+        "render: page done"
+    );
+    store::finish(pool, page.sample_id, page.n, worker_id, &end.outcome).await?;
+    if end.lockup {
+        let n = state.lockups.entry(page.sample_id).or_insert(0);
+        *n += 1;
+        if *n >= BREAKER_LOCKUPS {
+            tracing::warn!(sample = %page.sample_id, "render: stopping the sample after repeated lockups");
+            store::stop(pool, page.sample_id).await?;
+        }
+        if state.lockups.len() > 256 {
+            state.lockups.clear();
+        }
+    }
+    if cdp.is_closed() {
+        // The context could not be disposed, or the connection broke: the next page waits
+        // for the browser to answer again (its probe), after a short pause.
+        tracing::warn!("render: the browser is unhealthy after this page");
+        return Ok(Step::Unavailable);
+    }
+    Ok(Step::Rendered)
+}
+
 /// Renders queued pages until `shutdown`: the sibling of the crawl loop, started only when the
 /// feature is on.
 pub async fn render_loop(
@@ -322,115 +427,43 @@ pub async fn render_loop(
     policy: AddressPolicy,
     shutdown: CancellationToken,
 ) {
+    let mut state = RenderState::default();
     let mut backoff = BACKOFF_START;
-    let mut lockups: HashMap<Uuid, u32> = HashMap::new();
-    let mut access = AccessCache {
-        entries: HashMap::new(),
-    };
-    let wait = |d: Duration| {
-        let shutdown = shutdown.clone();
-        async move {
-            tokio::select! {
-                () = tokio::time::sleep(d) => true,
-                () = shutdown.cancelled() => false,
-            }
-        }
-    };
     loop {
         if shutdown.is_cancelled() {
             return;
         }
-        let page = match store::claim(&pool, &worker_id, 1).await {
-            Ok(Some(p)) => p,
-            Ok(None) => {
-                if !wait(IDLE_POLL).await {
-                    return;
-                }
-                continue;
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "render: could not claim a page");
-                if !wait(IDLE_POLL * 5).await {
-                    return;
-                }
-                continue;
-            }
-        };
-        let cdp = match connect(&settings).await {
-            Ok(c) => c,
-            Err(e) => {
-                // The browser is down or busy: no fault of the page.
-                tracing::warn!(error = %e, ?backoff, "render: the browser did not answer; backing off");
-                let _ = store::unclaim(&pool, page.sample_id, page.n, &worker_id).await;
-                if !wait(backoff).await {
-                    return;
-                }
-                backoff = (backoff * 2).min(BACKOFF_MAX);
-                continue;
-            }
-        };
-        backoff = BACKOFF_START;
-
-        let started = Instant::now();
-        let work = render_one(
+        let pause = match render_once(
+            &mut state,
             &pool,
+            &worker_id,
             &settings,
-            &cdp,
-            &page,
-            &mut access,
             access_key.as_ref(),
             policy,
-        );
-        let beat = async {
-            loop {
-                tokio::time::sleep(HEARTBEAT).await;
-                match store::heartbeat(&pool, page.sample_id, page.n, &worker_id).await {
-                    Ok(false) => return,
-                    _ => continue,
-                }
-            }
-        };
-        let end = tokio::select! {
-            end = work => Some(end),
-            // The page is no longer ours (queued again after a stale heartbeat).
-            () = beat => None,
-            () = shutdown.cancelled() => {
-                // Left running: the stale sweep queues it again.
-                return;
-            }
-        };
-        let Some(end) = end else { continue };
-        tracing::info!(
-            sample = %page.sample_id,
-            n = page.n,
-            ms = started.elapsed().as_millis() as u64,
-            failed = matches!(end.outcome, PageOutcome::Failed { .. }),
-            "render: page done"
-        );
-        if let Err(e) = store::finish(&pool, page.sample_id, page.n, &worker_id, &end.outcome).await
+            &shutdown,
+        )
+        .await
         {
-            tracing::warn!(error = %e, "render: could not store the page");
-        }
-        if end.lockup {
-            let n = lockups.entry(page.sample_id).or_insert(0);
-            *n += 1;
-            if *n >= BREAKER_LOCKUPS {
-                tracing::warn!(sample = %page.sample_id, "render: stopping the sample after repeated lockups");
-                if let Err(e) = store::stop(&pool, page.sample_id).await {
-                    tracing::warn!(error = %e, "render: could not stop the sample");
-                }
+            Ok(Step::Rendered) => {
+                backoff = BACKOFF_START;
+                continue;
             }
-            if lockups.len() > 256 {
-                lockups.clear();
+            Ok(Step::Dropped) => continue,
+            Ok(Step::Idle) => IDLE_POLL,
+            Ok(Step::Unavailable) => {
+                let pause = backoff;
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                tracing::warn!(?pause, "render: backing off");
+                pause
             }
-        }
-        if cdp.is_closed() {
-            // The context could not be disposed, or the connection broke: wait for the
-            // browser to answer again before the next page.
-            tracing::warn!("render: the browser is unhealthy after this page");
-            if !wait(Duration::from_secs(5)).await {
-                return;
+            Err(e) => {
+                tracing::warn!(error = %e, "render: the queue could not be read");
+                IDLE_POLL * 5
             }
+        };
+        tokio::select! {
+            () = tokio::time::sleep(pause) => {}
+            () = shutdown.cancelled() => return,
         }
     }
 }
