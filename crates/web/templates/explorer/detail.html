@@ -57,6 +57,23 @@
     {% endif %}
     <p class="hint" style="margin-top:10px">{{ l.note }}</p>
   {% endif %}
+  {% if let Some(rt) = p.rendered %}
+    <div class="rn-body rn-tab">
+      <p class="hint">{{ rt.line }}</p>
+      {% if let Some(e) = rt.row.error %}<p class="rn-error">{{ e }}</p>{% endif %}
+      {% if rt.row.pending %}<p class="empty-sm">Not rendered yet.</p>{% endif %}
+      {% if !rt.row.findings.is_empty() %}<ul class="rn-changes">{% for f in rt.row.findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+      {% if !rt.row.cells.is_empty() %}
+      <div class="rn-grid" role="table" aria-label="As served and rendered">
+        <div class="rn-row rn-headrow" role="row"><span role="columnheader"></span><span role="columnheader">As served</span><span role="columnheader">Rendered</span></div>
+        {% for c in rt.row.cells %}<div class="rn-row{% if c.changed %} is-changed{% endif %}" role="row"><span class="rn-k" role="rowheader">{{ c.label }}</span><span class="rn-v" role="cell" data-label="As served">{{ c.raw }}</span><span class="rn-v" role="cell" data-label="Rendered">{{ c.rendered }}</span></div>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if let Some(j) = rt.row.js_only %}<p class="hint">{{ j }}</p>{% endif %}
+      {% if rt.row.shell %}<p class="hint">The HTML as served is an empty app shell: crawlers that don't run JavaScript see none of this content.</p>{% endif %}
+    </div>
+  {% endif %}
   {% if let Some(h) = p.headers %}
     <pre class="headers-pre">{{ h }}</pre>
     <p class="hint" style="margin-top:10px">Rebuilt from crawl data. CodoSEO doesn't store raw headers.</p>

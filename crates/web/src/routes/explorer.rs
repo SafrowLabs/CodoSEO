@@ -95,6 +95,8 @@ pub enum Tab {
     Structured,
     Inlinks,
     Headers,
+    /// The rendered sample's comparison, on sampled pages only.
+    Rendered,
 }
 
 impl Tab {
@@ -112,6 +114,7 @@ impl Tab {
             "schema" => Tab::Structured,
             "inlinks" => Tab::Inlinks,
             "headers" => Tab::Headers,
+            "rendered" => Tab::Rendered,
             _ => Tab::Details,
         }
     }
@@ -123,6 +126,7 @@ impl Tab {
             Tab::Structured => "schema",
             Tab::Inlinks => "inlinks",
             Tab::Headers => "headers",
+            Tab::Rendered => "rendered",
         }
     }
 
@@ -133,6 +137,7 @@ impl Tab {
             Tab::Structured => "Structured data",
             Tab::Inlinks => "Inlinks",
             Tab::Headers => "HTTP headers",
+            Tab::Rendered => "Rendered",
         }
     }
 }
@@ -296,6 +301,7 @@ pub struct DetailView {
     /// The rebuilt response, one header per line.
     pub headers: Option<String>,
     pub structured: Option<StructuredTab>,
+    pub rendered: Option<crate::routes::rendering::RenderedTab>,
 }
 
 /// The Structured data tab: the rich results the page can get, and each item with what is
@@ -977,8 +983,16 @@ async fn detail_panel(
     };
     let base = format!("/s/{}", site.id);
     let h = hex(p.url_hash);
+    // The Rendered tab, on a page the rendered sample took (read only when it is on).
+    let sampled = crate::routes::rendering::sampled_page(state, crawl.id, p.url_hash).await?;
+    let tab = if tab == Tab::Rendered && sampled.is_none() {
+        Tab::Details
+    } else {
+        tab
+    };
     let tabs = Tab::ALL
         .iter()
+        .chain(sampled.is_some().then_some(&Tab::Rendered))
         .map(|&t| TabLink {
             label: t.label(),
             href: format!("{base}/explorer/detail?sel={h}&tab={}", t.key()),
@@ -1009,8 +1023,14 @@ async fn detail_panel(
         inlinks: None,
         headers: None,
         structured: None,
+        rendered: None,
     };
     match tab {
+        Tab::Rendered => {
+            if let Some((sample, page)) = &sampled {
+                view.rendered = Some(crate::routes::rendering::rendered_tab(&base, sample, page));
+            }
+        }
         Tab::Details => {
             let policy = codoseo_store::policy::get(&state.pool, site.id).await?;
             let mut details = details_tab(&base, &p, &policy);

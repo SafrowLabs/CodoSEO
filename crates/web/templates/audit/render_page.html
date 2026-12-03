@@ -1,0 +1,14 @@
+<div class="rn-body">
+  {% if let Some(e) = p.error %}<p class="rn-error">{{ e }}</p>{% endif %}
+  {% if !p.findings.is_empty() %}<ul class="rn-changes">{% for f in p.findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+  {% if !p.cells.is_empty() %}
+  <div class="rn-grid" role="table" aria-label="As served and rendered">
+    <div class="rn-row rn-headrow" role="row"><span role="columnheader"></span><span role="columnheader">As served</span><span role="columnheader">Rendered</span></div>
+    {% for c in p.cells %}<div class="rn-row{% if c.changed %} is-changed{% endif %}" role="row"><span class="rn-k" role="rowheader">{{ c.label }}</span><span class="rn-v" role="cell" data-label="As served">{{ c.raw }}</span><span class="rn-v" role="cell" data-label="Rendered">{{ c.rendered }}</span></div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if let Some(j) = p.js_only %}<p class="hint">{{ j }}</p>{% endif %}
+  {% if p.shell %}<p class="hint">The HTML as served is an empty app shell: crawlers that don't run JavaScript see none of the content above.</p>{% endif %}
+  <p class="rn-links"><a href="{{ p.href }}">Open in the URL explorer</a></p>
+</div>

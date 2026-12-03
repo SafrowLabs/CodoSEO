@@ -914,6 +914,7 @@ dependencies = [
  "codoseo-mcp",
  "codoseo-notify",
  "codoseo-policy",
+ "codoseo-render",
  "codoseo-store",
  "codoseo-testkit",
  "csv",

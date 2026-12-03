@@ -1,0 +1,41 @@
+<section id="render-card" class="card au-card au-render" aria-labelledby="rn-h"{% if r.polls() %} hx-get="{{ r.base }}/audit/render" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  <div class="au-card-head">
+    <h2 id="rn-h">JavaScript rendering <span class="tag">sample</span></h2>
+    {% if r.kind == "done" %}<span class="muted au-small">{{ r.aside }}</span>{% endif %}
+    {% if r.kind == "running" %}<span class="muted au-small">{{ r.progress }}</span>{% endif %}
+  </div>
+  <p class="rn-line">{{ r.line }}</p>
+  {% if r.kind == "upsell" %}
+  <p class="rn-cta"><a class="btn btn-sm" href="/billing">See plans</a></p>
+  {% endif %}
+  {% if r.kind == "running" %}
+  <div class="rn-progress" role="status"><span class="spinner on" aria-hidden="true"></span><span>{{ r.progress }}</span></div>
+  {% endif %}
+  {% if !r.findings.is_empty() %}
+  <ul class="au-list rn-findings">
+    {% for f in r.findings %}<li><span><span class="badge sev-notice">Notice</span><span class="k">{{ f.title }}</span><span class="mono num">{{ f.count }}</span></span></li>{% endfor %}
+  </ul>
+  {% else if r.kind == "done" %}
+  <p class="au-empty">Rendering changed nothing that matters on these pages: titles, headings, canonicals, robots tags, text and links are in the HTML as served.</p>
+  {% endif %}
+  {% if !r.pages.is_empty() %}
+  <div class="rn-pages">
+    {% for p in r.pages %}
+    <details class="rn-page">
+      <summary>
+        <span class="rn-path" title="{{ p.url }}">{{ p.label }}</span>
+        <span class="rn-badges">
+          {% if p.pending %}<span class="badge c-muted">waiting</span>{% endif %}
+          {% if p.error.is_some() %}<span class="badge sev-warning">not rendered</span>{% endif %}
+          {% if p.shell %}<span class="badge sev-notice">JS shell</span>{% endif %}
+          {% if !p.findings.is_empty() %}<span class="badge sev-notice">{{ p.findings.len() }} change{% if p.findings.len() != 1 %}s{% endif %}</span>{% endif %}
+          {% if !p.pending && p.error.is_none() && p.findings.is_empty() %}<span class="badge t-ok">same</span>{% endif %}
+        </span>
+      </summary>
+      {% include "audit/render_page.html" %}
+    </details>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if let Some(n) = r.note %}<p class="hint rn-note">{{ n }}</p>{% endif %}
+</section>
