@@ -452,7 +452,7 @@ fn a_policy_file_turns_on_its_checks_and_gates() {
     assert_eq!(failed[0]["level"], "error");
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(&audit).expect("the audit")).expect("json");
-    assert_eq!(saved["report"]["checks_total"], 86);
+    assert_eq!(saved["report"]["checks_total"], 115);
     assert_eq!(saved["policy"]["report"]["seo_gaps"], 1);
 
     // The saved audit against the file: one gap, exit 1; without the rule, none.

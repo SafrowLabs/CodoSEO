@@ -592,6 +592,7 @@ fn markup(f: PageFlags) -> PageFlags {
 fn a_clean_page_has_no_markup_flags() {
     let html = r#"<!doctype html><html><head><title>T</title>
         <meta name="description" content="D"><link rel="stylesheet" href="/s.css">
+        <meta name="twitter:card" content="summary_large_image">
         <script src="https://cdn.e.test/a.js"></script></head>
         <body><h1>One</h1><h2>Two</h2><h3>Three</h3><h2>Four</h2>
         <a href="https://other.test/" target="_blank" rel="noopener">o</a>
@@ -746,4 +747,179 @@ fn protocol_relative_addresses() {
     assert!(!rel(
         r#"<script src="/a.js"></script><a href="https://o.test/">o</a>"#
     ));
+}
+
+/// The wave 3 flags of a page whose head holds `head` (a twitter card added unless given).
+fn head_flags(head: &str) -> PageFlags {
+    let card = if head.contains("twitter:card") {
+        ""
+    } else {
+        r#"<meta name="twitter:card" content="summary">"#
+    };
+    markup(flags_of(&format!(
+        "<html><head><title>T</title>{card}{head}</head><body><p>Hi</p></body></html>"
+    )))
+}
+
+#[test]
+fn canonical_markup_flags() {
+    let one = r#"<link rel="canonical" href="https://e.test/a">"#;
+    assert_eq!(head_flags(one), PageFlags::EMPTY);
+    assert_eq!(head_flags(&one.repeat(2)), PageFlags::CANONICAL_MULTIPLE);
+    let two = r#"<link rel="canonical" href="https://e.test/a"><link rel="canonical" href="https://e.test/b">"#;
+    assert_eq!(head_flags(two), PageFlags::CANONICAL_CONFLICTING);
+    // Relative forms resolve to the same address: several tags, not a conflict.
+    let same = r#"<link rel="canonical" href="/a"><link rel="canonical" href="https://e.test/a">"#;
+    assert_eq!(
+        head_flags(same),
+        PageFlags::CANONICAL_MULTIPLE.union(PageFlags::CANONICAL_RELATIVE)
+    );
+    assert_eq!(
+        head_flags(r#"<link rel="canonical" href="a">"#),
+        PageFlags::CANONICAL_RELATIVE
+    );
+    // `//host/a` is left to protocol_relative_urls.
+    assert!(
+        !head_flags(r#"<link rel="canonical" href="//e.test/a">"#)
+            .contains(PageFlags::CANONICAL_RELATIVE)
+    );
+    assert_eq!(
+        head_flags(r#"<link rel="canonical" href="https://e.test/a#top">"#),
+        PageFlags::CANONICAL_FRAGMENT
+    );
+    assert_eq!(
+        head_flags(r#"<link rel="canonical" href="https://e.test/a#">"#),
+        PageFlags::EMPTY
+    );
+    let e = extract(
+        &page("https://e.test/a"),
+        Some("text/html"),
+        br#"<html><head><title>T</title></head><body><p>x</p><link rel="canonical" href="https://e.test/b"></body></html>"#,
+    );
+    assert!(e.fields.flags.contains(PageFlags::CANONICAL_OUTSIDE_HEAD));
+    // The first canonical is still the page's canonical.
+    assert_eq!(e.fields.canonical, Some(page("https://e.test/b")));
+    assert!(e.head.html_canonical);
+}
+
+#[test]
+fn pagination_links_are_kept_and_repeats_flagged() {
+    let e = extract(
+        &page("https://e.test/blog/2"),
+        Some("text/html"),
+        br#"<head><link rel="next" href="/blog/3"><link rel="prev" href="/blog/1"><link rel="next" href="/blog/3"></head><body><a rel="next" href="/elsewhere">n</a></body>"#,
+    );
+    let p = e.fields.pagination.as_deref().expect("pagination");
+    assert_eq!(p.next, Some(page("https://e.test/blog/3")));
+    assert_eq!(p.prev, Some(page("https://e.test/blog/1")));
+    assert!(!e.fields.flags.contains(PageFlags::PAGINATION_MULTIPLE));
+    assert!(
+        head_flags(r#"<link rel="next" href="/2"><link rel="next" href="/3">"#)
+            .contains(PageFlags::PAGINATION_MULTIPLE)
+    );
+    assert!(
+        extract(
+            &page("https://e.test/"),
+            Some("text/html"),
+            b"<title>T</title>"
+        )
+        .fields
+        .pagination
+        .is_none()
+    );
+}
+
+#[test]
+fn open_graph_and_x_card_flags() {
+    let full = r#"<meta property="og:title" content="T"><meta property="og:image" content="https://e.test/i.png">
+        <meta property="og:url" content="https://e.test/a"><meta property="og:type" content="website">
+        <meta property="og:description" content="D">"#;
+    assert_eq!(head_flags(full), PageFlags::EMPTY);
+    // No Open Graph at all is og_missing's, not incomplete.
+    assert_eq!(head_flags(""), PageFlags::EMPTY);
+    let partial = r#"<meta property="og:title" content="T"><meta property="og:image" content="https://e.test/i.png">"#;
+    assert_eq!(head_flags(partial), PageFlags::OG_INCOMPLETE);
+    let twice = format!(r#"{full}<meta property="og:title" content="T2">"#);
+    assert_eq!(head_flags(&twice), PageFlags::OG_DUPLICATE);
+    // og:image may repeat.
+    let images = format!(r#"{full}<meta property="og:image" content="https://e.test/j.png">"#);
+    assert_eq!(head_flags(&images), PageFlags::EMPTY);
+    for (image, insecure) in [
+        ("/i.png", true),
+        ("//cdn.e.test/i.png", true),
+        ("http://e.test/i.png", true),
+        ("HTTPS://e.test/i.png", false),
+    ] {
+        let html = full.replace("https://e.test/i.png", image);
+        assert_eq!(
+            head_flags(&html).contains(PageFlags::OG_IMAGE_INSECURE),
+            insecure,
+            "{image}"
+        );
+    }
+    // On an HTTP page an http:// image is what the page itself uses.
+    let http_page = format!(
+        r#"<html><head><meta name="twitter:card" content="summary">{}</head></html>"#,
+        full.replace("https://e.test/i.png", "http://e.test/i.png")
+    );
+    assert!(!flags_at("http://e.test/a", &http_page).contains(PageFlags::OG_IMAGE_INSECURE));
+
+    assert!(markup(flags_of("<title>T</title>")).contains(PageFlags::NO_TWITTER_CARD));
+    assert_eq!(
+        head_flags(r#"<meta property="twitter:card" content="summary">"#),
+        PageFlags::EMPTY
+    );
+    assert_eq!(
+        head_flags(r#"<meta name="twitter:card" content="large">"#),
+        PageFlags::TWITTER_CARD_INVALID
+    );
+    assert_eq!(
+        head_flags(r#"<meta name="twitter:card" content=" Summary_Large_Image ">"#),
+        PageFlags::EMPTY
+    );
+    let e = extract(
+        &page("https://e.test/a"),
+        Some("text/html"),
+        br#"<html lang=" en-GB "><meta property="og:url" content="/a?x=1">"#,
+    );
+    assert_eq!(e.head.og_url, Some(page("https://e.test/a?x=1")));
+    assert_eq!(e.head.html_lang.as_deref(), Some("en-GB"));
+}
+
+#[test]
+fn meta_refresh_and_robots_placement() {
+    assert_eq!(
+        head_flags(r#"<meta http-equiv="refresh" content="300">"#),
+        PageFlags::META_REFRESH
+    );
+    for to in [
+        r#"0; url=https://e.test/b"#,
+        r#"0;URL='/b'"#,
+        r#"5, url = /b"#,
+        r#"0; /b"#,
+    ] {
+        assert_eq!(
+            head_flags(&format!(r#"<meta http-equiv="Refresh" content="{to}">"#)),
+            PageFlags::META_REFRESH_REDIRECT,
+            "{to}"
+        );
+    }
+    // A refresh to the page itself reloads it.
+    assert_eq!(
+        head_flags(r#"<meta http-equiv="refresh" content="60; url=/a">"#),
+        PageFlags::META_REFRESH
+    );
+    // A refresh inside <noscript> is for visitors without JavaScript only and is not read.
+    assert_eq!(
+        head_flags(r#"<noscript><meta http-equiv="refresh" content="0; url=/nojs"></noscript>"#),
+        PageFlags::EMPTY
+    );
+    assert_eq!(
+        head_flags(r#"<meta name="robots" content="index">"#),
+        PageFlags::EMPTY
+    );
+    let late = markup(flags_of(
+        r#"<title>T</title><meta name="twitter:card" content="summary"><p>x</p><meta name="robots" content="noindex">"#,
+    ));
+    assert_eq!(late, PageFlags::ROBOTS_META_OUTSIDE_HEAD);
 }

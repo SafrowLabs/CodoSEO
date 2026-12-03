@@ -686,6 +686,46 @@ mod tests {
     }
 
     #[test]
+    fn a_link_header_canonical_counts_when_the_html_has_none() {
+        let mut res = fetch_result(200, "text/html", b"<title>T</title>");
+        res.headers = headers(&[("link", "<https://e.com/other>; rel=\"canonical\"")]);
+        let built = from_fetch(
+            &u("https://e.com/"),
+            Some(0),
+            |_| false,
+            &res,
+            &scope(),
+            |_| true,
+        );
+        let r = &built[0].record;
+        assert_eq!(r.fields.canonical, Some(u("https://e.com/other")));
+        assert_eq!(r.indexability, Indexability::Canonicalised);
+
+        let mut res = fetch_result(
+            200,
+            "text/html",
+            b"<link rel=canonical href=\"https://e.com/\"><title>T</title>",
+        );
+        res.headers = headers(&[("link", "<https://e.com/other>; rel=canonical")]);
+        let built = from_fetch(
+            &u("https://e.com/"),
+            Some(0),
+            |_| false,
+            &res,
+            &scope(),
+            |_| true,
+        );
+        let r = &built[0].record;
+        assert_eq!(r.fields.canonical, Some(u("https://e.com/")));
+        assert_eq!(r.indexability, Indexability::Indexable);
+        assert!(
+            r.fields
+                .flags
+                .contains(PageFlags::CANONICAL_HEADER_MISMATCH)
+        );
+    }
+
+    #[test]
     fn present_security_headers_clear_the_flags() {
         let f = flags_with(
             &[

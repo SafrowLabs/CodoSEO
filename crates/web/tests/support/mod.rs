@@ -793,6 +793,7 @@ pub fn page(domain: &str, path: &str) -> PageRecord {
             raw: Default::default(),
             flags: Default::default(),
             structured: Default::default(),
+            pagination: None,
         },
         inlinks: 0,
         outlinks_internal: 0,

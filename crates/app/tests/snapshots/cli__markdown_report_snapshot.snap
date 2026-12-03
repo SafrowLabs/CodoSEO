@@ -4,8 +4,8 @@ expression: out
 ---
 # CodoSEO report for http://[host]/
 
-- **Health score:** 79 / 100
-- **Checks:** 72 of 85 checks passed
+- **Health score:** 78 / 100
+- **Checks:** 100 of 114 checks passed
 - **Stop reason:** Completed
 
 ## Critical (1)
@@ -21,7 +21,7 @@ expression: out
 | Page links to a broken URL | `links_to_broken` | 1 page | http://[host]/b |
 | Page is served over HTTP | `not_https` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 
-## Notice (10)
+## Notice (11)
 
 | Check | Slug | Affected | Examples |
 |---|---|---|---|
@@ -35,6 +35,7 @@ expression: out
 | Page has no Referrer-Policy | `referrer_policy_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 | Title is the same as the H1 | `title_same_as_h1` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 | H2 heading is missing | `h2_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
+| X (Twitter) card tag is missing | `twitter_card_missing` | 3 pages | http://[host]/<br>http://[host]/a<br>http://[host]/b |
 
 ## AI access
 

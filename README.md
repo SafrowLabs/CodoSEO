@@ -85,7 +85,7 @@ codoseo diff baseline.json audit.json
 # CodoSEO report for https://example.com/
 
 - **Health score:** 84 / 100
-- **Checks:** 76 of 85 checks passed
+- **Checks:** 105 of 114 checks passed
 - **Stop reason:** Completed
 
 ## Critical (1)
