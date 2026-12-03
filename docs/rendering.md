@@ -302,7 +302,7 @@ Before `CODOSEO_RENDER_CDP_URL` is set anywhere, every item holds.
      `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <container>`
      for Postgres, web, worker and the gateway. Get the render network's gateways with
      `docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' <project>_render`
-     (with the isolated mode, usually none: then leave `--gateway` out). The script also tries
+     (with the isolated mode it prints `invalid IP` or nothing: then leave `--gateway` out). The script also tries
      the IPv4 and IPv6 default routes and the subnet's .1.
    - It tries the app's services by name and by address, the gateway's other ports, the
      internet over IPv4 and IPv6, cloud metadata, the network's gateway, and each given address.
@@ -432,7 +432,7 @@ adds two services to that same resource: `browser` and `gateway`.
    `render-isolation-check --public 203.0.113.10 2001:db8:1234::1 --services 172.20.0.5
    172.20.0.6 172.20.0.7 172.20.0.8`. If
    `docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' <the _render network>`
-   prints any address, add `--gateway` and those addresses. The output must include
+   prints any address (not `invalid IP`), add `--gateway` and those addresses. The output must include
    `ok capability bounding set 00000000000000e0`, and the last line must be `PASS`.
 8. **If step 6 or 7 fails** (any `OPEN`, or `FAIL`): delete the `browser` and `gateway`
    services from the resource and redeploy. Clearing a variable is not enough. Then report what
