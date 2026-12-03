@@ -2,8 +2,9 @@
 //! scanners and link previews open every link, so a GET must change nothing):
 //!
 //! * `/monitoring/request?url=...` (cloud only): the link the no-key MCP tool `start_monitoring`
-//!   hands an agent for its user. The tool itself sends no email. Here the person types their own
-//!   address, behind Turnstile and the email caps, and the confirmation link below is emailed.
+//!   hands an agent for its user. The tool itself sends no email. Here the person signs in with
+//!   Google or GitHub and presses one button (no email at all), or types their own address,
+//!   behind Turnstile and the email caps, and the confirmation link below is emailed.
 //! * `/monitoring/start/{token}` (cloud only): that confirmation link. The POST signs the person in (creating a Free account when the address has none),
 //!   adds the site with its weekly crawls and first crawl, and shows an API key once.
 //! * `/monitoring/resume/{token}`: the link in the "Keep monitoring?" email. It does not sign the
@@ -51,6 +52,10 @@ pub fn routes() -> Router<AppState> {
         .route("/monitoring/resume/{token}", get(confirm).post(resume))
         .route("/monitoring/start/{token}", get(start_confirm).post(start))
         .route(REQUEST_PATH, get(request_page).post(request))
+        .route(
+            "/monitoring/request/start",
+            axum::routing::post(start_signed_in),
+        )
 }
 
 // ---- /monitoring/request: the person asks for the confirmation email themselves ----
@@ -67,6 +72,32 @@ struct RequestPage {
     sent: bool,
     /// Turnstile's site key, when the form is gated.
     turnstile_site_key: Option<String>,
+    /// Signed in: no email is needed, one button starts monitoring on this account.
+    signed_in: bool,
+    google: bool,
+    github: bool,
+    /// This page's own path and query, to come back to after signing in.
+    next: String,
+}
+
+impl RequestPage {
+    fn new(state: &AppState, url: &url::Url, email: String, signed_in: bool) -> RequestPage {
+        let mut next = url::Url::parse("http://x/").expect("a constant");
+        next.set_path(REQUEST_PATH);
+        next.query_pairs_mut().append_pair("url", url.as_str());
+        RequestPage {
+            domain: domain_of(url),
+            url: url.to_string(),
+            email,
+            error: None,
+            sent: false,
+            turnstile_site_key: state.config.turnstile.as_ref().map(|t| t.site_key.clone()),
+            signed_in,
+            google: state.config.google.is_some(),
+            github: state.config.github.is_some(),
+            next: format!("{}?{}", next.path(), next.query().unwrap_or_default()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,14 +123,9 @@ async fn request_page(
 ) -> Result<Response, AppError> {
     require_cloud(&state)?;
     let url = public_target(&q.url).map_err(AppError::BadRequest)?;
-    let page = RequestPage {
-        domain: domain_of(&url),
-        url: url.to_string(),
-        email: user.map(|u| u.account.email).unwrap_or_default(),
-        error: None,
-        sent: false,
-        turnstile_site_key: state.config.turnstile.as_ref().map(|t| t.site_key.clone()),
-    };
+    let signed_in = user.is_some();
+    let email = user.map(|u| u.account.email).unwrap_or_default();
+    let page = RequestPage::new(&state, &url, email, signed_in);
     Ok(([(header::CACHE_CONTROL, "no-store")], html(&page)?).into_response())
 }
 
@@ -116,14 +142,7 @@ async fn request(
     require_cloud(&state)?;
     let url = public_target(&form.url).map_err(AppError::BadRequest)?;
     let domain = domain_of(&url);
-    let mut page = RequestPage {
-        domain: domain.clone(),
-        url: url.to_string(),
-        email: form.email.trim().to_owned(),
-        error: None,
-        sent: false,
-        turnstile_site_key: state.config.turnstile.as_ref().map(|t| t.site_key.clone()),
-    };
+    let mut page = RequestPage::new(&state, &url, form.email.trim().to_owned(), false);
     let mut status = StatusCode::OK;
     match email::parse(&form.email) {
         None => page.error = Some("That doesn't look like an email address.".to_owned()),
@@ -153,6 +172,32 @@ async fn request(
         }
     }
     Ok((status, [(header::CACHE_CONTROL, "no-store")], html(&page)?).into_response())
+}
+
+#[derive(Deserialize)]
+struct StartForm {
+    url: String,
+}
+
+/// Signed in (by Google, GitHub or an earlier link): the account's address is already proven,
+/// so no email is sent. Adds the site to the account and shows a key once.
+async fn start_signed_in(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Form(form): Form<StartForm>,
+) -> Result<Response, AppError> {
+    require_cloud(&state)?;
+    let url = public_target(&form.url).map_err(AppError::BadRequest)?;
+    let domain = domain_of(&url).trim_end_matches('.').to_owned();
+    add_site_and_key(
+        &state,
+        &user.account,
+        url.as_str(),
+        domain,
+        String::new(),
+        false,
+    )
+    .await
 }
 
 /// Stores a start-monitoring token and emails its link to `address`, unless the address opted
@@ -476,7 +521,22 @@ async fn confirm_start(
     };
     // Opening a link from one of our emails counts as activity for the inactivity check.
     codoseo_store::accounts::record_email_click(&state.pool, account.id).await?;
+    // The link is the sign-in: the session starts with the page that shows the key.
+    add_site_and_key(state, &account, &start_url, domain, token, true).await
+}
 
+/// Adds the site to `account` (unless it is there, or the plan is full), mints one API key and
+/// shows it once. `sign_in` also starts a session, for a visitor who came by the emailed link;
+/// someone already signed in keeps theirs.
+async fn add_site_and_key(
+    state: &AppState,
+    account: &codoseo_store::accounts::Account,
+    start_url: &str,
+    domain: String,
+    token: String,
+    sign_in: bool,
+) -> Result<Response, AppError> {
+    let address = account.email.clone();
     let max_sites = PlanLimits::for_plan(account.plan).max_sites;
     let owned = |sites: &[Site]| sites.iter().find(|s| s.domain == domain).cloned();
     let mut site = owned(&sites::list_for_account(&state.pool, account.id).await?);
@@ -487,7 +547,7 @@ async fn confirm_start(
                 &state.pool,
                 account.id,
                 &domain,
-                &start_url,
+                start_url,
                 schedule_for(account.plan),
                 max_sites.map(i64::from),
                 FIRST_CRAWL_PRIORITY,
@@ -532,7 +592,10 @@ async fn confirm_start(
     let mcp_url = keys::mcp_url(&state.config)?;
     // The session first and the key last: the key is the one thing that can't be shown again,
     // so nothing that can fail comes after it but rendering the page.
-    let cookie = session::start(state, account.id).await?;
+    let cookie = match sign_in {
+        true => Some(session::start(state, account.id).await?),
+        false => None,
+    };
     let key = keys::generate();
     let created = api_keys::create(
         &state.pool,
@@ -578,15 +641,16 @@ async fn confirm_start(
         }
     };
     // The key is on this page, once: nothing may cache it, and the session cookie goes with it.
-    Ok((
-        AppendHeaders([
-            (header::SET_COOKIE, cookie),
-            (
-                header::CACHE_CONTROL,
-                axum::http::HeaderValue::from_static("no-store"),
-            ),
-        ]),
-        body,
-    )
-        .into_response())
+    let no_store = (
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(match cookie {
+        Some(cookie) => (
+            AppendHeaders([(header::SET_COOKIE, cookie), no_store]),
+            body,
+        )
+            .into_response(),
+        None => (AppendHeaders([no_store]), body).into_response(),
+    })
 }

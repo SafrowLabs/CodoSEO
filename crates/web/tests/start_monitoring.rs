@@ -169,6 +169,85 @@ async fn the_form_is_gated_by_turnstile_when_it_is_configured() {
 }
 
 #[tokio::test]
+async fn the_page_offers_google_sign_in_that_comes_back_to_it() {
+    let app = TestApp::with_config(cloud_config_with(&[
+        ("GOOGLE_CLIENT_ID", "id"),
+        ("GOOGLE_CLIENT_SECRET", "secret"),
+    ]))
+    .await;
+    let page = app
+        .get("/monitoring/request?url=example.com%2Fblog", None)
+        .await;
+    assert!(
+        page.body.contains(
+            r#"href="/auth/google?next=/monitoring/request%3Furl%3Dhttps%253A%252F%252Fexample.com%252Fblog""#
+        ),
+        "{}",
+        page.body
+    );
+    // Without a provider configured there is only the email form.
+    let plain = cloud().await;
+    let page = plain.get("/monitoring/request?url=example.com", None).await;
+    assert!(!page.body.contains("/auth/google"), "{}", page.body);
+    assert!(page.body.contains(r#"name="email""#), "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_signed_in_visitor_starts_monitoring_with_one_button_and_no_email() {
+    let app = cloud().await;
+    let (account, cookie) = app.login("owner@example.org").await;
+    let page = app
+        .get("/monitoring/request?url=example.com%2Fblog", Some(&cookie))
+        .await;
+    assert!(page.body.contains("owner@example.org"), "{}", page.body);
+    assert!(
+        page.body.contains(r#"action="/monitoring/request/start""#),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(r#"name="email""#), "{}", page.body);
+    assert_eq!(count(&app, "SELECT count(*) FROM sites").await, 0);
+
+    let res = app
+        .post(
+            "/monitoring/request/start",
+            "url=https%3A%2F%2Fexample.com%2Fblog",
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert!(
+        res.body.contains("Monitoring started for example.com"),
+        "{}",
+        res.body
+    );
+    assert_eq!(res.header("cache-control"), Some("no-store"));
+    assert!(res.cookie("codoseo_session").is_none(), "keeps its session");
+    let key = key_in(&res);
+    assert!(key.starts_with("cdo_"));
+    let (domain, owner): (String, uuid::Uuid) =
+        sqlx::query_as("SELECT domain, account_id FROM sites")
+            .fetch_one(app.pool())
+            .await
+            .unwrap();
+    assert_eq!((domain.as_str(), owner), (DOMAIN, account.id));
+    assert_eq!(count(&app, "SELECT count(*) FROM api_keys").await, 1);
+    assert_eq!(mails(&app), 0, "no email at any step");
+    assert_eq!(count(&app, "SELECT count(*) FROM login_tokens").await, 0);
+
+    // Signed out, the button does nothing but ask for a sign-in.
+    let res = app
+        .post(
+            "/monitoring/request/start",
+            "url=https%3A%2F%2Fother.example%2F",
+            None,
+        )
+        .await;
+    assert_ne!(res.status, StatusCode::OK);
+    assert_eq!(count(&app, "SELECT count(*) FROM sites").await, 1);
+}
+
+#[tokio::test]
 async fn the_form_emails_a_confirmation_link_and_stores_only_its_hash() {
     let app = cloud().await;
     let res = request(&app, "Owner@Example.org").await;
