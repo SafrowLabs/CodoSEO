@@ -246,10 +246,11 @@ struct PageEnd {
     /// The renderer itself was unavailable (the browser or its proxy): no fault of the page,
     /// which goes back to the queue.
     unavailable: bool,
-    /// The gateway explained the trouble as its own resolver failing while this page's names
-    /// were looked up: the page goes back, but the loop does not back off for everyone, and the
-    /// page counts toward its sample's breaker (a hostile page could otherwise pause rendering
-    /// for every account).
+    /// The gateway confirmed its own resolver failing (its known-good names too) while this
+    /// page's names were looked up: no fault of the page, which goes back (its give-back cap
+    /// still bounds it) without counting toward its sample's breaker, and the queue pauses
+    /// briefly instead of backing off more and more. A page's own unresolvable names are a page
+    /// failure, told apart by the gateway.
     explained: bool,
 }
 
@@ -379,7 +380,13 @@ pub enum Step {
     Unavailable,
     /// The page was no longer this worker's, or the worker is shutting down.
     Dropped,
+    /// The gateway's resolver is in trouble (confirmed by its own probes): the page went back
+    /// and the queue pauses for [`RESOLVER_PAUSE`], without the growing backoff.
+    Paused,
 }
+
+/// How long the loop pauses when the gateway reports its resolver in trouble.
+pub const RESOLVER_PAUSE: Duration = Duration::from_secs(15);
 
 /// What the loop keeps from one page to the next: only a cache. Anything that must hold across
 /// workers and restarts (the breaker, a page's unavailable count) is kept in the database.
@@ -505,13 +512,10 @@ pub async fn render_once(
     if end.unavailable {
         let given = store::give_back(pool, page.sample_id, page.n, worker_id).await?;
         if end.explained {
-            // Explained by the page's own report: no backoff for everyone, and it counts toward
-            // the sample's breaker.
-            if store::add_lockup(pool, page.sample_id).await? >= BREAKER_LOCKUPS {
-                tracing::warn!(sample = %page.sample_id, "render: stopping the sample after repeated lockups");
-                store::stop(pool, page.sample_id, store::STOPPED_REASON).await?;
-            }
-            return Ok(Step::Rendered);
+            return Ok(match given {
+                store::GiveBack::Queued => Step::Paused,
+                store::GiveBack::Failed | store::GiveBack::Gone => Step::Rendered,
+            });
         }
         return Ok(match given {
             // Back in the queue: the loop backs off before the browser is tried again.
@@ -588,6 +592,10 @@ pub async fn render_loop(
             }
             Ok(Step::Dropped) => continue,
             Ok(Step::Idle) => IDLE_POLL,
+            Ok(Step::Paused) => {
+                tracing::warn!(pause = ?RESOLVER_PAUSE, "render: the gateway's resolver is in trouble; pausing");
+                RESOLVER_PAUSE
+            }
             Ok(Step::Unavailable) => {
                 let pause = backoff;
                 backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -985,8 +993,8 @@ mod tests {
             assert!(!end(r).explained, "{r:?}");
         }
         assert!(proxy_outcome(Err(CdpError::Connect("refused".into())), &e).unavailable);
-        // The gateway's resolver failing (its known-good name too): given back, explained, so
-        // no backoff for everyone and counted toward the breaker.
+        // The gateway's resolver failing (its known-good names too): given back, explained, so a
+        // short pause instead of the growing backoff, and not counted toward the breaker.
         let x = end(PageReport {
             lookup_failed: 2,
             ..PageReport::default()

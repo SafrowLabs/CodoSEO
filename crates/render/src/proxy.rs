@@ -137,10 +137,10 @@ pub struct Proxy<L: Lookup + Clone, C: Connect> {
     admission: Arc<Admission>,
     pages: Mutex<HashMap<String, PageUse>>,
     reports: Arc<Reports>,
-    /// A name known to resolve, looked up when a page's name could not be: if it resolves, the
-    /// failure is the page's (its name's servers), otherwise the gateway's resolver is in
-    /// trouble. `None`: every failed lookup is the gateway's.
-    probe_name: Option<String>,
+    /// Names known to resolve, looked up when a page's name could not be: if any resolves, the
+    /// failure is the page's (its name's servers); only if all fail is the gateway's resolver
+    /// in trouble. Empty: every failed lookup is the gateway's.
+    probe_names: Vec<String>,
     /// The last probe: when, and whether the resolver answered.
     probe: Mutex<Option<(std::time::Instant, bool)>>,
 }
@@ -175,30 +175,36 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             limits,
             pages: Mutex::new(HashMap::new()),
             reports: Arc::new(Reports::new()),
-            probe_name: None,
+            probe_names: Vec::new(),
             probe: Mutex::new(None),
         }
     }
 
-    /// Checks the gateway's own resolver with `name` when a page's name could not be looked up.
-    pub fn with_probe_name(mut self, name: Option<String>) -> Proxy<L, C> {
-        self.probe_name = name.filter(|n| !n.is_empty());
+    /// Checks the gateway's own resolver with `names` when a page's name could not be looked up.
+    pub fn with_probe_names(mut self, names: Vec<String>) -> Proxy<L, C> {
+        self.probe_names = names.into_iter().filter(|n| !n.is_empty()).collect();
         self
     }
 
     /// Whether the gateway's resolver works now (its last answer reused for [`PROBE_TTL`]).
     async fn resolver_works(&self) -> bool {
-        let Some(name) = &self.probe_name else {
+        if self.probe_names.is_empty() {
             return false;
-        };
+        }
         if let Some((at, ok)) = *self.probe.lock().unwrap_or_else(|p| p.into_inner())
             && at.elapsed() < PROBE_TTL
         {
             return ok;
         }
-        let ok = self.guard.resolver_answers(name).await;
+        let mut ok = false;
+        for name in &self.probe_names {
+            if self.guard.resolver_answers(name).await {
+                ok = true;
+                break;
+            }
+        }
         if !ok {
-            tracing::warn!(%name, "render proxy: the gateway's resolver did not answer");
+            tracing::warn!(names = ?self.probe_names, "render proxy: the gateway's resolver did not answer");
         }
         *self.probe.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((std::time::Instant::now(), ok));
@@ -342,12 +348,11 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
                 // A page's name that could not be looked up is the page's doing (a hostile page
                 // can point at servers that answer SERVFAIL or never answer) unless the
                 // gateway's own resolver fails a known-good name too.
-                let gateway_trouble =
-                    refusal == Refusal::LookupFailed && !self.resolver_works().await;
-                seen(if gateway_trouble {
-                    Seen::LookupFailed
-                } else {
-                    Seen::Refused
+                seen(match refusal {
+                    // Every lookup slot taken: the gateway's trouble.
+                    Refusal::LookupBusy => Seen::Busy,
+                    Refusal::LookupFailed if !self.resolver_works().await => Seen::LookupFailed,
+                    _ => Seen::Refused,
                 });
                 let _ = client.write_all(&status(403, "Forbidden", "")).await;
                 return;

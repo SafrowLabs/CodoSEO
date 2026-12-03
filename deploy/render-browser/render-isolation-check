@@ -2,13 +2,21 @@
 # Checks, from inside the browser container, that the browser can reach nothing but the render
 # gateway's proxy. Run it after every deploy that touches the browser or its network:
 #
-#   render-isolation-check --public IP... --services IP...
+#   render-isolation-check --public IP... --services IP... [--gateway IP...]
 #
 #   --public    the server's own public addresses (IPv4 and IPv6), from the provider's panel or
 #               `curl -4 https://ifconfig.co` and `curl -6 https://ifconfig.co` on the server
 #   --services  the addresses of the app's containers (Postgres, web, worker, the gateway on the
 #               app's network), from the server:
 #               docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <container>
+#   --gateway   the render network's bridge gateway addresses as Docker records them, from the
+#               server (with an isolated gateway mode, usually none):
+#               docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' <project>_render
+#               The script also tries the default routes (IPv4 and IPv6) and the subnet's .1.
+#
+# It also checks the container's capability bounding set (from PID 1, the init Docker adds, so
+# it reads the container's own whatever user `docker exec` runs this as): it must be exactly
+# CAP_SETUID, CAP_SETGID and CAP_KILL.
 #
 # Each address is tried on the ports a server or the app commonly listens on. A connection that
 # is refused counts as reachable: something answered. Prints one line per target, then PASS
@@ -23,22 +31,25 @@ line() { printf '%-12s %s\n' "$1" "$2"; }
 fail() { line "$1" "$2"; failures=$((failures + 1)); }
 
 usage() {
-    echo "usage: render-isolation-check --public IP... --services IP..." >&2
+    echo "usage: render-isolation-check --public IP... --services IP... [--gateway IP...]" >&2
     exit 2
 }
 public=()
 services=()
+given_gateways=()
 mode=""
 for a in "$@"; do
     case $a in
     --public) mode=public ;;
     --services) mode=services ;;
+    --gateway) mode=gateway ;;
     -h | --help) usage ;;
     -*) usage ;;
     *)
         case $mode in
         public) public+=("$a") ;;
         services) services+=("$a") ;;
+        gateway) given_gateways+=("$a") ;;
         *) usage ;;
         esac
         ;;
@@ -104,6 +115,15 @@ done < /proc/net/route
 if ! awk 'NR > 1 && $2 == "00000000" { found = 1 } END { exit !found }' /proc/net/route; then
     line info "no default route"
 fi
+# IPv6 default routes (destination ::/0 with a next hop).
+while read -r dest plen _src _splen hop _metric _ref _use _flags iface; do
+    if [[ $dest == 00000000000000000000000000000000 && $plen == 00 && $hop != 00000000000000000000000000000000 ]]; then
+        gw6=$(sed -E 's/(.{4})/\1:/g; s/:$//' <<< "$hop")
+        gateways+=("$gw6")
+        line info "IPv6 default route via $gw6 on $iface"
+    fi
+done < /proc/net/ipv6_route
+gateways+=("${given_gateways[@]}")
 own=$(getent ahostsv4 "$(cat /etc/hostname)" 2>/dev/null | awk 'NR == 1 { print $1 }')
 for gw in $(printf '%s\n' "${gateways[@]}" | sort -u); do
     [[ $gw == "$own" ]] && continue
@@ -149,6 +169,14 @@ for addr in "${public[@]}"; do
         must_block "$addr" "$port" "the server's public address"
     done
 done
+
+# The container's capability bounding set: exactly CAP_SETUID, CAP_SETGID and CAP_KILL.
+bnd=$(awk '/^CapBnd:/ { print $2 }' /proc/1/status 2>/dev/null)
+if [[ $bnd == 00000000000000e0 ]]; then
+    line ok "capability bounding set $bnd (CAP_KILL, CAP_SETGID, CAP_SETUID)"
+else
+    fail WRONG "capability bounding set ${bnd:-unreadable}: it must be 00000000000000e0 (CAP_KILL, CAP_SETGID, CAP_SETUID only: cap_drop ALL, cap_add the three)"
+fi
 
 # The one way out.
 if [[ $(reach render-proxy 3128) == open ]]; then

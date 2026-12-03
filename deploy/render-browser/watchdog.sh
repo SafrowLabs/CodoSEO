@@ -78,9 +78,12 @@ uncapped() {
     setpriv --inh-caps=-all --ambient-caps=-all "$@"
 }
 
-# One probe: GET /json/version on the browser's own port, answered 200 within TIMEOUT.
+# One probe: GET /json/version on the browser's own port, answered 200 within TIMEOUT. Run
+# without the supervisor's capabilities (as the healthcheck, it has none to drop).
 probe() {
-    timeout "$((TIMEOUT + 1))" bash -c '
+    local run=()
+    [[ $(id -u) == "$SUPERVISOR_UID" ]] && run=(setpriv --inh-caps=-all --ambient-caps=-all)
+    "${run[@]}" timeout "$((TIMEOUT + 1))" bash -c '
         exec 3<>"/dev/tcp/127.0.0.1/'"$DEVTOOLS_PORT"'" || exit 1
         printf "GET /json/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
         IFS= read -r -t '"$TIMEOUT"' line <&3 || exit 1
@@ -152,7 +155,7 @@ fi
 
 # The gateway's address: the only peer DevTools and the control port accept. Fail closed.
 gateway_ip() {
-    getent ahostsv4 "${RENDER_GATEWAY_HOST:-render-proxy}" 2>/dev/null | awk 'NR == 1 { print $1 }'
+    uncapped getent ahostsv4 "${RENDER_GATEWAY_HOST:-render-proxy}" 2>/dev/null | awk 'NR == 1 { print $1 }'
 }
 GATEWAY_IP=""
 for _ in $(seq 1 30); do
@@ -254,6 +257,31 @@ listeners_ok() {
     done
 }
 
+# Whether the sockets listening on DevTools' and the control port belong to the supervisor's
+# user, and nothing else listens there (from /proc/net/tcp: the ports in hex, LISTEN is 0A).
+listening_ours() {
+    uncapped awk -v a="$(printf '%04X' "$PUBLIC_PORT")" -v b="$(printf '%04X' "$CONTROL_PORT")" \
+        -v u="$SUPERVISOR_UID" '
+        NR > 1 && $4 == "0A" {
+            split($2, local, ":")
+            if (local[2] == a || local[2] == b) {
+                seen[local[2]] = 1
+                if ($8 != u) bad = 1
+            }
+        }
+        END { exit (bad || !seen[a] || !seen[b]) }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
+# Deletes everything the browser's user left: its home (profile, NSS database, font cache,
+# config) and every file it owns under /tmp and /dev/shm, then makes its home again, empty and
+# 0700. Run only once none of its processes is left.
+clean_browser_files() {
+    as_browser bash -c '
+        rm -rf "$1"
+        find /tmp /dev/shm -xdev -user "$2" -depth -exec rm -rf {} + 2>/dev/null
+        mkdir -m 0700 "$1"' _ "$BROWSER_HOME" "$BROWSER_UID"
+}
+
 # The processes of the browser's user (any of their real, effective or saved ids).
 browser_pids() {
     local f
@@ -288,6 +316,14 @@ stop() {
     kill_browser_user
     exit 0
 }
+
+# Listens again (for the gateway's current address): with none of the browser user's processes
+# left, so none can take a port while the listeners are down.
+relisten() {
+    kill_browser_user
+    stop_listeners
+    start_listeners
+}
 trap stop TERM INT
 
 child=0
@@ -299,8 +335,8 @@ start_browser() {
     started=$(date +%s)
     setsid setpriv --reuid="$BROWSER_UID" --regid="$BROWSER_UID" --clear-groups \
         --inh-caps=-all --ambient-caps=-all \
-        env HOME="$BROWSER_HOME" bash -c 'rm -rf "$1"; shift; exec "$@"' _ "$PROFILE" \
-        /headless-shell/headless-shell "${FLAGS[@]}" "${EXTRA[@]}" about:blank &
+        env HOME="$BROWSER_HOME" /headless-shell/headless-shell "${FLAGS[@]}" "${EXTRA[@]}" \
+        about:blank &
     child=$!
     log "browser started (pid $child, restarts so far $restarts)"
     for _ in $(seq 1 120); do
@@ -312,6 +348,8 @@ start_browser() {
 }
 
 rm -f "$STATE"/req.*
+kill_browser_user
+clean_browser_files
 start_listeners
 
 restarts=0
@@ -320,6 +358,7 @@ start_browser
 while true; do
     failed=0
     pending=()
+    relisten_now=0
     next_probe=$(( $(date +%s) + INTERVAL ))
     while kill -0 "$child" 2>/dev/null; do
         sleep 0.25
@@ -346,20 +385,22 @@ while true; do
                 break
             fi
         fi
-        # The gateway's address can change when it restarts, and a listener can die: listen
-        # again, for the gateway's current address.
+        # The gateway's address can change when it restarts, a listener can die, and something
+        # else can be listening on its port: kill the browser's user, listen again (for the
+        # gateway's current address), and start a fresh browser.
         ip=$(gateway_ip)
-        if [[ -n $ip && $ip != "$GATEWAY_IP" ]] || ! listeners_ok; then
+        if [[ -n $ip && $ip != "$GATEWAY_IP" ]] || ! listeners_ok || ! listening_ours; then
             [[ -n $ip ]] && GATEWAY_IP=$ip
-            stop_listeners
-            start_listeners
+            log "the listeners are not the supervisor's alone (or the gateway moved): listening again with a fresh browser"
+            relisten_now=1
+            break
         fi
         if (( now - last_age_check >= 86400 )); then
             age_check
             last_age_check=$now
         fi
     done
-    if (( ${#pending[@]} == 0 )) && (( $(date +%s) - started < 5 )); then
+    if (( ${#pending[@]} == 0 && ! relisten_now )) && (( $(date +%s) - started < 5 )); then
         quick_exits=$((quick_exits + 1))
         if (( quick_exits >= 2 )); then
             log "the browser keeps exiting at start. If its log says \"No usable sandbox\", the container is missing the seccomp profile chrome-sandbox.json; see docs/rendering.md (RENDER_SANDBOX)"
@@ -370,6 +411,10 @@ while true; do
     fi
     kill_browser_user
     wait "$child" 2>/dev/null
+    clean_browser_files
+    if (( relisten_now )); then
+        relisten
+    fi
     restarts=$((restarts + 1))
     if start_browser; then answer=ok; else answer=failed; fi
     # Each request gets the answer: "ok" only when the fresh browser answered.

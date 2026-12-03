@@ -137,9 +137,14 @@ The browser image's entrypoint (`watchdog.sh`) keeps the browser answering.
     none still running, so none can fork its way out. Then it kills them all.
   - Nothing a page started survives the browser it came from, even with `setsid` or a renamed
     process. Tested on the real stack.
+  - Then it deletes everything the browser's user left: its whole home (profile, NSS database,
+    font cache, config) and every file it owns under `/tmp` and `/dev/shm`. It makes the home
+    again, empty and 0700. The same happens before every recycle.
   - It needs no Docker socket and no restart policy.
-  - It also restarts a socat listener that died, after checking each one is its own child
-    running as its user.
+  - On every probe pass it checks the sockets listening on 9222 and 9224 belong to its own user
+    and that both listeners are its children. If one died, something else listens there, or the
+    gateway's address changed, it kills the browser's user before listening again, then starts
+    a fresh browser. So no process of the browser's user exists while the ports are free.
   - The image's healthcheck runs the same probe.
 - **Recycle.** On the control port, the gateway (and only the gateway) can ask for a fresh
   browser. The worker asks before every page.
@@ -209,7 +214,7 @@ the feature off.
 | `CODOSEO_RENDER_TOKEN` | required | The same secret as on the app. |
 | `CODOSEO_RENDER_CHROME` | required | The browser's DevTools address: `browser:9222`. |
 | `CODOSEO_RENDER_CONTROL` | the browser's host, port 9224 | The watchdog's control port, for recycling the browser. |
-| `CODOSEO_RENDER_PROBE_NAME` | `BASE_URL`'s host | A name known to resolve. When a page's name can't be looked up, the gateway looks this one up too: if it resolves, the failure is the page's; otherwise the gateway's resolver is in trouble. `none`: no probe (every failed lookup is the gateway's). |
+| `CODOSEO_RENDER_PROBE_NAME`, `CODOSEO_RENDER_PROBE_NAME_2` | `BASE_URL`'s host, `dns.google` | Names known to resolve. When a page's name can't be looked up, the gateway looks these up too: if either resolves, the failure is the page's; only if both fail is the gateway's resolver in trouble. `none` turns one off. |
 | `CODOSEO_MODE` | cloud policy | `cloud` (or unset): the browser reaches only public addresses. `selfhost`: private addresses too, as the self-hosted crawler does. |
 | `BASE_URL` | none | The app's public URL; its host is never reached. |
 | `CODOSEO_RENDER_PROXY_BIND` | `0.0.0.0:3128` | Where the proxy listens: `ip:port`, or `name:port`, resolved at start. The compose file uses `render-proxy:3128`, an alias the gateway has on the render network only. |
@@ -280,6 +285,8 @@ Before `CODOSEO_RENDER_CDP_URL` is set anywhere, every item holds.
 
 3. Chromium's sandbox is on and verified on the production host. `RENDER_SANDBOX` is unset or
    `on`, the browser's log shows no "No usable sandbox!", and no `RENDER_SANDBOX=off` warning.
+   The next hardening step, when the server can take it, is gVisor (`runtime: runsc` on the
+   browser service; see "Chromium's sandbox").
 4. The browser's digest is less than two weeks old, with no age `WARNING:` in its log. It is
    bumped at least every two weeks ("Keeping the browser current").
 
@@ -290,16 +297,22 @@ Before `CODOSEO_RENDER_CDP_URL` is set anywhere, every item holds.
 6. The isolation check passes, with the server's public addresses and the app's container
    addresses:
    `docker compose exec browser render-isolation-check --public 203.0.113.10 2001:db8:1234::1
-   --services 172.20.0.5 172.20.0.6 172.20.0.7 172.20.0.8`.
+   --services 172.20.0.5 172.20.0.6 172.20.0.7 172.20.0.8 --gateway <render network gateways>`.
    - Get the container addresses with
      `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <container>`
-     for Postgres, web, worker and the gateway.
+     for Postgres, web, worker and the gateway. Get the render network's gateways with
+     `docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' <project>_render`
+     (with the isolated mode, usually none: then leave `--gateway` out). The script also tries
+     the IPv4 and IPv6 default routes and the subnet's .1.
    - It tries the app's services by name and by address, the gateway's other ports, the
      internet over IPv4 and IPv6, cloud metadata, the network's gateway, and each given address.
      The ports are 22, 80, 443, 2375, 2376, 5432, 6001, 6002, 8000, 8080 and 9090, plus the app's
      own ports for the containers. A refused connection counts as open, since something
      answered.
-   - It also checks that the container has exactly one network interface.
+   - It also checks that the container has exactly one network interface, and that the
+     container's capability bounding set is exactly `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL`:
+     the line `ok capability bounding set 00000000000000e0`. It reads PID 1's set, so it checks
+     the container's own whichever user `docker exec` runs it as.
    - It prints one line per target, then `PASS` only if every target is blocked and the
      gateway's proxy is reachable.
    - On any `OPEN` or `FAIL`: stop and remove the browser and gateway services (below), not
@@ -364,7 +377,8 @@ sample.
   | a refused address, or a name that does not exist | the page fails |
   | a dead or silent server | the page fails and counts toward the sample's limit |
   | a name that can't be looked up while the gateway's own resolver answers for a known-good name (a page pointing at servers that answer SERVFAIL or never answer) | the page fails |
-  | the gateway's own resolver failing (its known-good name too) | the page goes back for another try (at most 3 times) and counts toward the sample's limit; the loop does not back off for everyone |
+  | the gateway's own resolver failing (both known-good names too) | the page goes back for another try (at most 3 times) without counting toward the sample's limit, and the queue pauses 15 seconds |
+  | every lookup slot of the gateway taken | as the gateway being busy: the page goes back and the loop backs off |
   | anything the gateway can't explain | the page goes back for another try, at most 3 times, and the loop backs off |
 - **Workers and popups.** Popups are blocked, and shared workers can't be created. Service
   workers are policed when the browser runs them, but that is verified on full Chromium (154)
@@ -416,7 +430,10 @@ adds two services to that same resource: `browser` and `gateway`.
    Then, in Coolify's terminal for the `browser` container, run `render-isolation-check` with
    the server's public addresses and those container addresses, for example
    `render-isolation-check --public 203.0.113.10 2001:db8:1234::1 --services 172.20.0.5
-   172.20.0.6 172.20.0.7 172.20.0.8`. The last line must be `PASS`.
+   172.20.0.6 172.20.0.7 172.20.0.8`. If
+   `docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' <the _render network>`
+   prints any address, add `--gateway` and those addresses. The output must include
+   `ok capability bounding set 00000000000000e0`, and the last line must be `PASS`.
 8. **If step 6 or 7 fails** (any `OPEN`, or `FAIL`): delete the `browser` and `gateway`
    services from the resource and redeploy. Clearing a variable is not enough. Then report what
    it printed.

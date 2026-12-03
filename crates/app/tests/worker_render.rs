@@ -724,18 +724,18 @@ async fn no_fresh_browser_gives_the_page_back_uncounted() {
     assert!(chrome.calls_to("Target.createBrowserContext").is_empty());
 }
 
-/// The gateway's resolver failing (its known-good name too) while the page's names were looked
-/// up: the page goes back, counted, but the loop does not back off for everyone, and it counts
-/// toward the sample's breaker, so a hostile sample can't pause rendering again and again.
+/// The gateway's resolver failing (its known-good names too) while the page's names were looked
+/// up: the page goes back (its give-back count still caps it), the queue pauses briefly instead
+/// of backing off more and more, and nothing counts toward the sample's breaker.
 #[tokio::test]
-async fn a_lookup_failure_the_gateway_reports_does_not_pause_everyone() {
+async fn a_resolver_failure_the_gateway_confirms_pauses_briefly() {
     let (db, sample, step) = tunnel_failed(Some(
         serde_json::json!({ "refused": 0, "unreachable": 0, "timed_out": 0, "busy": 0, "lookup_failed": 1 }),
     ))
     .await;
-    assert_eq!(step, Step::Rendered);
+    assert_eq!(step, Step::Paused);
     let pages = store::pages(&db.pool, sample).await.unwrap();
     assert_eq!(pages[0].status, PageStatus::Queued);
     assert_eq!(unavailable_counts(&db, sample).await[0], 1);
-    assert_eq!(lockups(&db, sample).await, 1);
+    assert_eq!(lockups(&db, sample).await, 0);
 }

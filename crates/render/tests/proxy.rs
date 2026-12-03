@@ -1013,7 +1013,8 @@ async fn a_page_can_not_make_a_name_fail_for_other_pages() {
 }
 
 /// `servfail.test` fails the way a resolver answering SERVFAIL does; `probe.test` (the gateway's
-/// known-good name) resolves unless the resolver is down.
+/// first known-good name) resolves unless the resolver is down; `probe2.test` never does (one
+/// known-good name failing alone is not resolver trouble).
 #[derive(Clone)]
 struct ServfailLookup {
     resolver_down: bool,
@@ -1056,7 +1057,7 @@ async fn a_failed_lookup_is_the_pages_unless_the_gateways_resolver_fails_too() {
                 },
                 limits(),
             )
-            .with_probe_name(Some("probe.test".into())),
+            .with_probe_names(vec!["probe.test".into(), "probe2.test".into()]),
         );
         let reports = proxy.reports();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

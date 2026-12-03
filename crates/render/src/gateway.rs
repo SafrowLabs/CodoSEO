@@ -16,9 +16,10 @@
 //!   there; anything else, unset included, is the strict cloud policy. (The worker reads unset
 //!   as self-hosted; the gateway errs the other way, since it exists for the hosted app.)
 //! - `BASE_URL`: its host is never reached by name.
-//! - `CODOSEO_RENDER_PROBE_NAME`: a name known to resolve (default: `BASE_URL`'s host; `none`:
-//!   no probe). When a page's name can't be looked up, the gateway looks this one up: if it
-//!   resolves, the failure is the page's, otherwise the gateway's resolver is in trouble.
+//! - `CODOSEO_RENDER_PROBE_NAME` and `CODOSEO_RENDER_PROBE_NAME_2`: names known to resolve
+//!   (defaults: `BASE_URL`'s host, and `dns.google`; `none` turns one off). When a page's name
+//!   can't be looked up, the gateway looks these up: if either resolves, the failure is the
+//!   page's; only if both fail is the gateway's resolver in trouble.
 //! - `CODOSEO_RENDER_DENY`: more addresses or ranges never reached, comma-separated (the origin
 //!   server's public address); a denied IPv4 address is denied in its IPv6 spellings too.
 //!   Required in the cloud policy, where `none` says there is nothing to list.
@@ -101,8 +102,8 @@ pub struct GatewayConfig {
     pub keys: Keys,
     pub browser: String,
     pub control: String,
-    /// A name known to resolve, for telling the gateway's resolver trouble from a page's.
-    pub probe_name: Option<String>,
+    /// Names known to resolve, for telling the gateway's resolver trouble from a page's.
+    pub probe_names: Vec<String>,
     pub proxy_bind: Bind,
     pub relay_bind: Bind,
     pub policy: AddressPolicy,
@@ -151,19 +152,32 @@ impl GatewayConfig {
             ),
         };
         let base_url = var("BASE_URL");
-        let probe_name = match var("CODOSEO_RENDER_PROBE_NAME") {
+        let probe = |name: &str, default: Option<String>| match var(name) {
             Some(n) if n.eq_ignore_ascii_case("none") => None,
             Some(n) => Some(n),
-            None => base_url
-                .as_deref()
-                .and_then(|b| url::Url::parse(b).ok())
-                .and_then(|u| u.host_str().map(str::to_owned)),
+            None => default,
         };
+        let probe_names: Vec<String> = [
+            probe(
+                "CODOSEO_RENDER_PROBE_NAME",
+                base_url
+                    .as_deref()
+                    .and_then(|b| url::Url::parse(b).ok())
+                    .and_then(|u| u.host_str().map(str::to_owned)),
+            ),
+            probe(
+                "CODOSEO_RENDER_PROBE_NAME_2",
+                Some(DEFAULT_PROBE_NAME_2.to_owned()),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         Ok(GatewayConfig {
             keys,
             browser,
             control,
-            probe_name,
+            probe_names,
             proxy_bind: bind("CODOSEO_RENDER_PROXY_BIND", "0.0.0.0:3128")?,
             relay_bind: bind("CODOSEO_RENDER_RELAY_BIND", "127.0.0.1:9223")?,
             policy,
@@ -205,6 +219,9 @@ impl GatewayConfig {
 }
 
 /// How long the gateway waits at startup for the browser's name to resolve.
+/// The second name the gateway looks up to tell its resolver's trouble from a page's.
+pub const DEFAULT_PROBE_NAME_2: &str = "dns.google";
+
 pub const BROWSER_RESOLVE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// How often the never-reached addresses are resolved again.
 pub const NEVER_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
@@ -325,7 +342,7 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
     let guard = Guard::new(guard_cfg, SystemLookup);
     let proxy = Arc::new(
         Proxy::new(guard, cfg.keys.clone(), TcpConnect, ProxyLimits::default())
-            .with_probe_name(cfg.probe_name.clone()),
+            .with_probe_names(cfg.probe_names.clone()),
     );
     let relay = Arc::new(
         Relay::new(
@@ -397,7 +414,7 @@ mod tests {
         assert!(cfg.deny.is_empty());
         assert_eq!(cfg.cdp_sessions, 1);
         assert_eq!(cfg.control, "chrome:9224");
-        assert_eq!(cfg.probe_name, None);
+        assert_eq!(cfg.probe_names, vec![DEFAULT_PROBE_NAME_2.to_owned()]);
         let probed = GatewayConfig::from_vars(vars(&[
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),
@@ -405,7 +422,13 @@ mod tests {
             ("BASE_URL", "https://app.example.com/"),
         ]))
         .unwrap();
-        assert_eq!(probed.probe_name.as_deref(), Some("app.example.com"));
+        assert_eq!(
+            probed.probe_names,
+            vec![
+                "app.example.com".to_owned(),
+                DEFAULT_PROBE_NAME_2.to_owned()
+            ]
+        );
         let selfhost = GatewayConfig::from_vars(vars(&[
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),

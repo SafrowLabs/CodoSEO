@@ -67,10 +67,13 @@ pub enum Refusal {
     /// The name does not exist (or has no address): the page's doing.
     #[error("the name did not resolve")]
     Lookup,
-    /// The name could not be looked up: the resolver failed or did not answer in time, or every
-    /// lookup slot of the gateway was taken. Not known to be the page's doing.
+    /// The name could not be looked up: the resolver failed or did not answer in time. Not known
+    /// to be the page's doing.
     #[error("the name could not be looked up")]
     LookupFailed,
+    /// Every lookup slot of the gateway was taken: the gateway's trouble, not the page's.
+    #[error("the gateway's lookups were all busy")]
+    LookupBusy,
 }
 
 /// Whether a failed lookup's error says the name does not exist (or has no address), as glibc
@@ -282,8 +285,8 @@ impl<L: Lookup + Clone> Guard<L> {
             .map_err(|_| Refusal::Lookup)?;
         let permit = tokio::time::timeout_at(wait, Arc::clone(&self.lookups).acquire_owned())
             .await
-            .map_err(|_| Refusal::LookupFailed)?
-            .map_err(|_| Refusal::LookupFailed)?;
+            .map_err(|_| Refusal::LookupBusy)?
+            .map_err(|_| Refusal::LookupBusy)?;
         let lookup = self.lookup.clone();
         let policy = self.cfg.policy;
         let task_name = name.to_owned();
