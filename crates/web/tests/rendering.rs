@@ -121,7 +121,7 @@ async fn without_a_browser_there_is_no_card_at_all() {
     let res = app
         .get(&format!("/s/{site}/audit/render"), Some(&cookie))
         .await;
-    assert_eq!(res.status, 204);
+    assert_eq!(res.status.as_u16(), 286);
 }
 
 #[tokio::test]
@@ -156,7 +156,7 @@ async fn a_rendering_sample_shows_its_progress_and_polls() {
     let res = app.get(&format!("/s/{site}/audit"), Some(&cookie)).await;
     let c = card(&res.body);
     assert!(c.contains("Waiting for its turn to render 2 pages"), "{c}");
-    assert!(c.contains(&format!("hx-get=\"/s/{site}/audit/render\"")));
+    assert!(c.contains(&format!("hx-get=\"/s/{site}/audit/render?n=2\"")));
     assert!(
         c.contains("A sample of 2 key pages rendered in headless Chrome. Not a rendered crawl.")
     );
@@ -223,4 +223,89 @@ async fn pages_outside_the_sample_have_no_rendered_tab() {
     assert!(!res.body.contains(">Rendered<"));
     // It falls back to the URL details.
     assert!(res.body.contains("URL details"));
+}
+
+#[tokio::test]
+async fn after_a_downgrade_the_sample_shows_nowhere() {
+    let app = app_on().await;
+    let (site, crawl, cookie) = crawled(&app, Plan::Pro).await;
+    sample(&app, crawl).await;
+    render_all(&app).await;
+    sqlx::query(
+        "UPDATE accounts SET plan = 'free' WHERE id = (SELECT account_id FROM sites WHERE id = $1)",
+    )
+    .bind(site)
+    .execute(app.pool())
+    .await
+    .unwrap();
+    // The session reads the plan again on the next request.
+    let res = app.get(&format!("/s/{site}/audit"), Some(&cookie)).await;
+    let c = card(&res.body);
+    assert!(
+        c.contains("Lite renders 10 key pages per crawl, Pro 20."),
+        "{c}"
+    );
+    assert!(!c.contains("Shop | Blue widgets"));
+    let hash = format!("{:016x}", codoseo_core::url::url_hash(&url("/")));
+    let res = app
+        .get_hx(
+            &format!("/s/{site}/explorer/detail?sel={hash}&tab=rendered"),
+            Some(&cookie),
+        )
+        .await;
+    assert!(!res.body.contains(">Rendered<"));
+}
+
+#[tokio::test]
+async fn a_sample_where_nothing_rendered_never_says_nothing_changed() {
+    let app = app_on().await;
+    let (site, crawl, cookie) = crawled(&app, Plan::Pro).await;
+    let id = sample(&app, crawl).await;
+    store::stop(app.pool(), id, store::STOPPED_REASON)
+        .await
+        .unwrap();
+    let res = app.get(&format!("/s/{site}/audit"), Some(&cookie)).await;
+    let c = card(&res.body);
+    assert!(!c.contains("Rendering changed nothing"), "{c}");
+    assert!(c.contains(store::STOPPED_REASON));
+}
+
+#[tokio::test]
+async fn a_crawl_with_no_page_to_sample_says_so() {
+    let app = app_on().await;
+    let (site, crawl, cookie) = crawled(&app, Plan::Lite).await;
+    store::enqueue_empty(app.pool(), crawl, Tier::Standard, store::NO_PAGES_REASON)
+        .await
+        .unwrap();
+    let res = app.get(&format!("/s/{site}/audit"), Some(&cookie)).await;
+    let c = card(&res.body);
+    assert!(c.contains("no pages to render"));
+    assert!(c.contains("No page of this crawl could be sampled"));
+    assert!(!c.contains("The next crawl renders"));
+    assert!(!c.contains("Rendering changed nothing"));
+    assert!(!c.contains('\u{2014}'));
+}
+
+#[tokio::test]
+async fn polling_stops_when_there_is_nothing_to_poll_and_after_half_an_hour() {
+    let app = app_on().await;
+    let (site, crawl, cookie) = crawled(&app, Plan::Pro).await;
+    sample(&app, crawl).await;
+    let res = app
+        .get(&format!("/s/{site}/audit/render?n=7"), Some(&cookie))
+        .await;
+    assert!(res.body.contains(&format!("/s/{site}/audit/render?n=8")));
+    // Past the cap the card no longer asks for another poll.
+    let res = app
+        .get(&format!("/s/{site}/audit/render?n=400"), Some(&cookie))
+        .await;
+    assert!(res.body.contains("Waiting for its turn"));
+    assert!(!res.body.contains("hx-get"));
+    // With the feature off there is nothing to poll: htmx's stop code.
+    let off = TestApp::with_config(cloud_config()).await;
+    let (site, _, cookie) = crawled(&off, Plan::Pro).await;
+    let res = off
+        .get(&format!("/s/{site}/audit/render"), Some(&cookie))
+        .await;
+    assert_eq!(res.status.as_u16(), 286);
 }

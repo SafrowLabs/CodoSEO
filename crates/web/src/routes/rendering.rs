@@ -6,7 +6,7 @@
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use codoseo_core::check::CheckId;
@@ -42,12 +42,19 @@ pub struct RenderCard {
     pub note: Option<String>,
     pub findings: Vec<FindingRow>,
     pub pages: Vec<PageRow>,
+    /// At least one page rendered and none fired a finding.
+    pub nothing_changed: bool,
+    /// The next poll's number: the card stops polling after [`MAX_POLLS`].
+    pub poll: u32,
 }
 
+/// Polls of a rendering card (every 5 seconds: half an hour), after which it waits for a reload.
+pub const MAX_POLLS: u32 = 360;
+
 impl RenderCard {
-    /// The card polls for its next state while the sample renders.
+    /// The card polls for its next state while the sample renders, for a while.
     pub fn polls(&self) -> bool {
-        self.kind == "running"
+        self.kind == "running" && self.poll <= MAX_POLLS
     }
 }
 
@@ -205,6 +212,8 @@ pub async fn card(
         note: None,
         findings: Vec::new(),
         pages: Vec::new(),
+        nothing_changed: false,
+        poll: 1,
     };
     if planned == 0 {
         return Ok(Some(empty(
@@ -228,6 +237,20 @@ pub async fn card(
     Ok(Some(done_card(base, &sample, &pages)))
 }
 
+/// [`card`], for its `poll`th poll.
+async fn card_for_poll(
+    state: &AppState,
+    site: Uuid,
+    crawl_id: Uuid,
+    plan: Plan,
+    poll: u32,
+) -> Result<Option<RenderCard>, AppError> {
+    Ok(card(state, site, crawl_id, plan).await?.map(|mut c| {
+        c.poll = poll;
+        c
+    }))
+}
+
 fn done_card(base: String, sample: &Sample, pages: &[SamplePage]) -> RenderCard {
     let rows: Vec<PageRow> = pages.iter().map(|p| page_row(&base, p)).collect();
     let rendered = pages
@@ -239,7 +262,7 @@ fn done_card(base: String, sample: &Sample, pages: &[SamplePage]) -> RenderCard 
         .filter(|p| p.status == PageStatus::Failed)
         .count();
     let running = matches!(sample.status, SampleStatus::Queued | SampleStatus::Running);
-    let findings = match &sample.summary {
+    let findings: Vec<FindingRow> = match &sample.summary {
         Some(s) => s
             .counts()
             .into_iter()
@@ -280,7 +303,11 @@ fn done_card(base: String, sample: &Sample, pages: &[SamplePage]) -> RenderCard 
     RenderCard {
         base,
         kind: if running { "running" } else { "done" },
-        line: sample_line(i64::from(sample.pages_total)),
+        line: if sample.pages_total == 0 {
+            "The sample renders key pages in headless Chrome. Not a rendered crawl.".to_owned()
+        } else {
+            sample_line(i64::from(sample.pages_total))
+        },
         progress: if running {
             if sample.pages_done == 0 && sample.status == SampleStatus::Queued {
                 format!(
@@ -296,14 +323,18 @@ fn done_card(base: String, sample: &Sample, pages: &[SamplePage]) -> RenderCard 
         } else {
             String::new()
         },
-        aside: if failed > 0 {
+        aside: if sample.pages_total == 0 {
+            "no pages to render".to_owned()
+        } else if failed > 0 {
             format!("{rendered} rendered, {failed} failed")
         } else {
             format!("{rendered} rendered")
         },
+        nothing_changed: !running && rendered > 0 && findings.is_empty(),
         note,
         findings,
         pages: rows,
+        poll: 1,
     }
 }
 
@@ -318,15 +349,28 @@ async fn partial(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(site): Path<String>,
+    Query(q): Query<PollQuery>,
 ) -> Result<Response, AppError> {
+    // 286 tells htmx to stop polling: nothing (more) to show here.
+    let stop = || {
+        axum::http::StatusCode::from_u16(286)
+            .unwrap_or(axum::http::StatusCode::NO_CONTENT)
+            .into_response()
+    };
     let site = load_site(&state, &user, site_id(&site)?).await?;
     let Some(crawl) = codoseo_store::crawls::latest_done(&state.pool, site.id).await? else {
-        return Ok(axum::http::StatusCode::NO_CONTENT.into_response());
+        return Ok(stop());
     };
-    match card(&state, site.id, crawl.id, user.account.plan).await? {
+    let poll = q.n.unwrap_or(1).min(MAX_POLLS + 1);
+    match card_for_poll(&state, site.id, crawl.id, user.account.plan, poll).await? {
         Some(r) => Ok(html(&CardPartial { r })?.into_response()),
-        None => Ok(axum::http::StatusCode::NO_CONTENT.into_response()),
+        None => Ok(stop()),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct PollQuery {
+    n: Option<u32>,
 }
 
 /// The explorer's Rendered tab for one sampled page.
@@ -335,14 +379,16 @@ pub struct RenderedTab {
     pub line: String,
 }
 
-/// The sampled page of `crawl_id` at `url_hash`, if the install has a browser and the page
-/// was sampled.
+/// The sampled page of `crawl_id` at `url_hash`, if the install has a browser, the plan
+/// includes the sample and the page was sampled.
 pub async fn sampled_page(
     state: &AppState,
+    plan: Plan,
     crawl_id: Uuid,
     url_hash: u64,
 ) -> Result<Option<(Sample, SamplePage)>, AppError> {
-    if !state.config.render {
+    // Off, or a plan without the sample (after a downgrade): as on the card, nothing shows.
+    if !state.config.render || PlanLimits::for_plan(plan).render_pages == 0 {
         return Ok(None);
     }
     let Some(sample) = store::for_crawl(&state.pool, crawl_id).await? else {

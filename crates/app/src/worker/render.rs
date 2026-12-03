@@ -32,7 +32,7 @@ use codoseo_core::crawl::AddressPolicy;
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::page::Indexability;
 use codoseo_crawler::extract::extract;
-use codoseo_crawler::fetch::{FetchAccess, Fetcher, FetcherConfig};
+use codoseo_crawler::fetch::{FetchAccess, FetchError, Fetcher, FetcherConfig};
 use codoseo_crawler::robots::{ROBOTS_AGENT, RobotsRules};
 use codoseo_notify::AccessKey;
 use codoseo_render::cdp::Cdp;
@@ -55,7 +55,16 @@ pub const RENDER_RESERVE: u64 = 64 * 1024 * 1024;
 /// How long the browser has to answer the liveness probe.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Pages of one sample that may time out or crash the renderer before the rest is skipped.
-pub const BREAKER_LOCKUPS: u32 = 3;
+pub const BREAKER_LOCKUPS: i16 = 3;
+/// The most one page may take, from its fetch as served to its comparison. Past it the page
+/// fails and counts toward the breaker.
+pub const PAGE_DEADLINE: Duration = Duration::from_secs(90);
+/// Times one page may find the renderer unavailable (the browser, its proxy) before it is
+/// stored as failed instead of queued again.
+pub const UNAVAILABLE_TRIES: u32 = 3;
+/// Per request of the raw fetch, and the redirects it follows.
+const RAW_TIMEOUT: Duration = Duration::from_secs(15);
+const RAW_REDIRECTS: u8 = 3;
 /// How long the loop waits when nothing is queued.
 const IDLE_POLL: Duration = Duration::from_secs(3);
 /// The first wait after the browser did not answer, doubled each time up to [`BACKOFF_MAX`].
@@ -81,6 +90,8 @@ pub struct RenderSettings {
     pub keys: Keys,
     /// The gateway's proxy as the browser reaches it (`http://render-gw:3128`).
     pub proxy: String,
+    /// The most one page may take in all ([`PAGE_DEADLINE`]; tests shorten it).
+    pub page_deadline: Duration,
 }
 
 impl std::fmt::Debug for RenderSettings {
@@ -122,6 +133,7 @@ impl RenderSettings {
             relay_token: keys.relay_token(),
             keys,
             proxy,
+            page_deadline: PAGE_DEADLINE,
         }))
     }
 
@@ -191,12 +203,22 @@ pub async fn enqueue_sample(
         return;
     }
     let urls = sample_urls(out, starred, usize::from(render_pages));
-    match store::enqueue(pool, crawl_id, tier, &urls).await {
-        Ok(Some(id)) => {
+    // A short limit: this runs in the crawl's slot, after its finalize.
+    let queued = tokio::time::timeout(Duration::from_secs(10), async {
+        if urls.is_empty() {
+            store::enqueue_empty(pool, crawl_id, tier, store::NO_PAGES_REASON).await
+        } else {
+            store::enqueue(pool, crawl_id, tier, &urls).await
+        }
+    })
+    .await;
+    match queued {
+        Ok(Ok(Some(id))) => {
             tracing::info!(sample = %id, pages = urls.len(), "rendered sample queued");
         }
-        Ok(None) => {}
-        Err(e) => tracing::warn!(error = %e, "could not queue the rendered sample"),
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "could not queue the rendered sample"),
+        Err(_) => tracing::warn!("queuing the rendered sample took too long; skipped"),
     }
 }
 
@@ -215,6 +237,9 @@ async fn connect(settings: &RenderSettings) -> Result<Cdp, String> {
 struct PageEnd {
     outcome: PageOutcome,
     lockup: bool,
+    /// The renderer itself was unavailable (the browser or its proxy): no fault of the page,
+    /// which goes back to the queue.
+    unavailable: bool,
 }
 
 fn failed(reason: impl Into<String>) -> PageEnd {
@@ -223,17 +248,33 @@ fn failed(reason: impl Into<String>) -> PageEnd {
             error: reason.into(),
         },
         lockup: false,
+        unavailable: false,
     }
 }
 
-/// The site's access settings, kept per sample for a while so each page does not prove the
-/// site's owner again.
+fn lockup(reason: impl Into<String>) -> PageEnd {
+    PageEnd {
+        lockup: true,
+        ..failed(reason)
+    }
+}
+
+fn unavailable(detail: impl std::fmt::Display) -> PageEnd {
+    tracing::warn!(%detail, "render: the renderer was unavailable");
+    PageEnd {
+        unavailable: true,
+        ..failed("The renderer was unavailable")
+    }
+}
+
+/// The site's access settings, kept per sample for a minute so each page does not prove the
+/// site's owner again (a change of verification is seen within a minute).
 struct AccessCache {
     entries: HashMap<Uuid, (Instant, Access)>,
 }
 
 impl AccessCache {
-    const TTL: Duration = Duration::from_secs(600);
+    const TTL: Duration = Duration::from_secs(60);
 
     async fn get(
         &mut self,
@@ -298,7 +339,10 @@ pub fn spawn(
     let Some(render) = settings.render.clone() else {
         return Vec::new();
     };
-    tracing::info!(relay = %render.cdp, "rendered sample on");
+    tracing::info!(
+        relay = %format!("{}:{}", render.cdp.host_str().unwrap_or(""), render.cdp.port_or_known_default().unwrap_or(0)),
+        "rendered sample on"
+    );
     vec![
         tokio::spawn(render_loop(
             pool.clone(),
@@ -327,14 +371,15 @@ pub enum Step {
 
 /// What the loop keeps from one page to the next.
 pub struct RenderState {
-    lockups: HashMap<Uuid, u32>,
+    /// Times each page found the renderer unavailable, in this process.
+    unavailable: HashMap<(Uuid, i16), u32>,
     access: AccessCache,
 }
 
 impl Default for RenderState {
     fn default() -> RenderState {
         RenderState {
-            lockups: HashMap::new(),
+            unavailable: HashMap::new(),
             access: AccessCache {
                 entries: HashMap::new(),
             },
@@ -355,25 +400,49 @@ pub async fn render_once(
     let Some(page) = store::claim(pool, worker_id, 1).await? else {
         return Ok(Step::Idle);
     };
+    // A plan that no longer includes the sample (a downgrade since it was queued): the rest of
+    // it is skipped.
+    let plan = store::sample_plan(pool, page.sample_id).await?;
+    if plan.is_none_or(|p| codoseo_core::plan::PlanLimits::for_plan(p).render_pages == 0) {
+        store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
+        store::stop(pool, page.sample_id, store::PLAN_REASON).await?;
+        return Ok(Step::Rendered);
+    }
     let cdp = match connect(settings).await {
         Ok(c) => c,
         Err(e) => {
             // The browser is down or busy: no fault of the page.
             tracing::warn!(error = %e, "render: the browser did not answer");
-            store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
-            return Ok(Step::Unavailable);
+            return give_back(state, pool, worker_id, &page).await;
         }
     };
     let started = Instant::now();
-    let work = render_one(
-        pool,
-        settings,
-        &cdp,
-        &page,
-        &mut state.access,
-        access_key,
-        policy,
-    );
+    // The page in its own bounded, panic-proof turn: a page that takes too long, or makes the
+    // extractor or the comparison panic, ends as a failed page and the loop goes on.
+    let work = async {
+        let run = std::panic::AssertUnwindSafe(render_one(
+            pool,
+            settings,
+            &cdp,
+            &page,
+            &mut state.access,
+            access_key,
+            policy,
+        ));
+        match tokio::time::timeout(
+            settings.page_deadline,
+            futures_util::FutureExt::catch_unwind(run),
+        )
+        .await
+        {
+            Ok(Ok(end)) => end,
+            Ok(Err(_)) => {
+                tracing::error!(sample = %page.sample_id, n = page.n, "render: the page made the renderer panic");
+                failed("The page could not be read")
+            }
+            Err(_) => lockup("The page took too long to fetch and render"),
+        }
+    };
     let beat = async {
         loop {
             tokio::time::sleep(HEARTBEAT).await;
@@ -386,9 +455,16 @@ pub async fn render_once(
         end = work => end,
         // The page is no longer ours (queued again after a stale heartbeat).
         () = beat => return Ok(Step::Dropped),
-        // Left running: the stale sweep queues it again.
-        () = shutdown.cancelled() => return Ok(Step::Dropped),
+        () = shutdown.cancelled() => {
+            // Back to the queue as it was, for the next worker.
+            let _ = store::unclaim(pool, page.sample_id, page.n, worker_id).await;
+            return Ok(Step::Dropped);
+        }
     };
+    if end.unavailable {
+        return give_back(state, pool, worker_id, &page).await;
+    }
+    state.unavailable.remove(&(page.sample_id, page.n));
     tracing::info!(
         sample = %page.sample_id,
         n = page.n,
@@ -398,14 +474,10 @@ pub async fn render_once(
     );
     store::finish(pool, page.sample_id, page.n, worker_id, &end.outcome).await?;
     if end.lockup {
-        let n = state.lockups.entry(page.sample_id).or_insert(0);
-        *n += 1;
-        if *n >= BREAKER_LOCKUPS {
+        // Counted with the sample, so every worker (and a restarted one) counts the same.
+        if store::add_lockup(pool, page.sample_id).await? >= BREAKER_LOCKUPS {
             tracing::warn!(sample = %page.sample_id, "render: stopping the sample after repeated lockups");
-            store::stop(pool, page.sample_id).await?;
-        }
-        if state.lockups.len() > 256 {
-            state.lockups.clear();
+            store::stop(pool, page.sample_id, store::STOPPED_REASON).await?;
         }
     }
     if cdp.is_closed() {
@@ -415,6 +487,34 @@ pub async fn render_once(
         return Ok(Step::Unavailable);
     }
     Ok(Step::Rendered)
+}
+
+/// The renderer was unavailable for `page`: back to the queue unchanged, unless it found it so
+/// [`UNAVAILABLE_TRIES`] times (in this process), when it is stored as failed instead.
+async fn give_back(
+    state: &mut RenderState,
+    pool: &PgPool,
+    worker_id: &str,
+    page: &ClaimedPage,
+) -> Result<Step, sqlx::Error> {
+    if state.unavailable.len() > 1024 {
+        state.unavailable.clear();
+    }
+    let tries = state
+        .unavailable
+        .entry((page.sample_id, page.n))
+        .or_insert(0);
+    *tries += 1;
+    if *tries >= UNAVAILABLE_TRIES {
+        state.unavailable.remove(&(page.sample_id, page.n));
+        let out = PageOutcome::Failed {
+            error: "The renderer was unavailable each time this page was tried".to_owned(),
+        };
+        store::finish(pool, page.sample_id, page.n, worker_id, &out).await?;
+    } else {
+        store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
+    }
+    Ok(Step::Unavailable)
 }
 
 /// Renders queued pages until `shutdown`: the sibling of the crawl loop, started only when the
@@ -509,10 +609,15 @@ async fn render_one(
         crate::worker::run::site_settings(&crawl_settings).subdomains,
     );
     // robots.txt as the crawl read it, checked again now.
-    let robots_body = store::crawl_robots(pool, page.crawl_id)
-        .await
-        .ok()
-        .flatten();
+    let robots_body = match store::crawl_robots(pool, page.site_id, page.crawl_id).await {
+        Ok(store::CrawlRobots::Read(status, body)) => Some((status, body)),
+        // The crawl read no robots.txt: nothing is disallowed.
+        Ok(store::CrawlRobots::None) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "render: robots.txt could not be read");
+            return failed("robots.txt could not be checked");
+        }
+    };
     let robots = |ignore: bool| {
         robots_body.as_ref().map(|(status, body)| {
             RobotsRules::from_response(*status, body.as_bytes(), ROBOTS_AGENT).ignoring(ignore)
@@ -531,6 +636,8 @@ async fn render_one(
         user_agent: default_user_agent(),
         max_body_bytes: RAW_BYTES,
         access: fetch_access,
+        request_timeout: RAW_TIMEOUT,
+        max_redirects: RAW_REDIRECTS,
         ..FetcherConfig::new(policy)
     });
     let Ok(fetcher) = fetcher else {
@@ -539,12 +646,20 @@ async fn render_one(
     let raw = match fetcher.fetch(&url).await {
         Ok(r) => r,
         Err(e) => {
-            return failed(
-                format!("The page could not be fetched directly: {e}")
-                    .chars()
-                    .take(store::MAX_ERROR_CHARS)
-                    .collect::<String>(),
-            );
+            tracing::info!(error = %e, "render: the raw fetch failed");
+            return match e {
+                FetchError::Timeout => lockup("The page did not answer in time"),
+                FetchError::Blocked(_) => {
+                    failed("The page leads to an address the renderer doesn't reach")
+                }
+                FetchError::TooManyRedirects { .. }
+                | FetchError::RedirectLoop { .. }
+                | FetchError::InvalidRedirect { .. }
+                | FetchError::RedirectTooLong { .. } => {
+                    failed("The page redirects too many times or in a loop")
+                }
+                _ => failed("The page could not be reached"),
+            };
         }
     };
     let Some(raw_body) = raw.body.filter(|_| (200..300).contains(&raw.status)) else {
@@ -560,7 +675,7 @@ async fn render_one(
     // The proxy credential for this page alone.
     let claims = Claims {
         page: format!("{}-{}-{}", page.sample_id.simple(), page.n, page.attempt),
-        expires: now_secs() + 90,
+        expires: now_secs() + PAGE_DEADLINE.as_secs() + 10,
         max_bytes: PAGE_BYTES,
         max_conns: PAGE_CONNECTIONS,
         port: start
@@ -573,18 +688,22 @@ async fn render_one(
     let rendered = match render(cdp, &opts).await {
         Ok(r) => r,
         Err(e) => {
-            let lockup = matches!(
+            tracing::info!(error = %e, "render: the render failed");
+            if infrastructure(&e) {
+                return unavailable(e);
+            }
+            let locked = matches!(
                 e,
                 RenderError::Timeout | RenderError::Crashed | RenderError::Flooded
             ) || matches!(
                 e,
                 RenderError::Cdp(codoseo_render::cdp::CdpError::Timeout(_))
             );
-            return PageEnd {
-                outcome: PageOutcome::Failed {
-                    error: plain_reason(&e),
-                },
-                lockup,
+            let reason = plain_reason(&e);
+            return if locked {
+                lockup(reason)
+            } else {
+                failed(reason)
             };
         }
     };
@@ -604,20 +723,46 @@ async fn render_one(
             result: result.to_json(),
         },
         lockup: false,
+        unavailable: false,
     }
 }
 
-/// A render error as the audit shows it.
+/// Whether a render failed because the renderer itself (the browser, its connection, the
+/// gateway's proxy) was unavailable, not because of the page.
+fn infrastructure(e: &RenderError) -> bool {
+    use codoseo_render::cdp::CdpError;
+    match e {
+        // A page that keeps the browser too busy to answer is the page's doing.
+        RenderError::Cdp(CdpError::Timeout(_)) => false,
+        RenderError::Cdp(_) => true,
+        RenderError::Navigation(text) => {
+            text.contains("ERR_PROXY")
+                || text.contains("ERR_TUNNEL_CONNECTION_FAILED")
+                || text.contains("ERR_NO_SUPPORTED_PROXIES")
+                || text.contains("ERR_MANDATORY_PROXY_CONFIGURATION_FAILED")
+        }
+        RenderError::Snapshot(text) => {
+            text == "no browser context" || text == "no target" || text == "no session"
+        }
+        _ => false,
+    }
+}
+
+/// A render error as the audit shows it: one of a few plain reasons (the detail goes to the
+/// logs).
 fn plain_reason(e: &RenderError) -> String {
     match e {
-        RenderError::Timeout => "The page took longer than 30 seconds to render".to_owned(),
-        RenderError::Crashed => "The page crashed the renderer".to_owned(),
-        RenderError::Flooded => "The page sent the renderer more than it reads".to_owned(),
+        RenderError::Timeout => "The page took longer than 30 seconds to render",
+        RenderError::Crashed => "The page crashed the renderer",
+        RenderError::Flooded => "The page sent the renderer more than it reads",
         RenderError::Cdp(codoseo_render::cdp::CdpError::Timeout(_)) => {
-            "The page kept the renderer too busy to answer".to_owned()
+            "The page kept the renderer too busy to answer"
         }
-        other => other.message(),
+        RenderError::Navigation(_) => "The page did not load in the browser",
+        RenderError::Snapshot(_) => "The rendered page could not be read",
+        RenderError::Cdp(_) => "The renderer was unavailable",
     }
+    .to_owned()
 }
 
 #[cfg(test)]
@@ -667,6 +812,33 @@ mod tests {
     }
 
     #[test]
+    fn infrastructure_failures_are_told_from_the_pages_own() {
+        use codoseo_render::cdp::CdpError;
+        for e in [
+            RenderError::Cdp(CdpError::Closed),
+            RenderError::Cdp(CdpError::Protocol {
+                method: "Target.createBrowserContext".into(),
+                message: "x".into(),
+            }),
+            RenderError::Navigation("net::ERR_PROXY_CONNECTION_FAILED".into()),
+            RenderError::Navigation("net::ERR_TUNNEL_CONNECTION_FAILED".into()),
+            RenderError::Snapshot("no browser context".into()),
+        ] {
+            assert!(infrastructure(&e), "{e}");
+        }
+        for e in [
+            RenderError::Timeout,
+            RenderError::Crashed,
+            RenderError::Flooded,
+            RenderError::Cdp(CdpError::Timeout("Page.navigate".into())),
+            RenderError::Navigation("net::ERR_NAME_NOT_RESOLVED".into()),
+            RenderError::Snapshot("the page's scripts never yielded".into()),
+        ] {
+            assert!(!infrastructure(&e), "{e}");
+        }
+    }
+
+    #[test]
     fn render_errors_read_plainly() {
         assert_eq!(
             plain_reason(&RenderError::Timeout),
@@ -679,6 +851,8 @@ mod tests {
         ] {
             let r = plain_reason(&e);
             assert!(r.chars().count() <= 200 && !r.contains('\u{2014}'), "{r}");
+            // No raw browser error reaches the customer.
+            assert!(!r.contains("ERR_"), "{r}");
         }
     }
 }

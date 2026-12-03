@@ -665,6 +665,7 @@ dependencies = [
  "codoseo-web",
  "csv",
  "dirs",
+ "futures-util",
  "insta",
  "jiff",
  "jsonschema",

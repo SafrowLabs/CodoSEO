@@ -468,7 +468,16 @@ async fn page(
 
     let key_pages: HashSet<u64> = site.key_pages.iter().copied().collect();
     let rows = rows_fragment(&base, filter, q, sel, batch, &key_pages, true, None);
-    let detail = detail_panel(&state, &site, &crawl, selected, tab, &key_pages).await?;
+    let detail = detail_panel(
+        &state,
+        &site,
+        &crawl,
+        selected,
+        tab,
+        &key_pages,
+        user.account.plan,
+    )
+    .await?;
     let view = ExplorerView {
         groups: filter_groups(&base, filter, &counts, crawl.summary().as_ref()),
         filter_key: filter.key(),
@@ -569,7 +578,16 @@ async fn detail(
         .await?
         .ok_or(AppError::NotFound)?;
     let key_pages: HashSet<u64> = site.key_pages.iter().copied().collect();
-    let panel = detail_panel(&state, &site, &crawl, Some(page), tab, &key_pages).await?;
+    let panel = detail_panel(
+        &state,
+        &site,
+        &crawl,
+        Some(page),
+        tab,
+        &key_pages,
+        user.account.plan,
+    )
+    .await?;
     Ok(([replace_url(&canonical)], html(&panel)?).into_response())
 }
 
@@ -977,6 +995,7 @@ async fn detail_panel(
     page: Option<PageDetail>,
     tab: Tab,
     key_pages: &HashSet<u64>,
+    plan: codoseo_core::plan::Plan,
 ) -> Result<DetailPanel, AppError> {
     let Some(p) = page else {
         return Ok(DetailPanel { page: None });
@@ -984,7 +1003,7 @@ async fn detail_panel(
     let base = format!("/s/{}", site.id);
     let h = hex(p.url_hash);
     // The Rendered tab, on a page the rendered sample took (read only when it is on).
-    let sampled = crate::routes::rendering::sampled_page(state, crawl.id, p.url_hash).await?;
+    let sampled = crate::routes::rendering::sampled_page(state, plan, crawl.id, p.url_hash).await?;
     let tab = if tab == Tab::Rendered && sampled.is_none() {
         Tab::Details
     } else {

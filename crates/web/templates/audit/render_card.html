@@ -1,4 +1,4 @@
-<section id="render-card" class="card au-card au-render" aria-labelledby="rn-h"{% if r.polls() %} hx-get="{{ r.base }}/audit/render" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+<section id="render-card" class="card au-card au-render" aria-labelledby="rn-h"{% if r.polls() %} hx-get="{{ r.base }}/audit/render?n={{ r.poll + 1 }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
   <div class="au-card-head">
     <h2 id="rn-h">JavaScript rendering <span class="tag">sample</span></h2>
     {% if r.kind == "done" %}<span class="muted au-small">{{ r.aside }}</span>{% endif %}
@@ -14,7 +14,7 @@
   <ul class="au-list rn-findings">
     {% for f in r.findings %}<li><span><span class="badge sev-notice">Notice</span><span class="k">{{ f.title }}</span><span class="mono num">{{ f.count }}</span></span></li>{% endfor %}
   </ul>
-  {% else if r.kind == "done" %}
+  {% else if r.nothing_changed %}
   <p class="au-empty">Rendering changed nothing that matters on these pages: titles, headings, canonicals, robots tags, text and links are in the HTML as served.</p>
   {% endif %}
   {% if !r.pages.is_empty() %}

@@ -579,3 +579,75 @@ async fn racing_workers_never_pass_the_cap() {
             .unwrap();
     assert_eq!(running, 2);
 }
+
+#[tokio::test]
+async fn a_crawl_with_no_page_to_sample_gets_a_settled_empty_sample() {
+    let db = TestDb::new().await;
+    let a = account(&db, "a@example.com").await;
+    let s = site(&db, Some(a), "a.com").await;
+    let older = sample(&db, s, Tier::Priority, 2).await;
+    let c = crawl(&db, s).await;
+    let id = render::enqueue_empty(&db.pool, c, Tier::Priority, render::NO_PAGES_REASON)
+        .await
+        .unwrap()
+        .unwrap();
+    let empty = render::get(&db.pool, id).await.unwrap().unwrap();
+    assert_eq!(empty.status, SampleStatus::Done);
+    assert_eq!(empty.pages_total, 0);
+    assert_eq!(
+        empty.failure_reason.as_deref(),
+        Some(render::NO_PAGES_REASON)
+    );
+    assert_eq!(empty.summary.unwrap().done, 0);
+    // It supersedes the site's earlier sample, as any new sample does.
+    let old = render::get(&db.pool, older).await.unwrap().unwrap();
+    assert_eq!(old.status, SampleStatus::Superseded);
+    assert!(claim(&db, 1).await.is_none());
+}
+
+#[tokio::test]
+async fn lockups_are_counted_with_the_sample_and_a_stop_keeps_its_reason() {
+    let db = TestDb::new().await;
+    let a = account(&db, "a@example.com").await;
+    let id = sample(&db, site(&db, Some(a), "a.com").await, Tier::Priority, 3).await;
+    assert_eq!(render::add_lockup(&db.pool, id).await.unwrap(), 1);
+    assert_eq!(render::add_lockup(&db.pool, id).await.unwrap(), 2);
+    render::stop(&db.pool, id, render::STOPPED_REASON)
+        .await
+        .unwrap();
+    let s = render::get(&db.pool, id).await.unwrap().unwrap();
+    // Nothing rendered, so it failed, with the stop's reason kept.
+    assert_eq!(s.status, SampleStatus::Failed);
+    assert_eq!(s.failure_reason.as_deref(), Some(render::STOPPED_REASON));
+}
+
+#[tokio::test]
+async fn a_crawls_robots_txt_is_read_by_site_and_crawl() {
+    let db = TestDb::new().await;
+    let a = account(&db, "a@example.com").await;
+    let s = site(&db, Some(a), "a.com").await;
+    let c = crawl(&db, s).await;
+    assert_eq!(
+        render::crawl_robots(&db.pool, s, c).await.unwrap(),
+        render::CrawlRobots::None
+    );
+    sqlx::query(
+        "INSERT INTO site_files (crawl_id, site_id, robots_status, robots_body) \
+         VALUES ($1, $2, 200, 'User-agent: *')",
+    )
+    .bind(c)
+    .bind(s)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        render::crawl_robots(&db.pool, s, c).await.unwrap(),
+        render::CrawlRobots::Read(200, "User-agent: *".into())
+    );
+    // Another site's id finds nothing.
+    let other = site(&db, Some(a), "b.com").await;
+    assert_eq!(
+        render::crawl_robots(&db.pool, other, c).await.unwrap(),
+        render::CrawlRobots::None
+    );
+}

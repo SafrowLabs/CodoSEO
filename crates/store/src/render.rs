@@ -39,6 +39,10 @@ pub const STALE_REASON: &str = "The renderer stopped twice on this page";
 /// A sample stopped by the worker's circuit breaker.
 pub const STOPPED_REASON: &str =
     "Stopped early: several pages timed out or crashed the renderer, so the rest were skipped";
+/// A sample stopped because the account's plan no longer includes it.
+pub const PLAN_REASON: &str = "Stopped: the plan no longer includes the rendered sample";
+/// A crawl with no page the sample could take.
+pub const NO_PAGES_REASON: &str = "No page of this crawl could be sampled: the sample takes the key pages that are indexable HTML pages robots.txt allows, and there were none";
 /// A sample whose every page failed.
 pub const ALL_FAILED_REASON: &str = "No page could be rendered";
 /// A sample that did not finish in time.
@@ -524,16 +528,17 @@ pub async fn unclaim(
     Ok(r.rows_affected() == 1)
 }
 
-/// Stops a sample early (the worker's circuit breaker): its pages not yet claimed are skipped,
-/// [`STOPPED_REASON`] says why, and it settles with what it has.
-pub async fn stop(pool: &PgPool, sample_id: Uuid) -> Result<(), sqlx::Error> {
+/// Stops a sample early: its pages not yet claimed are skipped, `reason` says why (for example
+/// [`STOPPED_REASON`] from the worker's circuit breaker, or [`PLAN_REASON`]), and it settles
+/// with what it has.
+pub async fn stop(pool: &PgPool, sample_id: Uuid, reason: &str) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE render_samples SET failure_reason = $2 \
          WHERE id = $1 AND status IN ('queued', 'running')",
     )
     .bind(sample_id)
-    .bind(STOPPED_REASON)
+    .bind(reason)
     .execute(&mut *tx)
     .await?;
     skip_queued(&mut tx, &[sample_id]).await?;
@@ -541,18 +546,109 @@ pub async fn stop(pool: &PgPool, sample_id: Uuid) -> Result<(), sqlx::Error> {
     tx.commit().await
 }
 
-/// The robots.txt the crawl of `crawl_id` read (its status and body), if any.
-pub async fn crawl_robots(
+/// Counts one more page of the sample that timed out or crashed the renderer, and returns the
+/// sample's count.
+pub async fn add_lockup(pool: &PgPool, sample_id: Uuid) -> Result<i16, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE render_samples SET lockups = lockups + 1 WHERE id = $1 RETURNING lockups",
+    )
+    .bind(sample_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Records that a finished crawl had no page the sample could take: a settled sample with no
+/// page and `reason`, superseding the site's earlier one as [`enqueue`] does. `None` when the
+/// crawl's site has no account or the crawl already has its sample.
+pub async fn enqueue_empty(
     pool: &PgPool,
     crawl_id: Uuid,
-) -> Result<Option<(u16, String)>, sqlx::Error> {
-    let row: Option<(Option<i16>, Option<String>)> =
-        sqlx::query_as("SELECT robots_status, robots_body FROM site_files WHERE crawl_id = $1")
-            .bind(crawl_id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row
-        .and_then(|(status, body)| Some((u16::try_from(status?).ok()?, body.unwrap_or_default()))))
+    tier: Tier,
+    reason: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let owner: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT c.site_id, s.account_id, c.domain FROM crawls c JOIN sites s ON s.id = c.site_id \
+         WHERE c.id = $1",
+    )
+    .bind(crawl_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((site_id, Some(account_id), domain)) = owner else {
+        return Ok(None);
+    };
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO render_samples (crawl_id, site_id, account_id, domain, tier, pages_total, \
+           status, finished_at, failure_reason, summary) \
+         VALUES ($1, $2, $3, $4, $5, 0, 'done', now(), $6, \
+           jsonb_build_object('done', 0, 'failed', 0, 'findings', '[0,0,0,0,0,0,0,0]'::jsonb)) \
+         ON CONFLICT (crawl_id) DO NOTHING RETURNING id",
+    )
+    .bind(crawl_id)
+    .bind(site_id)
+    .bind(account_id)
+    .bind(&domain)
+    .bind(tier.value())
+    .bind(reason)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let superseded: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE render_samples SET status = 'superseded', finished_at = now() \
+         WHERE site_id = $1 AND id <> $2 AND status IN ('queued', 'running') RETURNING id",
+    )
+    .bind(site_id)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    skip_queued(&mut tx, &superseded).await?;
+    tx.commit().await?;
+    Ok(Some(id))
+}
+
+/// The plan of the account a sample belongs to.
+pub async fn sample_plan(pool: &PgPool, sample_id: Uuid) -> Result<Option<Plan>, sqlx::Error> {
+    let plan: Option<String> = sqlx::query_scalar(
+        "SELECT a.plan::text FROM render_samples r JOIN accounts a ON a.id = r.account_id \
+         WHERE r.id = $1",
+    )
+    .bind(sample_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(plan.map(|p| crate::accounts::parse_plan(&p)))
+}
+
+/// What the crawl read of robots.txt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrawlRobots {
+    /// Its status and body.
+    Read(u16, String),
+    /// The crawl kept no robots.txt (none was read): every page is allowed.
+    None,
+}
+
+/// The robots.txt the crawl `crawl_id` of `site_id` read. A database error is an error: the
+/// caller must not read it as "allowed".
+pub async fn crawl_robots(
+    pool: &PgPool,
+    site_id: Uuid,
+    crawl_id: Uuid,
+) -> Result<CrawlRobots, sqlx::Error> {
+    let row: Option<(Option<i16>, Option<String>)> = sqlx::query_as(
+        "SELECT robots_status, robots_body FROM site_files WHERE site_id = $1 AND crawl_id = $2",
+    )
+    .bind(site_id)
+    .bind(crawl_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(
+        match row.and_then(|(status, body)| Some((u16::try_from(status?).ok()?, body))) {
+            Some((status, body)) => CrawlRobots::Read(status, body.unwrap_or_default()),
+            None => CrawlRobots::None,
+        },
+    )
 }
 
 /// Moves pages whose worker stopped heartbeating more than `older_than` ago back to `queued`,

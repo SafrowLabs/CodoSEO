@@ -282,3 +282,159 @@ async fn a_sample_whose_pages_keep_crashing_the_renderer_is_stopped() {
         2
     );
 }
+
+async fn turn(
+    state: &mut RenderState,
+    db: &TestDb,
+    s: &RenderSettings,
+    stop: &CancellationToken,
+) -> Step {
+    render_once(
+        state,
+        &db.pool,
+        "w",
+        s,
+        None,
+        AddressPolicy::AllowPrivate,
+        stop,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_proxy_that_is_down_gives_pages_back_then_fails_them_after_a_few_tries() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        nav_error: Some("net::ERR_PROXY_CONNECTION_FAILED".into()),
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut state = RenderState::default();
+    let stop = CancellationToken::new();
+    // Twice back to the queue unchanged, with nothing stored against the page.
+    for _ in 0..2 {
+        assert_eq!(turn(&mut state, &db, &s, &stop).await, Step::Unavailable);
+        let pages = store::pages(&db.pool, sample.id).await.unwrap();
+        assert!(
+            pages
+                .iter()
+                .all(|p| p.status == PageStatus::Queued && p.attempt == 0),
+            "{pages:?}"
+        );
+    }
+    // The third time, the page is stored as failed rather than tried forever.
+    assert_eq!(turn(&mut state, &db, &s, &stop).await, Step::Unavailable);
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(
+        pages[0].error.as_deref(),
+        Some("The renderer was unavailable each time this page was tried")
+    );
+    assert!(pages[1..].iter().all(|p| p.status == PageStatus::Queued));
+}
+
+#[tokio::test]
+async fn a_page_that_takes_too_long_in_all_fails_and_counts_toward_the_breaker() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        hang_evaluate: true,
+        ..FakePage::default()
+    })
+    .await;
+    let mut s = settings_for(&format!("ws://{}", chrome.addr));
+    s.page_deadline = std::time::Duration::from_secs(2);
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let started = std::time::Instant::now();
+    turn(
+        &mut RenderState::default(),
+        &db,
+        &s,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(6));
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(
+        pages[0].error.as_deref(),
+        Some("The page took too long to fetch and render")
+    );
+    let lockups: i16 = sqlx::query_scalar("SELECT lockups FROM render_samples WHERE id = $1")
+        .bind(sample.id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(lockups, 1);
+}
+
+#[tokio::test]
+async fn a_downgraded_plan_stops_its_sample() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (site, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    sqlx::query(
+        "UPDATE accounts SET plan = 'free' WHERE id = (SELECT account_id FROM sites WHERE id = $1)",
+    )
+    .bind(site)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut state = RenderState::default();
+    let stop = CancellationToken::new();
+    turn(&mut state, &db, &s, &stop).await;
+    assert_eq!(turn(&mut state, &db, &s, &stop).await, Step::Idle);
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sample.failure_reason.as_deref(), Some(store::PLAN_REASON));
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert!(pages.iter().all(|p| p.status == PageStatus::Skipped));
+    // Nothing was rendered.
+    assert!(chrome.calls_to("Target.createBrowserContext").is_empty());
+}
+
+#[tokio::test]
+async fn a_shutdown_mid_render_gives_the_page_back() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        hang_evaluate: true,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let stop = CancellationToken::new();
+    let cancel = stop.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        cancel.cancel();
+    });
+    assert_eq!(
+        turn(&mut RenderState::default(), &db, &s, &stop).await,
+        Step::Dropped
+    );
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert!(
+        pages
+            .iter()
+            .all(|p| p.status == PageStatus::Queued && p.attempt == 0),
+        "{pages:?}"
+    );
+}
