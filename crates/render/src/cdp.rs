@@ -113,12 +113,36 @@ pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<
         s.write_all(req.as_bytes())
             .await
             .map_err(|e| CdpError::Connect(e.to_string()))?;
+        // Read the head, then the body its Content-Length gives (the DevTools server keeps the
+        // connection open), never more than MAX_VERSION_BYTES.
         let mut buf = Vec::new();
-        (&mut s)
-            .take(MAX_VERSION_BYTES as u64)
-            .read_to_end(&mut buf)
-            .await
-            .map_err(|e| CdpError::Connect(e.to_string()))?;
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..at]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok());
+                if let Some(length) = length
+                    && buf.len() >= at + 4 + length
+                {
+                    buf.truncate(at + 4 + length);
+                    break;
+                }
+            }
+            if buf.len() >= MAX_VERSION_BYTES {
+                return Err(CdpError::Connect("/json/version answer too large".into()));
+            }
+            let n = s
+                .read(&mut chunk)
+                .await
+                .map_err(|e| CdpError::Connect(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
         Ok::<Vec<u8>, CdpError>(buf)
     };
     let buf = tokio::time::timeout(timeout, run)

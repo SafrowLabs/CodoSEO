@@ -130,7 +130,7 @@ impl<L: Lookup + Clone> Guard<L> {
 
     async fn admit_name(&self, name: &str, port: u16) -> Result<SocketAddr, Refusal> {
         let key = name_key(name);
-        if self.cfg.own_hosts.iter().any(|h| *h == key) {
+        if self.cfg.own_hosts.contains(&key) {
             return Err(Refusal::OwnHost);
         }
         let bare = name.trim_end_matches('.').to_ascii_lowercase();

@@ -409,7 +409,10 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                 ev = browser_events.rx.recv() => {
                     let Some(ev) = ev else { return Err(CdpError::Closed.into()) };
                     let info = &ev.params["targetInfo"];
+                    // Popups only: an out-of-process iframe is a target of its own too, and
+                    // closing one closes the page around it.
                     if ev.method == "Target.targetCreated"
+                        && info["type"] == "page"
                         && info["browserContextId"].as_str() == Some(ctx)
                         && info["targetId"].as_str() != Some(target.as_str())
                         && let Some(popup) = info["targetId"].as_str()

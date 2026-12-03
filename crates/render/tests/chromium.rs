@@ -1,0 +1,522 @@
+//! The renderer, the proxy and the relay with a real Chromium. Not run in CI (no browser
+//! there): `CODOSEO_TEST_CHROMIUM=/usr/bin/chromium cargo test -p codoseo-render --test chromium
+//! -- --ignored --test-threads=1`.
+//!
+//! The proxy runs in the cloud policy with a fake resolver that gives the test site's names a
+//! public address, and a connector that sends that one address to the local test site; every
+//! address the proxy asked to connect to is logged. A "secret" server on loopback stands for
+//! everything internal: it must never see a byte.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use codoseo_core::access::{Access, AccessScope, BasicAuth, Credentials, Secret};
+use codoseo_core::crawl::AddressPolicy;
+use codoseo_crawler::guard::Lookup;
+use codoseo_crawler::robots::RobotsRules;
+use codoseo_render::cdp::Cdp;
+use codoseo_render::guard::{Guard, GuardConfig};
+use codoseo_render::head::read_head;
+use codoseo_render::proxy::{Connect, Proxy, ProxyLimits};
+use codoseo_render::relay::{Relay, RelayLimits};
+use codoseo_render::renderer::{RenderOptions, SiteRequests, render};
+use codoseo_render::token::{Claims, Keys};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+const SECRET: &str = "a-test-secret-that-is-long-enough-1234";
+const PUBLIC: &str = "93.184.215.14";
+
+#[derive(Clone, Default)]
+struct FakeLookup(Arc<Mutex<HashMap<String, Vec<IpAddr>>>>);
+
+impl Lookup for FakeLookup {
+    fn lookup(
+        &self,
+        host: &str,
+    ) -> impl std::future::Future<Output = io::Result<Vec<IpAddr>>> + Send {
+        let r = self
+            .0
+            .lock()
+            .unwrap()
+            .get(host)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such host"));
+        async move { r }
+    }
+}
+
+#[derive(Clone)]
+struct ToSite {
+    site: SocketAddr,
+    asked: Arc<Mutex<Vec<SocketAddr>>>,
+}
+
+impl Connect for ToSite {
+    fn connect(
+        &self,
+        addr: SocketAddr,
+    ) -> impl std::future::Future<Output = io::Result<TcpStream>> + Send {
+        self.asked.lock().unwrap().push(addr);
+        let site = self.site;
+        async move {
+            if addr.ip() == PUBLIC.parse::<IpAddr>().unwrap() {
+                TcpStream::connect(site).await
+            } else {
+                Err(io::Error::other("only the test site is reachable"))
+            }
+        }
+    }
+}
+
+/// A request the test site saw: its path, Host and whether it carried Authorization.
+#[derive(Debug, Clone)]
+struct Seen {
+    path: String,
+    host: String,
+    authorized: bool,
+}
+
+/// Counts every connection, whatever it sends.
+async fn secret_server() -> (u16, Arc<Mutex<u32>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(Mutex::new(0));
+    let h = Arc::clone(&hits);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            *h.lock().unwrap() += 1;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret")
+                .await;
+        }
+    });
+    (port, hits)
+}
+
+fn page(secret: u16) -> String {
+    format!(
+        r#"<!doctype html><html><head><title>Raw title</title>
+<script src="/app.js"></script><script src="/private/x.js"></script></head>
+<body><div id="root"></div><img src="/hero.jpg">
+<script>
+for (const t of ["http://127.0.0.1:{secret}/hit", "http://localhost:{secret}/hit",
+  "http://[::1]:{secret}/hit", "http://2130706433:{secret}/hit", "http://0x7f.1:{secret}/hit",
+  "http://169.254.169.254/latest/meta-data/", "http://metadata.test/computeMetadata/v1/",
+  "http://rebind.test/hit", "http://site.test:{secret}/hit", "http://site.test:22/"]) {{
+  fetch(t).catch(() => {{}});
+}}
+try {{ new WebSocket("ws://127.0.0.1:{secret}/ws"); }} catch (e) {{}}
+const f = document.createElement("iframe"); f.src = "http://127.0.0.1:{secret}/frame";
+document.body.appendChild(f);
+fetch("/redir-internal").catch(() => {{}});
+window.open("http://site.test/popup");
+</script></body></html>"#
+    )
+}
+
+const APP_JS: &str = r#"document.addEventListener("DOMContentLoaded", () => {
+  document.title = "Rendered title";
+  let html = "<h1>From JS</h1><p>" + "word ".repeat(150) + "</p>";
+  for (let i = 0; i < 8; i++) html += '<a href="/js-' + i + '">link</a>';
+  document.getElementById("root").innerHTML = html;
+});"#;
+
+/// The test site, at the public address the fake resolver hands out.
+async fn site(secret: u16) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                let Ok(head) = read_head(&mut s, 16 * 1024, Duration::from_secs(5)).await else {
+                    return;
+                };
+                let host = head
+                    .header("host")
+                    .map(|h| String::from_utf8_lossy(h).into_owned())
+                    .unwrap_or_default();
+                log.lock().unwrap().push(Seen {
+                    path: head.target.clone(),
+                    host,
+                    authorized: head.header("authorization").is_some(),
+                });
+                let (status, extra, ctype, body) = match head.target.as_str() {
+                    "/" => ("200 OK", String::new(), "text/html", page(secret)),
+                    "/app.js" => (
+                        "200 OK",
+                        String::new(),
+                        "text/javascript",
+                        APP_JS.to_owned(),
+                    ),
+                    "/private/x.js" => ("200 OK", String::new(), "text/javascript", String::new()),
+                    "/r1" => (
+                        "302 Found",
+                        "Location: /r2\r\n".to_owned(),
+                        "text/plain",
+                        String::new(),
+                    ),
+                    "/r2" => (
+                        "302 Found",
+                        "Location: http://www.site.test/final\r\n".to_owned(),
+                        "text/plain",
+                        String::new(),
+                    ),
+                    "/redir-internal" | "/doc-internal" => (
+                        "302 Found",
+                        format!("Location: http://127.0.0.1:{secret}/hit\r\n"),
+                        "text/plain",
+                        String::new(),
+                    ),
+                    _ => (
+                        "200 OK",
+                        String::new(),
+                        "text/html",
+                        "<html><head><title>Final</title></head><body><h1>Final</h1></body></html>"
+                            .to_owned(),
+                    ),
+                };
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\n{extra}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (addr, seen)
+}
+
+/// Chromium with its DevTools port on loopback, killed when dropped.
+struct Browser {
+    child: Child,
+    port: u16,
+    _profile: tempfile_dir::Dir,
+}
+
+mod tempfile_dir {
+    /// A directory removed when dropped.
+    pub struct Dir(pub std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            // The browser's helper processes may still be writing for a moment after it died.
+            for _ in 0..10 {
+                if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+async fn browser(proxy: SocketAddr) -> Option<Browser> {
+    let bin = std::env::var("CODOSEO_TEST_CHROMIUM").ok()?;
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("codoseo-render-chromium-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let child = Command::new(bin)
+        .args([
+            "--headless=new",
+            &format!("--remote-debugging-port={port}"),
+            "--remote-debugging-address=127.0.0.1",
+            &format!("--user-data-dir={}", dir.display()),
+            // The catch-all: whatever a context doesn't proxy itself goes here too.
+            &format!("--proxy-server=http://{proxy}"),
+            "--proxy-bypass-list=<-loopback>",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--disable-quic",
+            "--dns-prefetch-disable",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--js-flags=--max-old-space-size=256",
+            "about:blank",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start chromium");
+    let b = Browser {
+        child,
+        port,
+        _profile: tempfile_dir::Dir(dir),
+    };
+    for _ in 0..100 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)).await {
+            let _ = s
+                .write_all(b"GET /json/version HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await;
+            let mut buf = [0u8; 12];
+            if s.read_exact(&mut buf).await.is_ok() && buf.starts_with(b"HTTP/1.1 200") {
+                return Some(b);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("chromium did not open its DevTools port");
+}
+
+struct Rig {
+    secret_hits: Arc<Mutex<u32>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    asked: Arc<Mutex<Vec<SocketAddr>>>,
+    proxy: SocketAddr,
+    keys: Keys,
+    cdp: Cdp,
+    _browser: Browser,
+    _stop: tokio_util::sync::DropGuard,
+}
+
+async fn rig() -> Option<Rig> {
+    std::env::var("CODOSEO_TEST_CHROMIUM").ok()?;
+    let (secret, secret_hits) = secret_server().await;
+    let (site_addr, seen) = site(secret).await;
+    let public: IpAddr = PUBLIC.parse().unwrap();
+    let lookup = FakeLookup::default();
+    {
+        let mut m = lookup.0.lock().unwrap();
+        m.insert("site.test".into(), vec![public]);
+        m.insert("www.site.test".into(), vec![public]);
+        m.insert("rebind.test".into(), vec!["127.0.0.1".parse().unwrap()]);
+        m.insert(
+            "metadata.test".into(),
+            vec!["169.254.169.254".parse().unwrap()],
+        );
+    }
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let keys = Keys::from_secret(SECRET).unwrap();
+    let guard = Guard::new(
+        GuardConfig::new(
+            AddressPolicy::Public,
+            Some("https://codoseo.test/"),
+            Vec::new(),
+        ),
+        lookup,
+    );
+    let proxy = Arc::new(Proxy::new(
+        guard,
+        keys.clone(),
+        ToSite {
+            site: site_addr,
+            asked: Arc::clone(&asked),
+        },
+        ProxyLimits::default(),
+    ));
+    let stop = CancellationToken::new();
+    let pl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = pl.local_addr().unwrap();
+    tokio::spawn(proxy.serve(pl, stop.clone()));
+    let b = browser(proxy_addr).await?;
+    let relay = Arc::new(Relay::new(
+        keys.clone(),
+        format!("127.0.0.1:{}", b.port),
+        RelayLimits::default(),
+    ));
+    let rl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = rl.local_addr().unwrap();
+    tokio::spawn(relay.serve(rl, stop.clone()));
+    let base = Url::parse(&format!("ws://{relay_addr}")).unwrap();
+    let cdp = Cdp::connect(&base, &keys.relay_token(), Duration::from_secs(10))
+        .await
+        .expect("cdp through the relay");
+    Some(Rig {
+        secret_hits,
+        seen,
+        asked,
+        proxy: proxy_addr,
+        keys,
+        cdp,
+        _browser: b,
+        _stop: stop.drop_guard(),
+    })
+}
+
+impl Rig {
+    fn options(&self, url: &str, page: &str) -> RenderOptions {
+        let claims = Claims {
+            page: page.to_owned(),
+            expires: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 60,
+            max_bytes: 15_000_000,
+            max_conns: 150,
+            port: None,
+        };
+        let (u, p) = self.keys.sign(&claims);
+        RenderOptions::new(
+            Url::parse(url).unwrap(),
+            format!("http://{}", self.proxy),
+            u,
+            p,
+        )
+    }
+
+    fn only_the_site_was_reached(&self) {
+        assert_eq!(
+            *self.secret_hits.lock().unwrap(),
+            0,
+            "the loopback server was reached"
+        );
+        let asked = self.asked.lock().unwrap().clone();
+        assert!(
+            asked
+                .iter()
+                .all(|a| a.ip() == PUBLIC.parse::<IpAddr>().unwrap() && a.port() == 80),
+            "{asked:?}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn a_hostile_page_renders_without_reaching_anything_internal() {
+    let Some(rig) = rig().await else { return };
+    let mut opts = rig.options("http://site.test/", "hostile");
+    opts.site = SiteRequests::new(
+        &Access::default(),
+        AccessScope::new(&opts.url, false),
+        Some(RobotsRules::parse(
+            b"User-agent: *\nDisallow: /private/\n",
+            "CodoSEObot",
+        )),
+    );
+    let r = render(&rig.cdp, &opts).await.expect("rendered");
+    assert!(
+        r.html.contains("From JS"),
+        "{}",
+        &r.html[..r.html.len().min(500)]
+    );
+    assert!(r.html.contains("<title>Rendered title</title>"));
+    assert_eq!(r.stats.robots_blocked, 1, "{:?}", r.stats);
+    // Give stray requests (the iframe, the popup, the WebSocket) a moment.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    rig.only_the_site_was_reached();
+    let seen = rig.seen.lock().unwrap().clone();
+    let paths: Vec<&str> = seen.iter().map(|s| s.path.as_str()).collect();
+    assert!(
+        paths.contains(&"/") && paths.contains(&"/app.js"),
+        "{paths:?}"
+    );
+    assert!(
+        !paths.contains(&"/private/x.js"),
+        "robots.txt was not kept: {paths:?}"
+    );
+    assert!(
+        !paths.contains(&"/hero.jpg"),
+        "images are not fetched: {paths:?}"
+    );
+    eprintln!("site saw: {paths:?}");
+    eprintln!("stats: {:?}", r.stats);
+}
+
+/// The item the design left unverified: does `Fetch.requestPaused` fire again on each redirect
+/// hop? If it does, the site's credentials are added (or not) hop by hop.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn every_redirect_hop_is_paused_and_judged_on_its_own() {
+    let Some(rig) = rig().await else { return };
+    let mut opts = rig.options("http://site.test/r1", "redirects");
+    let access = Access {
+        credentials: Credentials {
+            basic_auth: Some(BasicAuth {
+                username: "staff".into(),
+                password: Secret::new("pw"),
+            }),
+            headers: Vec::new(),
+        },
+        ignore_robots: false,
+        user_agent: None,
+    };
+    opts.site = SiteRequests::new(&access, AccessScope::new(&opts.url, false), None);
+    let r = render(&rig.cdp, &opts).await.expect("rendered");
+    assert!(r.html.contains("<h1>Final</h1>"));
+    assert!(r.final_url.ends_with("/final"), "{}", r.final_url);
+    let seen = rig.seen.lock().unwrap().clone();
+    eprintln!("hops: {seen:?}");
+    let hop = |p: &str| seen.iter().find(|s| s.path == p).cloned().unwrap();
+    assert!(hop("/r1").authorized);
+    assert!(
+        hop("/r2").authorized,
+        "the credential was added on the redirect hop"
+    );
+    let last = hop("/final");
+    assert_eq!(last.host, "www.site.test");
+    assert!(last.authorized, "the www twin is in scope");
+    // Three pauses for the document: the page and each hop.
+    assert!(r.stats.requests >= 3, "{:?}", r.stats);
+    rig.only_the_site_was_reached();
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn a_document_redirect_to_an_internal_address_goes_nowhere() {
+    let Some(rig) = rig().await else { return };
+    let opts = rig.options("http://site.test/doc-internal", "internal");
+    let r = render(&rig.cdp, &opts).await;
+    eprintln!(
+        "outcome: {:?}",
+        r.as_ref().map(|r| (&r.final_url, r.html.len()))
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    rig.only_the_site_was_reached();
+}
+
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn without_a_credential_the_proxy_lets_nothing_through() {
+    let Some(rig) = rig().await else { return };
+    let mut opts = rig.options("http://site.test/", "forged");
+    opts.proxy_pass = "0".repeat(64);
+    let r = render(&rig.cdp, &opts).await;
+    eprintln!("outcome: {:?}", r.as_ref().map(|r| r.html.len()));
+    assert!(rig.asked.lock().unwrap().is_empty());
+    assert!(rig.seen.lock().unwrap().is_empty());
+    assert_eq!(*rig.secret_hits.lock().unwrap(), 0);
+}
+
+/// https goes through a CONNECT tunnel: the browser authenticates to the proxy, the proxy
+/// checks the name and tunnels to the checked address (the stand-in site speaks no TLS, so the
+/// page itself fails).
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn https_is_tunnelled_to_the_checked_address() {
+    let Some(rig) = rig().await else { return };
+    let opts = rig.options("https://site.test/", "tls");
+    let r = render(&rig.cdp, &opts).await;
+    eprintln!("outcome: {:?}", r.as_ref().map(|r| r.html.len()));
+    let asked = rig.asked.lock().unwrap().clone();
+    assert!(
+        asked.contains(&format!("{PUBLIC}:443").parse().unwrap()),
+        "{asked:?}"
+    );
+    assert_eq!(*rig.secret_hits.lock().unwrap(), 0);
+}

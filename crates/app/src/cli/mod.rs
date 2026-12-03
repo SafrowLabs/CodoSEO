@@ -15,6 +15,7 @@ mod output;
 mod policy;
 mod probe;
 mod redirects;
+mod render_gateway;
 mod robots;
 mod web;
 mod worker;
@@ -117,6 +118,10 @@ enum Command {
     All(all::AllArgs),
     /// Probe the web app's /readyz and exit 0 if healthy (for container HEALTHCHECKs)
     Healthcheck(healthcheck::HealthcheckArgs),
+    /// The rendered sample's gateway: the browser's filtering proxy and the CDP relay
+    /// (CODOSEO_RENDER_TOKEN, CODOSEO_RENDER_CHROME, ...)
+    #[command(name = "render-gateway", hide = true)]
+    RenderGateway(render_gateway::RenderGatewayArgs),
 }
 
 pub async fn run(cli: Cli) -> Outcome {
@@ -150,6 +155,10 @@ pub async fn run(cli: Cli) -> Outcome {
             all::run(args).await
         }
         Command::Healthcheck(args) => healthcheck::run(args).await,
+        Command::RenderGateway(args) => {
+            let _telemetry = crate::telemetry::init_logging();
+            render_gateway::run(args).await
+        }
     }
 }
 
