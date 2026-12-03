@@ -79,9 +79,11 @@ pub struct FakePage {
     pub post_body: Option<usize>,
     /// A later navigation of the main frame to this URL, after the requests.
     pub later_navigation: Option<String>,
-    /// Refuse every answer to the page's requests (not its document) as Chromium does when the
-    /// page gave them up meanwhile: "Invalid InterceptionId.".
-    pub stale_requests: bool,
+    /// Refuse every answer to the page's requests (not its document) with this message:
+    /// "Invalid InterceptionId." is what Chromium says when the page gave them up meanwhile.
+    pub refuse_requests: Option<String>,
+    /// Answer `GET /render/pages/<key>` (the gateway's page report) with this; 404 when `None`.
+    pub report: Option<Value>,
     /// Refuse this command, as a browser that can't set the render up would.
     pub refuse: Option<String>,
     /// Close the socket once the navigation is answered, as a browser the page crashed would.
@@ -190,6 +192,20 @@ async fn serve(
     let text = String::from_utf8_lossy(&head).to_string();
     heads.lock().expect("heads").push(text.clone());
     let first = text.lines().next().unwrap_or("").to_owned();
+    if first.starts_with("GET /render/pages/") {
+        let answer = match &page.report {
+            Some(r) => {
+                let body = r.to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            }
+            None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned(),
+        };
+        stream.write_all(answer.as_bytes()).await?;
+        return Ok(());
+    }
     if first.starts_with("GET /json/version ") {
         let body = json!({
             "Browser": "FakeChrome/1.0",
@@ -301,8 +317,8 @@ async fn play(ws: WebSocketStream<TcpStream>, page: FakePage, log: Arc<Mutex<Vec
                 if params["requestId"] == "r0" {
                     out.extend(p.flood());
                 }
-                if p.page.stale_requests && params["requestId"] != "doc" {
-                    out.push(json!({ "id": id, "error": { "code": -32602, "message": "Invalid InterceptionId." } }));
+                if let Some(msg) = p.page.refuse_requests.as_ref().filter(|_| params["requestId"] != "doc") {
+                    out.push(json!({ "id": id, "error": { "code": -32602, "message": msg } }));
                 } else {
                     out.push(reply(json!({})));
                 }

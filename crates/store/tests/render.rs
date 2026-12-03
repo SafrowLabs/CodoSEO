@@ -733,3 +733,45 @@ async fn a_stop_at_a_claimed_page_skips_it_with_the_rest() {
     assert_eq!(s.failure_reason.as_deref(), Some(render::PLAN_REASON));
     assert!(claim(&db, 1).await.is_none());
 }
+
+/// Accounts are marked served when a page ends, not when it is claimed (a page given back
+/// unrendered must not push its account back). So with more than one page rendering at once,
+/// an account with a page running is passed over: otherwise its next page would be claimed
+/// ahead of an account that has waited longer.
+#[tokio::test]
+async fn an_account_renders_one_page_at_a_time() {
+    let db = TestDb::new().await;
+    let busy = account(&db, "busy@example.com").await;
+    let other = account(&db, "other@example.com").await;
+    let b1 = sample(
+        &db,
+        site(&db, Some(busy), "b1.com").await,
+        Tier::Priority,
+        2,
+    )
+    .await;
+    let b2 = sample(
+        &db,
+        site(&db, Some(busy), "b2.com").await,
+        Tier::Priority,
+        2,
+    )
+    .await;
+    let o = sample(
+        &db,
+        site(&db, Some(other), "o.com").await,
+        Tier::Priority,
+        2,
+    )
+    .await;
+    age(&db, b1, 3).await;
+    age(&db, b2, 2).await;
+    let first = claim(&db, 3).await.unwrap();
+    assert_eq!(first.sample_id, b1);
+    // Not b2 (another of the busy account's sites), though it is older than o.
+    let second = claim(&db, 3).await.unwrap();
+    assert_eq!(second.sample_id, o);
+    assert!(claim(&db, 3).await.is_none());
+    assert!(finish(&db, &first, done(Vec::new())).await);
+    assert_eq!(claim(&db, 3).await.unwrap().account_id, busy);
+}

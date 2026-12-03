@@ -225,14 +225,17 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
         TcpConnect,
         ProxyLimits::default(),
     ));
-    let relay = Arc::new(Relay::new(
-        cfg.keys,
-        cfg.browser,
-        RelayLimits {
-            max_cdp_sessions: cfg.cdp_sessions,
-            ..RelayLimits::default()
-        },
-    ));
+    let relay = Arc::new(
+        Relay::new(
+            cfg.keys,
+            cfg.browser,
+            RelayLimits {
+                max_cdp_sessions: cfg.cdp_sessions,
+                ..RelayLimits::default()
+            },
+        )
+        .with_reports(proxy.reports()),
+    );
     let proxy_listener = TcpListener::bind(cfg.proxy_bind).await?;
     let relay_listener = TcpListener::bind(cfg.relay_bind).await?;
     tracing::info!(proxy = %cfg.proxy_bind, relay = %cfg.relay_bind, "render gateway listening");

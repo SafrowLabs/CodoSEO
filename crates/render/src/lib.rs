@@ -22,6 +22,7 @@ pub mod pipe;
 pub mod proxy;
 pub mod relay;
 pub mod renderer;
+pub mod report;
 pub mod token;
 
 pub use compare::{

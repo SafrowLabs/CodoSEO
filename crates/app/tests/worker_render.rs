@@ -418,7 +418,7 @@ async fn requests_the_page_gave_up_on_still_render() {
             FakeRequest::new("http://example.test/app.js", "Script"),
             FakeRequest::new("http://elsewhere.test/x.js", "Script"),
         ],
-        stale_requests: true,
+        refuse_requests: Some("Invalid InterceptionId.".into()),
         ..FakePage::default()
     })
     .await;
@@ -572,4 +572,89 @@ async fn a_shutdown_mid_render_gives_the_page_back() {
             .all(|p| p.status == PageStatus::Queued && p.attempt == 0),
         "{pages:?}"
     );
+}
+
+/// A navigation the gateway's proxy failed: Chromium says `ERR_TUNNEL_CONNECTION_FAILED` for
+/// all of them, so the worker asks the gateway what it saw of the page.
+async fn tunnel_failed(report: Option<serde_json::Value>) -> (TestDb, Uuid, Step) {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        nav_error: Some("net::ERR_TUNNEL_CONNECTION_FAILED".into()),
+        report,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let step = turn(
+        &mut RenderState::default(),
+        &db,
+        &s,
+        &CancellationToken::new(),
+    )
+    .await;
+    // Every report question names this page's credential.
+    let asked: Vec<String> = chrome
+        .heads()
+        .into_iter()
+        .filter(|h| h.starts_with("GET /render/pages/"))
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .all(|h| h.contains(&format!("/render/pages/{}-1-0.", sample.id.simple()))),
+        "{asked:?}"
+    );
+    (db, sample.id, step)
+}
+
+#[tokio::test]
+async fn a_navigation_the_gateway_refused_is_the_pages_failure() {
+    let (db, sample, step) = tunnel_failed(Some(
+        serde_json::json!({ "refused": 1, "unreachable": 0, "timed_out": 0, "busy": 0 }),
+    ))
+    .await;
+    assert_eq!(step, Step::Rendered);
+    let pages = store::pages(&db.pool, sample).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(
+        pages[0].error.as_deref(),
+        Some("The page leads to an address the renderer doesn't reach")
+    );
+    assert_eq!(unavailable_counts(&db, sample).await[0], 0);
+    assert_eq!(lockups(&db, sample).await, 0);
+}
+
+#[tokio::test]
+async fn a_dead_server_behind_the_gateway_is_a_lockup() {
+    let (db, sample, _) = tunnel_failed(Some(
+        serde_json::json!({ "refused": 0, "unreachable": 0, "timed_out": 1, "busy": 0 }),
+    ))
+    .await;
+    let pages = store::pages(&db.pool, sample).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(
+        pages[0].error.as_deref(),
+        Some("The page's server did not answer in time")
+    );
+    assert_eq!(lockups(&db, sample).await, 1);
+}
+
+#[tokio::test]
+async fn a_tunnel_failure_the_gateway_cant_explain_gives_the_page_back() {
+    // Nothing seen for the page, and a gateway that can't answer at all.
+    for report in [
+        Some(serde_json::json!({ "refused": 0, "unreachable": 0, "timed_out": 0, "busy": 1 })),
+        None,
+    ] {
+        let (db, sample, step) = tunnel_failed(report).await;
+        assert_eq!(step, Step::Unavailable);
+        let pages = store::pages(&db.pool, sample).await.unwrap();
+        assert_eq!(pages[0].status, PageStatus::Queued);
+        assert_eq!(unavailable_counts(&db, sample).await[0], 1);
+    }
 }

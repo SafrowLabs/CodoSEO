@@ -4,7 +4,8 @@
 //! The queue hands out one page at a time ([`claim`]):
 //!
 //! - at most `concurrency` pages render at once, across every worker (the browser is shared);
-//! - one page per domain at a time;
+//! - one page per domain at a time, and one per account (so the fairness below holds with more
+//!   than one page rendering at once: an account is only marked served when its page ends);
 //! - Pro and self-hosted samples ([`Tier::Priority`]) before Lite ones, except that a Lite sample
 //!   that has waited [`LITE_AGING_MINUTES`] counts as Priority, so it is never starved;
 //! - among those, the account served longest ago goes first (`render_accounts`, marked when one
@@ -353,6 +354,9 @@ pub async fn claim(
          WHERE p.status = 'queued' AND s.status IN ('queued', 'running') \
            AND NOT EXISTS (SELECT 1 FROM render_pages r \
                            WHERE r.domain = p.domain AND r.status = 'running') \
+           AND NOT EXISTS (SELECT 1 FROM render_pages r \
+                           JOIN render_samples rs ON rs.id = r.sample_id \
+                           WHERE rs.account_id = s.account_id AND r.status = 'running') \
          ORDER BY CASE WHEN s.tier = 0 \
                          OR s.created_at <= now() - make_interval(mins => $1::int) \
                        THEN 0 ELSE 1 END, \

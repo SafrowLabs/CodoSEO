@@ -172,6 +172,14 @@ impl<'a> RequestPolicy<'a> {
                 .is_some_and(|u| self.site.scope.as_ref().is_some_and(|s| s.applies(&u)))
     }
 
+    /// Takes back the count of a block that never happened (the request was gone first).
+    pub fn uncount_block(&mut self, robots: bool) {
+        self.stats.blocked = self.stats.blocked.saturating_sub(1);
+        if robots {
+            self.stats.robots_blocked = self.stats.robots_blocked.saturating_sub(1);
+        }
+    }
+
     /// The decision for one request. `headers` are the ones it was sent with.
     pub fn decide(
         &mut self,
@@ -327,17 +335,31 @@ fn missing(method: &str, what: &str) -> RenderError {
 /// Answers a paused request (or a challenge). The browser refuses the answer when the page gave
 /// the request up meanwhile: an aborted fetch or a removed iframe gives "Invalid InterceptionId",
 /// a child that went away "Session with given id not found" (checked with Chromium). Either is
-/// the page's doing and leaves nothing to answer, so a refusal is no error; a connection that
-/// failed still is.
-async fn answer(cdp: &Cdp, on: Option<&str>, method: &str, params: Value) -> Result<(), CdpError> {
+/// the page's doing and leaves nothing to answer, so those two refusals are no error: `false`
+/// (the request was already gone). Any other refusal, and a connection that failed, still is.
+async fn answer(
+    cdp: &Cdp,
+    on: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<bool, CdpError> {
     match cdp.call(on, method, params).await {
-        Ok(_) => Ok(()),
-        Err(CdpError::Protocol { message, .. }) => {
+        Ok(_) => Ok(true),
+        Err(CdpError::Protocol { message, .. }) if already_gone(&message) => {
             tracing::debug!(method, %message, "render: a paused request was already gone");
-            Ok(())
+            Ok(false)
         }
         Err(e) => Err(e),
     }
+}
+
+/// The browser's refusals for a request or child that is no longer there (as Chromium words
+/// them; see the real-browser test).
+fn already_gone(message: &str) -> bool {
+    matches!(
+        message.trim(),
+        "Invalid InterceptionId." | "Session with given id not found."
+    )
 }
 
 impl RenderError {
@@ -655,8 +677,11 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                                     let h: Vec<Value> = h.into_iter().map(|(n, v)| json!({ "name": n, "value": v })).collect();
                                     answer(cdp, on, "Fetch.continueRequest", json!({ "requestId": id, "headers": h })).await?;
                                 }
-                                Decision::Fail { .. } => {
-                                    answer(cdp, on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
+                                Decision::Fail { robots } => {
+                                    if !answer(cdp, on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await? {
+                                        // Gone before it was blocked: not counted as blocked.
+                                        policy.uncount_block(robots);
+                                    }
                                 }
                                 Decision::StopNavigation => {
                                     // Aborted, not blocked: an aborted navigation leaves the
@@ -670,9 +695,10 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                         }
                         crate::cdp::OVERSIZED_REQUEST => {
                             policy.stats.requests += 1;
-                            policy.stats.blocked += 1;
                             let id = ev.params["requestId"].as_str().unwrap_or("").to_owned();
-                            answer(cdp, on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await?;
+                            if answer(cdp, on, "Fetch.failRequest", json!({ "requestId": id, "errorReason": "BlockedByClient" })).await? {
+                                policy.stats.blocked += 1;
+                            }
                         }
                         "Fetch.authRequired" | crate::cdp::OVERSIZED_AUTH => {
                             let p = &ev.params;
@@ -744,8 +770,12 @@ async fn render_in(cdp: &Cdp, ctx: &str, opts: &RenderOptions) -> Result<Rendere
                             }
                         }
                         "Page.javascriptDialogOpening" => {
-                            // Refused when the dialog closed meanwhile (its frame went).
-                            answer(cdp, on, "Page.handleJavaScriptDialog", json!({ "accept": false })).await?;
+                            // Refused when the dialog closed meanwhile (its frame went): nothing
+                            // is left to dismiss, so any refusal here is let pass.
+                            match cdp.call(on, "Page.handleJavaScriptDialog", json!({ "accept": false })).await {
+                                Ok(_) | Err(CdpError::Protocol { .. }) => {}
+                                Err(e) => return Err(e.into()),
+                            }
                         }
                         // A window opened despite the lockdown and the popup blocker: any page
                         // of this context but ours is closed.

@@ -6,7 +6,8 @@
 //! so clients that never authenticate can't lock the worker out. Then
 //!
 //! - only `GET /json/version` and `GET /devtools/browser/<id>` (`<id>` letters, digits and `-`,
-//!   at most 64): anything else is 404;
+//!   at most 64), passed on to the browser, and `GET /render/pages/<key>`, answered by the relay
+//!   itself with what the proxy saw of that page ([`crate::report`]): anything else is 404;
 //! - only with `Authorization: Bearer <relay token>` ([`Keys::verify_relay`], constant time):
 //!   otherwise 401;
 //!
@@ -27,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 use crate::admission::{Admission, PreAuth, Slots};
 use crate::head::{HeadError, RequestHead, read_head};
 use crate::pipe::{PipeLimits, pipe};
+use crate::report::{Reports, valid_key};
 use crate::token::Keys;
 
 /// The relay's limits.
@@ -75,6 +77,18 @@ pub struct Relay {
     cdp_sessions: Arc<tokio::sync::Semaphore>,
     /// The newest DevTools session, to cut when another replaces it.
     current: std::sync::Mutex<Option<CancellationToken>>,
+    /// The proxy's per-page counts (none: every page reads as unseen).
+    reports: Option<Arc<Reports>>,
+}
+
+/// The page key of a `GET /render/pages/<key>` request.
+fn report_key(head: &RequestHead) -> Option<&str> {
+    if head.method != "GET" {
+        return None;
+    }
+    head.target
+        .strip_prefix("/render/pages/")
+        .filter(|k| valid_key(k))
 }
 
 /// TCP keepalive, so a peer that vanished without closing (a dead container) is noticed in
@@ -96,7 +110,7 @@ pub fn allowed_path(head: &RequestHead) -> bool {
     if head.method != "GET" {
         return false;
     }
-    if head.target == "/json/version" {
+    if head.target == "/json/version" || report_key(head).is_some() {
         return true;
     }
     head.target
@@ -129,6 +143,7 @@ impl Relay {
             browser,
             cdp_sessions: Arc::new(tokio::sync::Semaphore::new(limits.max_cdp_sessions)),
             current: std::sync::Mutex::new(None),
+            reports: None,
             admission: Admission::new(Slots {
                 pre_auth: limits.max_pre_auth,
                 pre_auth_per_peer: limits.max_pre_auth_per_peer,
@@ -136,6 +151,12 @@ impl Relay {
             }),
             limits,
         }
+    }
+
+    /// Answers `GET /render/pages/<key>` from the proxy's counts.
+    pub fn with_reports(mut self, reports: Arc<Reports>) -> Relay {
+        self.reports = Some(reports);
+        self
     }
 
     /// Accepts connections until `shutdown`.
@@ -182,6 +203,19 @@ impl Relay {
         };
         if !allowed_path(&head) {
             let _ = client.write_all(&answer(404, "Not Found")).await;
+            return;
+        }
+        if let Some(key) = report_key(&head) {
+            let Some(reports) = &self.reports else {
+                let _ = client.write_all(&answer(404, "Not Found")).await;
+                return;
+            };
+            let body = serde_json::to_string(&reports.get(key)).unwrap_or_default();
+            let out = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = client.write_all(out.as_bytes()).await;
             return;
         }
         // A DevTools session holds one of the few CDP slots for as long as it lasts.

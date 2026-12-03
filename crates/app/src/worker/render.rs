@@ -214,6 +214,9 @@ pub async fn enqueue_sample(
     )
     .await;
     match queued {
+        Ok(Ok(Some(id))) if urls.is_empty() => {
+            tracing::info!(sample = %id, "rendered sample: no page to render");
+        }
         Ok(Ok(Some(id))) => {
             tracing::info!(sample = %id, pages = urls.len(), "rendered sample queued");
         }
@@ -682,6 +685,21 @@ async fn render_one(
         Ok(r) => r,
         Err(e) => {
             tracing::info!(error = %e, "render: the render failed");
+            if at_the_proxy(&e) {
+                // The browser can't say why (every refused CONNECT reads the same): the gateway
+                // can.
+                let key = codoseo_render::report::key(&claims.page, claims.expires);
+                return proxy_outcome(
+                    codoseo_render::cdp::page_report(
+                        &settings.cdp,
+                        &settings.relay_token,
+                        &key,
+                        PROBE_TIMEOUT,
+                    )
+                    .await,
+                    &e,
+                );
+            }
             if infrastructure(&e) {
                 return unavailable(e);
             }
@@ -714,21 +732,42 @@ async fn render_one(
     }
 }
 
-/// Whether a render failed because the renderer itself (the browser, the gateway's proxy) was
-/// unavailable, not because of the page: only a render the browser could not set up before the
-/// page was asked for, and the proxy's own errors. Once the page is asked for, the connection
-/// closing or the browser failing may be the page's doing (it can crash the browser on
-/// purpose), so that counts against the page and its sample instead ([`locked_up`]).
+/// Whether a render failed because the renderer itself was unavailable, not because of the
+/// page: only a render the browser could not set up before the page was asked for. Once the
+/// page is asked for, the connection closing or the browser failing may be the page's doing (it
+/// can crash the browser on purpose), so that counts against the page and its sample instead
+/// ([`locked_up`]); a navigation that failed at the proxy is told apart by the gateway
+/// ([`proxy_outcome`]).
 fn infrastructure(e: &RenderError) -> bool {
-    match e {
-        RenderError::Setup(_) => true,
-        RenderError::Navigation(text) => {
-            text.contains("ERR_PROXY")
-                || text.contains("ERR_TUNNEL_CONNECTION_FAILED")
-                || text.contains("ERR_NO_SUPPORTED_PROXIES")
-                || text.contains("ERR_MANDATORY_PROXY_CONFIGURATION_FAILED")
-        }
-        _ => false,
+    matches!(e, RenderError::Setup(_))
+}
+
+/// Whether the page's navigation failed at the gateway's proxy. Chromium reports every non-2xx
+/// answer to a `CONNECT` as `ERR_TUNNEL_CONNECTION_FAILED`: the gateway refusing a private
+/// address (a hostile page can redirect its navigation to one), the page's server being dead,
+/// and the gateway failing all look the same from here.
+fn at_the_proxy(e: &RenderError) -> bool {
+    matches!(e, RenderError::Navigation(text)
+        if text.contains("ERR_PROXY")
+            || text.contains("ERR_TUNNEL_CONNECTION_FAILED")
+            || text.contains("ERR_NO_SUPPORTED_PROXIES")
+            || text.contains("ERR_MANDATORY_PROXY_CONFIGURATION_FAILED"))
+}
+
+/// How a navigation that failed at the proxy ends, from what the gateway saw of the page: its
+/// server dead or silent is a lockup (it held the slot), a refusal of the gateway's rules is
+/// the page's failure, and anything else (nothing seen, the gateway out of slots, or the
+/// gateway not answering) is the renderer being unavailable.
+fn proxy_outcome(
+    report: Result<codoseo_render::report::PageReport, codoseo_render::cdp::CdpError>,
+    e: &RenderError,
+) -> PageEnd {
+    match report {
+        Err(why) => unavailable(format!("{e}; the gateway could not say why: {why}")),
+        Ok(r) if r.timed_out > 0 => lockup("The page's server did not answer in time"),
+        Ok(r) if r.unreachable > 0 => lockup("The page's server could not be reached"),
+        Ok(r) if r.refused > 0 => failed("The page leads to an address the renderer doesn't reach"),
+        Ok(_) => unavailable(e),
     }
 }
 
@@ -823,8 +862,6 @@ mod tests {
                 method: "Target.createBrowserContext".into(),
                 message: "x".into(),
             }),
-            RenderError::Navigation("net::ERR_PROXY_CONNECTION_FAILED".into()),
-            RenderError::Navigation("net::ERR_TUNNEL_CONNECTION_FAILED".into()),
         ] {
             assert!(infrastructure(&e), "{e}");
             assert!(!locked_up(&e), "{e}");
@@ -852,6 +889,50 @@ mod tests {
             assert!(!infrastructure(&e), "{e}");
             assert!(!locked_up(&e), "{e}");
         }
+    }
+
+    #[test]
+    fn a_navigation_failed_at_the_proxy_is_explained_by_the_gateway() {
+        use codoseo_render::cdp::CdpError;
+        use codoseo_render::report::PageReport;
+        let e = RenderError::Navigation("net::ERR_TUNNEL_CONNECTION_FAILED".into());
+        assert!(at_the_proxy(&e));
+        assert!(at_the_proxy(&RenderError::Navigation(
+            "net::ERR_PROXY_CONNECTION_FAILED".into()
+        )));
+        assert!(!at_the_proxy(&RenderError::Navigation(
+            "net::ERR_NAME_NOT_RESOLVED".into()
+        )));
+        let end = |r: PageReport| proxy_outcome(Ok(r), &e);
+        let refused = end(PageReport {
+            refused: 1,
+            ..PageReport::default()
+        });
+        assert!(!refused.unavailable && !refused.lockup);
+        for r in [
+            PageReport {
+                timed_out: 1,
+                ..PageReport::default()
+            },
+            PageReport {
+                unreachable: 2,
+                refused: 1,
+                ..PageReport::default()
+            },
+        ] {
+            let x = end(r);
+            assert!(x.lockup && !x.unavailable, "{r:?}");
+        }
+        for r in [
+            PageReport::default(),
+            PageReport {
+                busy: 1,
+                ..PageReport::default()
+            },
+        ] {
+            assert!(end(r).unavailable, "{r:?}");
+        }
+        assert!(proxy_outcome(Err(CdpError::Connect("refused".into())), &e).unavailable);
     }
 
     #[test]
