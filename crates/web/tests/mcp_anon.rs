@@ -94,7 +94,8 @@ async fn without_a_key_the_tool_list_is_exactly_the_four_no_key_tools() {
         let hints = &t["annotations"];
         assert!(hints["title"].is_string(), "{name}: {hints}");
         assert_eq!(hints["destructiveHint"], false, "{name}");
-        let reads = matches!(name, "get_audit" | "get_issue_urls");
+        // `start_monitoring` only hands back a link: it changes and sends nothing.
+        let reads = name != "quick_audit";
         assert_eq!(hints["readOnlyHint"], reads, "{name}");
         // What crawled sites wrote is data, and the tools that return it say so.
         let returns_crawled = name != "start_monitoring";
@@ -106,13 +107,9 @@ async fn without_a_key_the_tool_list_is_exactly_the_four_no_key_tools() {
             returns_crawled,
             "{name}"
         );
-        // Starting an audit is repeatable (the same domain returns the same audit); sending an
-        // email is not. Both reach outside CodoSEO, reading does not.
-        assert_eq!(
-            hints["idempotentHint"],
-            name != "start_monitoring",
-            "{name}"
-        );
+        // Starting an audit is repeatable (the same domain returns the same audit), and it is
+        // the one tool that reaches outside CodoSEO.
+        assert_eq!(hints["idempotentHint"], true, "{name}");
         assert_eq!(hints["openWorldHint"], !reads, "{name}");
     }
     let by_name = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap();
@@ -122,7 +119,7 @@ async fn without_a_key_the_tool_list_is_exactly_the_four_no_key_tools() {
     );
     assert_eq!(
         by_name("start_monitoring")["inputSchema"]["required"],
-        json!(["url", "email"])
+        json!(["url"])
     );
     assert_eq!(
         by_name("get_issue_urls")["inputSchema"]["required"],

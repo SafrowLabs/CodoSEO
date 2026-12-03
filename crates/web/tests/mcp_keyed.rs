@@ -1726,7 +1726,6 @@ impl AnonBackend for Faulty {
         &self,
         _: &AnonCaller,
         _: &str,
-        _: &str,
     ) -> Result<MonitoringRequested, String> {
         unimplemented!()
     }

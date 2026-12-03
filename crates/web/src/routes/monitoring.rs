@@ -1,41 +1,248 @@
 //! Two emailed links that act on a person's behalf, and only once they press a button (mail
 //! scanners and link previews open every link, so a GET must change nothing):
 //!
-//! * `/monitoring/start/{token}` (cloud only): the link the no-key MCP tool `start_monitoring`
-//!   emails. The POST signs the person in (creating a Free account when the address has none),
+//! * `/monitoring/request?url=...` (cloud only): the link the no-key MCP tool `start_monitoring`
+//!   hands an agent for its user. The tool itself sends no email. Here the person types their own
+//!   address, behind Turnstile and the email caps, and the confirmation link below is emailed.
+//! * `/monitoring/start/{token}` (cloud only): that confirmation link. The POST signs the person in (creating a Free account when the address has none),
 //!   adds the site with its weekly crawls and first crawl, and shows an API key once.
 //! * `/monitoring/resume/{token}`: the link in the "Keep monitoring?" email. It does not sign the
 //!   visitor in; the token is the only credential, it works once, and all it can do is un-pause
 //!   the account it was issued for.
 
 use askama::Template;
+use axum::Form;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::get;
 use codoseo_core::plan::PlanLimits;
+use codoseo_notify::letters;
 use codoseo_store::accounts::{SignIn, SignInOutcome};
 use codoseo_store::api_keys::{self, CreateKeyOutcome};
 use codoseo_store::auth::{
     TokenPurpose, consume_token, live_token_payload, token_is_live, unconsume_token,
 };
 use codoseo_store::events::{self, EventKind};
+use codoseo_store::quick::{MonitoringCaps, MonitoringSlot, Requester, create_monitoring_token};
 use codoseo_store::sites::{self, CreateOutcome, Site};
+use codoseo_store::suppressions::{self, Scope};
+use serde::Deserialize;
 use serde_json::json;
 
 use super::quick::require_cloud;
 use super::sites::{FIRST_CRAWL_PRIORITY, schedule_for};
+use crate::abuse::{self, ClientIp};
+use crate::agent::anon::{START_TTL, public_target};
 use crate::agent::keys;
 use crate::auth::{CurrentUser, email, magic, session, signup_policy};
 use crate::error::AppError;
 use crate::render::html;
 use crate::state::AppState;
+use crate::turnstile::{self, Action};
+use crate::unsubscribe::Unsubscribe;
+
+/// Where the `start_monitoring` tool sends the user (with `?url=`).
+pub const REQUEST_PATH: &str = "/monitoring/request";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/monitoring/resume/{token}", get(confirm).post(resume))
         .route("/monitoring/start/{token}", get(start_confirm).post(start))
+        .route(REQUEST_PATH, get(request_page).post(request))
+}
+
+// ---- /monitoring/request: the person asks for the confirmation email themselves ----
+
+#[derive(Template)]
+#[template(path = "monitoring/request.html")]
+struct RequestPage {
+    domain: String,
+    /// The site address, carried through the form.
+    url: String,
+    email: String,
+    error: Option<String>,
+    /// The email went out: show "check your email" instead of the form.
+    sent: bool,
+    /// Turnstile's site key, when the form is gated.
+    turnstile_site_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RequestQuery {
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct RequestForm {
+    url: String,
+    email: String,
+    /// Added to the form by Cloudflare's Turnstile script.
+    #[serde(rename = "cf-turnstile-response", default)]
+    turnstile: Option<String>,
+}
+
+/// The form: which site, and an email field. Reads only.
+async fn request_page(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Query(q): Query<RequestQuery>,
+) -> Result<Response, AppError> {
+    require_cloud(&state)?;
+    let url = public_target(&q.url).map_err(AppError::BadRequest)?;
+    let page = RequestPage {
+        domain: domain_of(&url),
+        url: url.to_string(),
+        email: user.map(|u| u.account.email).unwrap_or_default(),
+        error: None,
+        sent: false,
+        turnstile_site_key: state.config.turnstile.as_ref().map(|t| t.site_key.clone()),
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], html(&page)?).into_response())
+}
+
+fn domain_of(url: &url::Url) -> String {
+    url.host_str().unwrap_or_default().to_ascii_lowercase()
+}
+
+/// Checks the address, the bot check and the caps, then emails the confirmation link.
+async fn request(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Form(form): Form<RequestForm>,
+) -> Result<Response, AppError> {
+    require_cloud(&state)?;
+    let url = public_target(&form.url).map_err(AppError::BadRequest)?;
+    let domain = domain_of(&url);
+    let mut page = RequestPage {
+        domain: domain.clone(),
+        url: url.to_string(),
+        email: form.email.trim().to_owned(),
+        error: None,
+        sent: false,
+        turnstile_site_key: state.config.turnstile.as_ref().map(|t| t.site_key.clone()),
+    };
+    let mut status = StatusCode::OK;
+    match email::parse(&form.email) {
+        None => page.error = Some("That doesn't look like an email address.".to_owned()),
+        Some(address) if abuse::is_disposable(address) => {
+            page.error = Some(
+                "Please use a permanent email address. Throwaway inboxes can't keep a site's \
+                 alerts."
+                    .to_owned(),
+            );
+        }
+        Some(address) => {
+            // Cloudflare is only asked once the address is worth an email.
+            let verdict =
+                turnstile::verify(&state, Action::Monitor, form.turnstile.as_deref(), ip).await;
+            if let Some((code, message)) = magic::turnstile_text(verdict) {
+                status = code;
+                page.error = Some(message.to_owned());
+            } else {
+                match send_confirmation(&state, &url, &domain, address, ip).await? {
+                    Ok(()) => page.sent = true,
+                    Err((code, message)) => {
+                        status = code;
+                        page.error = Some(message);
+                    }
+                }
+            }
+        }
+    }
+    Ok((status, [(header::CACHE_CONTROL, "no-store")], html(&page)?).into_response())
+}
+
+/// Stores a start-monitoring token and emails its link to `address`, unless the address opted
+/// out or a cap is reached; then the status and the words for the form.
+async fn send_confirmation(
+    state: &AppState,
+    url: &url::Url,
+    domain: &str,
+    address: &str,
+    ip: Option<std::net::IpAddr>,
+) -> Result<Result<(), (StatusCode, String)>, AppError> {
+    let canonical = email::canonical(address);
+    if suppressions::blocks_all(&state.pool, &canonical).await? {
+        return Ok(Err((StatusCode::OK, magic::blocked_text())));
+    }
+    let token = session::random_token();
+    let hashes = ip.map(|ip| abuse::ip_hashes(&state.config.secret_key, ip));
+    let slot = create_monitoring_token(
+        &state.pool,
+        &canonical,
+        hashes.as_ref().map(|(today, prev)| Requester {
+            ip_hash: today,
+            previous_ip_hash: prev.as_deref(),
+        }),
+        &session::hash(&token),
+        json!({
+            "email": address,
+            "canonical": canonical,
+            "start_url": url.as_str(),
+            "domain": domain,
+            "source": "agent",
+        }),
+        START_TTL,
+        MonitoringCaps::with_daily(state.config.mcp.daily_emails),
+    )
+    .await?;
+    let refusal = match slot {
+        MonitoringSlot::Created => None,
+        MonitoringSlot::AddressCapReached | MonitoringSlot::AddressDayCapReached => Some(
+            "We've already sent several emails to that address recently. Check your inbox and \
+             spam folder, or try again later.",
+        ),
+        MonitoringSlot::IpCapReached => Some(
+            "Several of these emails were asked for from your connection in the last hour, \
+             which is the limit. Try again in an hour.",
+        ),
+        MonitoringSlot::DailyCapReached | MonitoringSlot::HourlyCapReached => {
+            Some("We can't send more of these emails right now. Sign in and add your site instead.")
+        }
+    };
+    if let Some(message) = refusal {
+        return Ok(Err((StatusCode::TOO_MANY_REQUESTS, message.to_owned())));
+    }
+
+    let mut link = state.config.base_url.clone();
+    link.set_path(&format!("/monitoring/start/{token}"));
+    // Whoever typed the address may not be its owner: the owner can stop every email.
+    let opt_out = state.unsubscribe.link(
+        &state.config.base_url,
+        &Unsubscribe {
+            address: address.to_owned(),
+            scope: Scope::All,
+            account_id: None,
+        },
+    );
+    let email = letters::confirm_monitoring(
+        &state.email_images(),
+        domain,
+        link.as_str(),
+        opt_out.as_str(),
+    )
+    .email(address)
+    .map_err(|e| AppError::internal(format!("the confirmation email did not render: {e}")))?;
+    if let Err(e) = state.mailer.send(email).await {
+        // The page reads the same either way; a broken mail server is for the operator.
+        tracing::error!(error = %e, "could not send the start-monitoring link");
+    }
+    // The email is out, so the page says so even when this note can't be kept.
+    if let Err(error) = events::record(
+        &state.pool,
+        EventKind::EmailGiven,
+        None,
+        None,
+        Some(json!({ "source": "agent", "domain": domain })),
+    )
+    .await
+    {
+        tracing::error!(%error, "could not record the email_given event");
+    }
+    Ok(Ok(()))
 }
 
 #[derive(Template)]

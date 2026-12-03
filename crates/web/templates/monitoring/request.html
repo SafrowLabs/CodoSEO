@@ -1,0 +1,30 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/turnstile.html" as ts -%}
+{% block title %}Monitor {{ domain }} · CodoSEO{% endblock %}
+{% block head %}{% if turnstile_site_key.is_some() %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}{% endblock %}
+{% block body %}
+<div class="solo-page">
+  <div class="solo-card solo-card-wide">
+    <div class="solo-mascot">{% call m::tile() %}{% endcall %}</div>
+    {% if sent %}
+    <h1>Check your email</h1>
+    <p>We sent a confirmation link to <b>{{ email }}</b>. Open it and press the button within 24 hours to start monitoring <b>{{ domain }}</b>. Nothing starts until you do.</p>
+    {% else %}
+    <h1>Monitor {{ domain }}?</h1>
+    <p>CodoSEO can crawl <b>{{ domain }}</b> every week on a free account and email you when something important breaks. Enter your email and we'll send you a link to confirm.</p>
+    <form method="post" action="/monitoring/request" data-once class="solo-left" style="display:grid;gap:12px">
+      <input type="hidden" name="url" value="{{ url }}">
+      <div class="field">
+        <label class="label" for="email">Your email</label>
+        <input class="input input-lg" id="email" name="email" type="email" value="{{ email }}" placeholder="you@company.com" autocomplete="email" autofocus required>
+        {% if let Some(err) = error %}<span class="error-text"><svg class="icon" style="width:14px;height:14px"><use href="#i-alert"/></svg>{{ err }}</span>{% endif %}
+      </div>
+      {% if let Some(key) = turnstile_site_key %}{% call ts::widget(key, "monitor") %}{% endcall %}{% endif %}
+      <div class="actions"><button class="btn btn-primary btn-lg" type="submit">Email me the link</button></div>
+    </form>
+    <p class="hint" style="margin-top:14px">Didn't ask for this? Close the page and nothing happens. By continuing you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
