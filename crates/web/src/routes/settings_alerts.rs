@@ -638,6 +638,15 @@ async fn test_channel(
         Ok(None) => return Err(AppError::NotFound),
         Err(e) => return result(Some(format!("The saved address can't be read: {e}"))),
     };
+    // A test is still an email: an address that unsubscribed, bounced or complained gets none,
+    // whichever account saved it as a channel.
+    if let ChannelTarget::Email { to } = &target
+        && suppressions::blocks_notifications(&state.pool, &email::canonical(to)).await?
+    {
+        return result(Some(
+            "That address asked us not to email it, so no test was sent.".to_owned(),
+        ));
+    }
     let sites = codoseo_store::sites::list_for_account(&state.pool, user.id()).await?;
     let (domain, dashboard) = match sites.first() {
         Some(site) => (
