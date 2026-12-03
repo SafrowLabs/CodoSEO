@@ -1360,7 +1360,7 @@ impl State {
             Some(to) => {
                 let elsewhere = to
                     .as_deref()
-                    .and_then(|raw| resolve(raw))
+                    .and_then(resolve)
                     .is_some_and(|u| u != *page_url);
                 flags.insert(if elsewhere {
                     PageFlags::META_REFRESH_REDIRECT
