@@ -597,7 +597,10 @@ mod tests {
     #[test]
     fn every_check_is_in_a_listed_category() {
         let listed: usize = categories().iter().map(|c| c.count).sum();
-        assert_eq!(listed, BASE_CHECKS, "every check but the policy ones");
+        assert_eq!(
+            listed, BASE_CHECKS,
+            "every check but the policy and render ones"
+        );
     }
 
     #[test]

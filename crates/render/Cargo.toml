@@ -1,0 +1,21 @@
+[package]
+name = "codoseo-render"
+description = "The rendered JavaScript sample of CodoSEO: a few key pages rendered in headless Chrome, compared with their HTML as served."
+keywords = ["seo", "javascript", "rendering", "headless-chrome"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+codoseo-core.workspace = true
+codoseo-crawler.workspace = true
+codoseo-geo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

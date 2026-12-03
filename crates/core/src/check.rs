@@ -182,6 +182,14 @@ check_ids! {
     MetaRefreshRedirect = 116 => "meta_refresh_redirect",
     RobotsMetaOutsideHead = 117 => "robots_meta_outside_head",
     RobotsConflict = 118 => "robots_conflict",
+    RenderTitleChanged = 119 => "render_title_changed",
+    RenderH1Changed = 120 => "render_h1_changed",
+    RenderCanonicalChanged = 121 => "render_canonical_changed",
+    RenderRobotsChanged = 122 => "render_robots_changed",
+    RenderContentJsOnly = 123 => "render_content_js_only",
+    RenderLinksJsOnly = 124 => "render_links_js_only",
+    RenderEmptyShell = 125 => "render_empty_shell",
+    RenderResourcesBlocked = 126 => "render_resources_blocked",
 }
 
 // IDs are unique, below `IssueBits::BITS` (256: every `u8`, the most `#[repr(u8)]` allows), and
@@ -220,10 +228,45 @@ impl CheckId {
         CheckId::POLICY.contains(&self)
     }
 
+    /// The checks of the rendered JavaScript sample (`codoseo_render`): drawn after the crawl,
+    /// from a few key pages rendered in headless Chrome. They are kept with the sample, never set
+    /// on a page's issue bits, and never counted in the health score or a crawl's check totals.
+    pub const RENDER: [CheckId; 8] = [
+        CheckId::RenderTitleChanged,
+        CheckId::RenderH1Changed,
+        CheckId::RenderCanonicalChanged,
+        CheckId::RenderRobotsChanged,
+        CheckId::RenderContentJsOnly,
+        CheckId::RenderLinksJsOnly,
+        CheckId::RenderEmptyShell,
+        CheckId::RenderResourcesBlocked,
+    ];
+
+    /// One of [`CheckId::RENDER`].
+    pub fn is_render(self) -> bool {
+        CheckId::RENDER.contains(&self)
+    }
+
     /// The highest check ID this version runs. A finished crawl records it (`checks_through` in
     /// its stored summary), so a later comparison can tell a check the crawl ran and passed from
-    /// one added after it.
-    pub const LAST: CheckId = CheckId::ALL[CheckId::ALL.len() - 1];
+    /// one added after it. The [`CheckId::RENDER`] checks are not run by a crawl, so they are
+    /// skipped: a crawl records the same number as before they existed.
+    pub const LAST: CheckId = {
+        let mut i = CheckId::ALL.len() - 1;
+        loop {
+            let id = CheckId::ALL[i];
+            let mut render = false;
+            let mut j = 0;
+            while j < CheckId::RENDER.len() {
+                render |= CheckId::RENDER[j] as u8 == id as u8;
+                j += 1;
+            }
+            if !render {
+                break id;
+            }
+            i -= 1;
+        }
+    };
 
     /// The highest check ID of the crawls stored before they recorded [`CheckId::LAST`]:
     /// `hreflang_no_return`. Every check above it was added later.

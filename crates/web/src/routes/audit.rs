@@ -1103,6 +1103,7 @@ fn category_label(c: Category) -> &'static str {
         Category::Social => "Social",
         Category::Schema => "Schema",
         Category::Policy => "Policy",
+        Category::Rendering => "Rendering",
     }
 }
 

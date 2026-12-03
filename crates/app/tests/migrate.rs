@@ -43,10 +43,10 @@ async fn migrate_creates_every_table() {
     // 0019, crawl_live_rows from 0021, site_icons from 0022, crawl_graphs from 0023,
     // email_suppressions from 0025, broken_targets from 0028, crawl_interest from 0031,
     // site_access and site_verify_checks from 0033, list_checks, list_check_urls and
-    // list_check_starts from 0034, structured_items from 0035, audit_records from 0037, and
-    // sqlx's own _sqlx_migrations
+    // list_check_starts from 0034, structured_items from 0035, render_samples, render_pages and
+    // render_accounts from 0036, audit_records from 0037, and sqlx's own _sqlx_migrations
     // bookkeeping table.
-    assert_eq!(count, 38);
+    assert_eq!(count, 41);
 
     // 0012: the per-site switch for synthetic agent fetch probes, on unless switched off.
     let (nullable, default): (String, Option<String>) = sqlx::query_as(

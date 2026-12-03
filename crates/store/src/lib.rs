@@ -28,6 +28,7 @@ pub mod plans;
 pub mod policy;
 pub mod pool;
 pub mod quick;
+pub mod render;
 pub mod reports;
 pub mod retention;
 pub mod schedule;

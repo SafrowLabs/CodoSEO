@@ -5,11 +5,11 @@ use codoseo_core::check::{CheckId, IssueBits};
 #[test]
 fn check_ids_are_dense_unique_and_fit_issue_bits() {
     let bits: Vec<u8> = CheckId::ALL.iter().map(|c| c.bit()).collect();
-    assert_eq!(bits, (0..119).collect::<Vec<u8>>());
+    assert_eq!(bits, (0..127).collect::<Vec<u8>>());
     for c in CheckId::ALL {
         assert_eq!(CheckId::from_bit(c.bit()), Some(c));
     }
-    assert_eq!(CheckId::from_bit(119), None);
+    assert_eq!(CheckId::from_bit(127), None);
     assert!(
         CheckId::ALL
             .iter()
@@ -17,7 +17,7 @@ fn check_ids_are_dense_unique_and_fit_issue_bits() {
     );
     const { assert!(IssueBits::BITS >= 256) };
     let slugs: HashSet<_> = CheckId::ALL.iter().map(|c| c.slug()).collect();
-    assert_eq!(slugs.len(), 119);
+    assert_eq!(slugs.len(), 127);
     assert_eq!(
         serde_json::to_string(&CheckId::TitleMissing).unwrap(),
         "\"title_missing\""
@@ -35,7 +35,7 @@ fn slug_matches_serde_name_for_every_check() {
 }
 
 /// The persisted bit of every check. Never edit an existing row; new checks are appended.
-const PINNED: [(&str, u8); 119] = [
+const PINNED: [(&str, u8); 127] = [
     ("http_4xx", 0),
     ("http_5xx", 1),
     ("fetch_failed", 2),
@@ -155,6 +155,14 @@ const PINNED: [(&str, u8); 119] = [
     ("meta_refresh_redirect", 116),
     ("robots_meta_outside_head", 117),
     ("robots_conflict", 118),
+    ("render_title_changed", 119),
+    ("render_h1_changed", 120),
+    ("render_canonical_changed", 121),
+    ("render_robots_changed", 122),
+    ("render_content_js_only", 123),
+    ("render_links_js_only", 124),
+    ("render_empty_shell", 125),
+    ("render_resources_blocked", 126),
 ];
 
 #[test]
@@ -180,6 +188,8 @@ fn stable_values_never_move() {
     assert_eq!(CheckId::CanonicalMultiple as u8, 90);
     assert_eq!(CheckId::OgIncomplete as u8, 104);
     assert_eq!(CheckId::RobotsConflict as u8, 118);
+    assert_eq!(CheckId::RenderTitleChanged as u8, 119);
+    assert_eq!(CheckId::RenderResourcesBlocked as u8, 126);
 }
 
 #[test]
@@ -206,7 +216,10 @@ fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
     assert!(CheckId::JsonldInvalid.ran_by(before));
     // Nor did one from before the canonical, hreflang, pagination, social and directive checks.
     let before = Some(CheckId::StructuredDataUnreadable.bit());
-    for id in CheckId::ALL.into_iter().filter(|c| c.bit() >= 90) {
+    for id in CheckId::ALL
+        .into_iter()
+        .filter(|c| c.bit() >= 90 && !c.is_render())
+    {
         assert!(!id.ran_by(before) && !id.ran_by(None), "{id:?}");
         assert!(id.ran_by(Some(CheckId::LAST.bit())));
     }
@@ -218,4 +231,18 @@ fn issue_bits_by_check() {
     b.insert(CheckId::Orphan);
     assert!(b.contains(CheckId::Orphan) && !b.contains(CheckId::Noindex));
     assert_eq!(b.words(), [1 << 29, 0, 0, 0]);
+}
+
+#[test]
+fn the_render_checks_are_a_group_a_crawl_never_runs() {
+    let render: Vec<u8> = CheckId::RENDER.iter().map(|c| c.bit()).collect();
+    assert_eq!(render, (119..127).collect::<Vec<u8>>());
+    assert!(
+        CheckId::RENDER
+            .iter()
+            .all(|c| c.is_render() && !c.is_policy())
+    );
+    assert!(!CheckId::RobotsConflict.is_render());
+    // A crawl records the same highest check as before the render checks existed.
+    assert!(!CheckId::LAST.is_render());
 }

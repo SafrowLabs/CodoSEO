@@ -171,11 +171,12 @@ fn must_path(line: &str) -> String {
     }
 }
 
-/// The checks an exception may name: page checks, not the policy's own.
+/// The checks an exception may name: page checks, not the policy's own nor the rendered
+/// sample's (which never count).
 pub fn exceptable() -> impl Iterator<Item = CheckId> {
     CheckId::ALL
         .into_iter()
-        .filter(|id| !id.is_policy() && def(*id).scope != Scope::SiteWide)
+        .filter(|id| !id.is_policy() && !id.is_render() && def(*id).scope != Scope::SiteWide)
 }
 
 fn number<T: std::str::FromStr>(key: &str, raw: &str) -> Result<Option<T>, String> {
