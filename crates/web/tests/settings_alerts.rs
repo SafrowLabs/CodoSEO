@@ -524,6 +524,34 @@ async fn send_test_to_an_email_channel_sends_a_test_email() {
 }
 
 #[tokio::test]
+async fn send_test_sends_nothing_to_an_address_that_unsubscribed() {
+    let app = self_hosted().await;
+    let (account, cookie) = app.login("owner@example.com").await;
+    app.get("/settings/alerts", Some(&cookie)).await;
+    add_channel(&app, &cookie, "email", "stranger@example.org").await;
+    let ids = channel_ids(&app, &account).await;
+    codoseo_store::suppressions::add(
+        app.pool(),
+        "stranger@example.org",
+        codoseo_store::suppressions::Scope::Notifications,
+        "unsubscribe",
+    )
+    .await
+    .unwrap();
+    for id in ids {
+        app.post_hx(
+            &format!("/settings/alerts/channels/{id}/test"),
+            "",
+            Some(&cookie),
+        )
+        .await;
+    }
+    let mail = app.mail.lock().unwrap();
+    let to: Vec<&str> = mail.iter().map(|m| m.to.as_str()).collect();
+    assert_eq!(to, ["owner@example.com"], "only the account's own address");
+}
+
+#[tokio::test]
 async fn send_test_to_an_email_channel_that_fails_hides_the_mail_error() {
     // Nothing listens on port 9, so the send fails with a connection error naming the host.
     let mailer = codoseo_notify::Mailer::from_config(
