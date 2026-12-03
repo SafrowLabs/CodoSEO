@@ -303,7 +303,11 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             Ok(a) => a,
             Err(refusal) => {
                 tracing::info!(page = %claims.page, %refusal, "render proxy: refused");
-                seen(Seen::Refused);
+                seen(if refusal == Refusal::LookupFailed {
+                    Seen::LookupFailed
+                } else {
+                    Seen::Refused
+                });
                 let _ = client.write_all(&status(403, "Forbidden", "")).await;
                 return;
             }

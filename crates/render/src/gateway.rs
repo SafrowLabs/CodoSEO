@@ -3,6 +3,8 @@
 //!
 //! - `CODOSEO_RENDER_TOKEN` (required): the shared secret, at least 32 characters.
 //! - `CODOSEO_RENDER_CHROME` (required): the browser's DevTools address, `host:port`.
+//! - `CODOSEO_RENDER_CONTROL`: the browser watchdog's control port, `host:port` (default: the
+//!   browser's host, port 9224). The relay asks it for a fresh browser when the worker says.
 //! - `CODOSEO_RENDER_PROXY_BIND` (default `0.0.0.0:3128`, for the browser on the internal
 //!   network) and `CODOSEO_RENDER_RELAY_BIND` (default `127.0.0.1:9223`: the relay listens beyond
 //!   loopback only when told where, on the network the worker reaches it from). Either is
@@ -16,6 +18,7 @@
 //! - `BASE_URL`: its host is never reached by name.
 //! - `CODOSEO_RENDER_DENY`: more addresses or ranges never reached, comma-separated (the origin
 //!   server's public address); a denied IPv4 address is denied in its IPv6 spellings too.
+//!   Required in the cloud policy, where `none` says there is nothing to list.
 //! - `CODOSEO_RENDER_CDP_SESSIONS`: DevTools sessions at once, 1 (the default) to 16. Renders
 //!   sharing a browser share its process, which a hostile page can load for all of them, so
 //!   more renders at once should mean more browsers, each with its own gateway.
@@ -94,6 +97,7 @@ impl std::fmt::Display for Bind {
 pub struct GatewayConfig {
     pub keys: Keys,
     pub browser: String,
+    pub control: String,
     pub proxy_bind: Bind,
     pub relay_bind: Bind,
     pub policy: AddressPolicy,
@@ -131,9 +135,20 @@ impl GatewayConfig {
             // Anything else gets the strict policy: the gateway is for the hosted app first.
             _ => AddressPolicy::Public,
         };
+        let control = match var("CODOSEO_RENDER_CONTROL") {
+            Some(c) if c.contains(':') => c,
+            Some(_) => return Err("CODOSEO_RENDER_CONTROL must be host:port".to_owned()),
+            None => format!(
+                "{}:9224",
+                browser
+                    .rsplit_once(':')
+                    .map_or(browser.as_str(), |(h, _)| h)
+            ),
+        };
         Ok(GatewayConfig {
             keys,
             browser,
+            control,
             proxy_bind: bind("CODOSEO_RENDER_PROXY_BIND", "0.0.0.0:3128")?,
             relay_bind: bind("CODOSEO_RENDER_RELAY_BIND", "127.0.0.1:9223")?,
             policy,
@@ -147,7 +162,18 @@ impl GatewayConfig {
                     .ok_or("CODOSEO_RENDER_CDP_SESSIONS must be a number from 1 to 16")?,
             },
             deny: match var("CODOSEO_RENDER_DENY") {
+                // In the cloud policy the server's own public addresses must be listed (they are
+                // public, so nothing else keeps a page from them); `none` says there are none
+                // to list.
+                None if policy == AddressPolicy::Public => {
+                    return Err(
+                        "CODOSEO_RENDER_DENY must list this server's public addresses in \
+                                the cloud policy (or be `none`)"
+                            .to_owned(),
+                    );
+                }
                 None => Vec::new(),
+                Some(list) if list.eq_ignore_ascii_case("none") => Vec::new(),
                 Some(list) => list
                     .split(',')
                     .map(str::trim)
@@ -291,7 +317,8 @@ pub async fn run(cfg: GatewayConfig, shutdown: CancellationToken) -> std::io::Re
                 ..RelayLimits::default()
             },
         )
-        .with_reports(proxy.reports()),
+        .with_reports(proxy.reports())
+        .with_control(cfg.control),
     );
     let proxy_listener = TcpListener::bind(proxy_bind).await?;
     let relay_listener = TcpListener::bind(relay_bind).await?;
@@ -328,9 +355,18 @@ mod tests {
             ]))
             .is_err()
         );
+        // The cloud policy (the default) needs the server's own addresses, or an explicit none.
+        assert!(
+            GatewayConfig::from_vars(vars(&[
+                ("CODOSEO_RENDER_TOKEN", &secret),
+                ("CODOSEO_RENDER_CHROME", "chrome:9222"),
+            ]))
+            .is_err()
+        );
         let cfg = GatewayConfig::from_vars(vars(&[
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),
+            ("CODOSEO_RENDER_DENY", "none"),
         ]))
         .unwrap();
         assert_eq!(cfg.policy, AddressPolicy::Public);
@@ -341,6 +377,7 @@ mod tests {
         );
         assert!(cfg.deny.is_empty());
         assert_eq!(cfg.cdp_sessions, 1);
+        assert_eq!(cfg.control, "chrome:9224");
         let selfhost = GatewayConfig::from_vars(vars(&[
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),
@@ -362,6 +399,7 @@ mod tests {
             ("CODOSEO_RENDER_TOKEN", &secret),
             ("CODOSEO_RENDER_CHROME", "chrome:9222"),
             ("CODOSEO_RENDER_RELAY_BIND", "Render-Relay:9223"),
+            ("CODOSEO_RENDER_DENY", "203.0.113.7"),
             ("CODOSEO_RENDER_PROXY_BIND", "[::1]:3128"),
         ]))
         .unwrap();

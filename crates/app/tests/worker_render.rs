@@ -658,3 +658,73 @@ async fn a_tunnel_failure_the_gateway_cant_explain_gives_the_page_back() {
         assert_eq!(unavailable_counts(&db, sample).await[0], 1);
     }
 }
+
+fn recycles(chrome: &FakeChrome) -> usize {
+    chrome
+        .heads()
+        .iter()
+        .filter(|h| h.starts_with("POST /render/recycle "))
+        .count()
+}
+
+/// The worker asks for a fresh browser before a page of another account than the last one
+/// rendered (and on its first page, not knowing what the browser saw), not between pages of
+/// one account.
+#[tokio::test]
+async fn the_browser_is_recycled_between_accounts() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let stop = CancellationToken::new();
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let mut state = RenderState::default();
+    for _ in 0..5 {
+        assert_eq!(turn(&mut state, &db, &s, &stop).await, Step::Rendered);
+    }
+    assert_eq!(
+        recycles(&chrome),
+        1,
+        "one account: only before the first page"
+    );
+    // Two more accounts' samples at once: accounts take turns page by page, so every page
+    // follows another account's, and each gets a fresh browser.
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let mut rendered = 0;
+    while turn(&mut state, &db, &s, &stop).await == Step::Rendered {
+        rendered += 1;
+    }
+    assert_eq!(rendered, 10);
+    assert_eq!(recycles(&chrome), 1 + 10);
+}
+
+#[tokio::test]
+async fn no_fresh_browser_gives_the_page_back_uncounted() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        refuse_recycle: true,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        turn(
+            &mut RenderState::default(),
+            &db,
+            &s,
+            &CancellationToken::new()
+        )
+        .await,
+        Step::Unavailable
+    );
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert!(pages.iter().all(|p| p.status == PageStatus::Queued));
+    assert_eq!(unavailable_counts(&db, sample.id).await[0], 0);
+    // Nothing was rendered in the browser that could not be made fresh.
+    assert!(chrome.calls_to("Target.createBrowserContext").is_empty());
+}

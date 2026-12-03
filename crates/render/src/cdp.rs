@@ -178,6 +178,17 @@ async fn relay_get(
     path: &str,
     timeout: Duration,
 ) -> Result<Value, CdpError> {
+    relay_request(base, token, "GET", path, timeout).await
+}
+
+/// `method path` on the relay (see [`relay_get`]).
+async fn relay_request(
+    base: &Url,
+    token: &str,
+    method: &str,
+    path: &str,
+    timeout: Duration,
+) -> Result<Value, CdpError> {
     let host = base.host_str().ok_or(CdpError::Connect("no host".into()))?;
     let port = base.port_or_known_default().unwrap_or(80);
     let run = async {
@@ -185,7 +196,7 @@ async fn relay_get(
             .await
             .map_err(|e| CdpError::Connect(e.to_string()))?;
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         s.write_all(req.as_bytes())
             .await
@@ -258,6 +269,17 @@ pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<
         return Err(CdpError::Connect("unexpected webSocketDebuggerUrl".into()));
     }
     Ok(path)
+}
+
+/// Asks the gateway for a fresh browser (a new process, an empty profile) and waits until it
+/// answers. An error means there is no fresh browser.
+pub async fn recycle(base: &Url, token: &str, timeout: Duration) -> Result<(), CdpError> {
+    let v = relay_request(base, token, "POST", "/render/recycle", timeout).await?;
+    if v["ok"] == Value::Bool(true) {
+        Ok(())
+    } else {
+        Err(CdpError::Connect("the browser was not recycled".into()))
+    }
 }
 
 /// What the gateway's proxy saw of the page credential `key` ([`crate::report::key`]), through

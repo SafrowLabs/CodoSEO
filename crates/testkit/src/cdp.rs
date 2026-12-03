@@ -84,6 +84,8 @@ pub struct FakePage {
     pub refuse_requests: Option<String>,
     /// Answer `GET /render/pages/<key>` (the gateway's page report) with this; 404 when `None`.
     pub report: Option<Value>,
+    /// Refuse `POST /render/recycle` (502), as a gateway whose browser didn't come back would.
+    pub refuse_recycle: bool,
     /// Refuse this command, as a browser that can't set the render up would.
     pub refuse: Option<String>,
     /// Close the socket once the navigation is answered, as a browser the page crashed would.
@@ -192,6 +194,16 @@ async fn serve(
     let text = String::from_utf8_lossy(&head).to_string();
     heads.lock().expect("heads").push(text.clone());
     let first = text.lines().next().unwrap_or("").to_owned();
+    if first.starts_with("POST /render/recycle ") {
+        let answer = if page.refuse_recycle {
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".to_owned()
+        } else {
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
+                .to_owned()
+        };
+        stream.write_all(answer.as_bytes()).await?;
+        return Ok(());
+    }
     if first.starts_with("GET /render/pages/") {
         let answer = match &page.report {
             Some(r) => {

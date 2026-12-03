@@ -7,9 +7,13 @@
 # queued and no page shows it. See docs/rendering.md before switching it on.
 #
 #   browser   headless Chromium (deploy/render-browser: chromedp/headless-shell pinned by digest,
-#             under a watchdog that restarts it when DevTools stops answering). It is on the
+#             under a watchdog that restarts it when DevTools stops answering or the worker asks
+#             for a fresh one), with Chromium's own sandbox (the seccomp profile
+#             render-browser/chrome-sandbox.json lets it make its namespaces). It is on the
 #             `render` network only, which is internal: no route out, no route to the app or
-#             Postgres. Its one way out is the gateway's proxy.
+#             Postgres. Its one way out is the gateway's proxy. DevTools and the control port
+#             accept the gateway's address only. After deploying, run
+#             `docker compose exec browser render-isolation-check <server's public IPs>`.
 #   gateway   the app image in the `render-gateway` role. On both networks: its proxy listens
 #             on the render network only (alias `render-proxy`), its CDP relay on the app's
 #             network only (alias `render-relay`), so the worker reaches the browser through the
@@ -17,6 +21,10 @@
 #             asks for is checked against the cloud address policy (CODOSEO_MODE=cloud) and
 #             CODOSEO_RENDER_DENY.
 #   web, worker   gain the three render variables (same values on both).
+#
+# Each network alias below (render-proxy, render-relay) must exist on one network only: a
+# listener binds the address its alias resolves to, so an alias on both networks would open the
+# relay to the browser or the proxy to the app's network.
 #
 # Secrets: CODOSEO_RENDER_TOKEN (at least 32 characters, `openssl rand -hex 32`) is shared by
 # the gateway, the web app and the worker. It signs each page's proxy credential and is the
@@ -41,6 +49,11 @@ services:
     restart: unless-stopped
     environment:
       RENDER_PROXY: http://render-proxy:3128
+      # on: Chromium's sandbox (needs the seccomp profile below). off: --no-sandbox, only if
+      # the profile can't be applied (docs/rendering.md).
+      RENDER_SANDBOX: ${RENDER_SANDBOX:-on}
+    # Reaps the browser's orphans; the watchdog kills every process but itself on a restart.
+    init: true
     # One browser, one render at a time (CODOSEO_RENDER_CDP_SESSIONS=1 on the gateway).
     mem_limit: 1g
     memswap_limit: 1g
@@ -54,6 +67,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+      # Docker's default profile (moby/profiles) plus clone, unshare, setns and chroot, which
+      # Chromium's sandbox needs to put each renderer in its own namespaces.
+      - seccomp=./render-browser/chrome-sandbox.json
     networks:
       - render
     # The watchdog (the image's healthcheck probes the same endpoint) restarts the browser
@@ -83,7 +99,9 @@ services:
       CODOSEO_RENDER_CDP_SESSIONS: "1"
       # The origin server's own public addresses (IPv4 and IPv6, ranges allowed), so a page
       # can't reach this machine's other services through its public address.
-      CODOSEO_RENDER_DENY: ${CODOSEO_RENDER_DENY:-}
+      # Required: the gateway refuses to start in the cloud policy without it (`none` only if
+      # the server has no public address of its own).
+      CODOSEO_RENDER_DENY: ${CODOSEO_RENDER_DENY:?set CODOSEO_RENDER_DENY (this server's public IPv4 and IPv6 addresses)}
       RUST_LOG: ${RUST_LOG:-}
       CODOSEO_LOG_FORMAT: ${CODOSEO_LOG_FORMAT:-}
     networks:
@@ -93,9 +111,14 @@ services:
         aliases: [render-relay]
     depends_on:
       - browser
-    # The image's healthcheck probes the web port, which this role doesn't serve.
+    # The image's own healthcheck probes the web port, which this role doesn't serve: a TCP
+    # probe of the relay instead (the image is distroless, so the app binary does it).
     healthcheck:
-      disable: true
+      test: ["CMD", "/codoseo", "healthcheck", "--tcp", "render-relay:9223"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
 
 networks:
   # No route out and none to the app's network (internal), and no address of the host's on it

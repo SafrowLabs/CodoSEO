@@ -837,10 +837,17 @@ async fn hanging_lookups_are_capped_per_page_and_not_repeated() {
             tokio::spawn(async move { g.admit_for(page, &format!("slow{i}.test:443"), None).await })
         })
         .collect();
+    // Those that got a slot timed out (not known to be the page's doing); the hostile page's
+    // others waited on its own slots (its doing).
     for t in tries {
-        assert_eq!(
-            t.await.unwrap(),
-            Err(codoseo_render::guard::Refusal::Lookup)
+        let r = t.await.unwrap();
+        assert!(
+            matches!(
+                r,
+                Err(codoseo_render::guard::Refusal::LookupFailed
+                    | codoseo_render::guard::Refusal::Lookup)
+            ),
+            "{r:?}"
         );
     }
     // The hostile page started only its own few lookups; the other page still got its two.
@@ -853,7 +860,7 @@ async fn hanging_lookups_are_capped_per_page_and_not_repeated() {
     let started = std::time::Instant::now();
     assert_eq!(
         guard.admit_for("other", "slow10.test:443", None).await,
-        Err(codoseo_render::guard::Refusal::Lookup)
+        Err(codoseo_render::guard::Refusal::LookupFailed)
     );
     assert!(started.elapsed() < Duration::from_millis(100));
     assert_eq!(
@@ -986,7 +993,7 @@ async fn a_page_can_not_make_a_name_fail_for_other_pages() {
     for h in holders {
         assert_eq!(
             h.await.unwrap(),
-            Err(codoseo_render::guard::Refusal::Lookup)
+            Err(codoseo_render::guard::Refusal::LookupFailed)
         );
     }
     // The slow names are remembered for the page that asked, not for others.
@@ -996,7 +1003,7 @@ async fn a_page_can_not_make_a_name_fail_for_other_pages() {
             .admit_for("evil-2", "slow0.test:443", None)
             .await
             .err(),
-        Some(codoseo_render::guard::Refusal::Lookup)
+        Some(codoseo_render::guard::Refusal::LookupFailed)
     );
     assert_eq!(
         lookup.0.lock().unwrap().len(),

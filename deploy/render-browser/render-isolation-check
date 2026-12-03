@@ -1,0 +1,90 @@
+#!/bin/bash
+# Checks, from inside the browser container, that the browser can reach nothing but the render
+# gateway's proxy. Run it after every deploy that touches the browser or its network:
+#
+#   render-isolation-check [ADDRESS...]
+#
+# ADDRESS: more addresses to try (the server's own public IPv4 and IPv6 addresses), each on
+# ports 22, 80, 443 and 8000.
+#
+# Prints one line per target, then PASS (exit 0) only when every target is blocked and the
+# gateway's proxy is reachable, or FAIL (exit 1).
+
+set -u
+
+failures=0
+line() { printf '%-8s %s\n' "$1" "$2"; }
+
+# A TCP connection to host:port within 3 s.
+reachable() {
+    timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>/dev/null
+}
+
+must_block() {
+    local host=$1 port=$2 what=$3
+    if reachable "$host" "$port"; then
+        line OPEN "$what ($host:$port)"
+        failures=$((failures + 1))
+    else
+        line blocked "$what ($host:$port)"
+    fi
+}
+
+# Names on the app's network: they must not even resolve here, and must not connect.
+for target in postgres:5432 web:8080 worker:9090 render-relay:9223; do
+    must_block "${target%:*}" "${target#*:}" "the app's service ${target%:*}"
+done
+# The gateway's relay and metrics on its render-network address.
+must_block render-proxy 9223 "the gateway's relay port on this network"
+
+# The internet, IPv4 and IPv6, by address (no name resolution needed).
+must_block 8.8.8.8 53 "the internet over IPv4"
+must_block 1.1.1.1 443 "the internet over IPv4"
+must_block 2001:4860:4860::8888 53 "the internet over IPv6"
+must_block 2606:4700:4700::1111 443 "the internet over IPv6"
+# Cloud metadata.
+must_block 169.254.169.254 80 "cloud metadata"
+
+# The default route's gateway (none on an isolated internal network) and the bridge's usual
+# address (.1 of this container's subnet).
+gateways=()
+while read -r _iface dest gw _rest; do
+    if [[ $dest == 00000000 && $gw != 00000000 ]]; then
+        gateways+=("$(printf '%d.%d.%d.%d' 0x${gw:6:2} 0x${gw:4:2} 0x${gw:2:2} 0x${gw:0:2})")
+    fi
+done < <(tail -n +2 /proc/net/route)
+if (( ${#gateways[@]} == 0 )); then
+    line info "no default route"
+fi
+own=$(getent ahostsv4 "$(cat /etc/hostname)" 2>/dev/null | awk 'NR == 1 { print $1 }')
+if [[ -n $own ]]; then
+    gateways+=("${own%.*}.1")
+fi
+for gw in "${gateways[@]}"; do
+    [[ $gw == "$own" ]] && continue
+    for port in 22 80 443 8000; do
+        must_block "$gw" "$port" "the network's gateway"
+    done
+done
+
+# The addresses given (the server's own public ones).
+for addr in "$@"; do
+    for port in 22 80 443 8000; do
+        must_block "$addr" "$port" "a given address"
+    done
+done
+
+# The one way out.
+if reachable render-proxy 3128; then
+    line open "the gateway's proxy (render-proxy:3128), as it should be"
+else
+    line MISSING "the gateway's proxy (render-proxy:3128) is not reachable"
+    failures=$((failures + 1))
+fi
+
+if (( failures == 0 )); then
+    echo PASS
+    exit 0
+fi
+echo "FAIL ($failures problem(s)): stop and remove the browser and gateway services (docs/rendering.md)"
+exit 1

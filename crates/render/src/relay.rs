@@ -7,7 +7,10 @@
 //!
 //! - only `GET /json/version` and `GET /devtools/browser/<id>` (`<id>` letters, digits and `-`,
 //!   at most 64), passed on to the browser, and `GET /render/pages/<key>`, answered by the relay
-//!   itself with what the proxy saw of that page ([`crate::report`]): anything else is 404;
+//!   itself with what the proxy saw of that page ([`crate::report`]), and `POST /render/recycle`,
+//!   which asks the browser's watchdog for a fresh browser on its control port and answers once
+//!   that browser answers (the worker asks before a page of another account and after a page
+//!   that carried a site's credentials): anything else is 404;
 //! - only with `Authorization: Bearer <relay token>` ([`Keys::verify_relay`], constant time):
 //!   otherwise 401;
 //!
@@ -79,6 +82,16 @@ pub struct Relay {
     current: std::sync::Mutex<Option<CancellationToken>>,
     /// The proxy's per-page counts (none: every page reads as unseen).
     reports: Option<Arc<Reports>>,
+    /// The browser watchdog's control port, `host:port` (none: recycling is refused).
+    control: Option<String>,
+}
+
+/// How long a recycle may take: the watchdog gives a fresh browser 60 s to answer.
+pub const RECYCLE_TIMEOUT: Duration = Duration::from_secs(65);
+
+/// Whether the request asks for a fresh browser.
+fn is_recycle(head: &RequestHead) -> bool {
+    head.method == "POST" && head.target == "/render/recycle"
 }
 
 /// The page key of a `GET /render/pages/<key>` request.
@@ -107,6 +120,9 @@ fn answer(code: u16, reason: &str) -> Vec<u8> {
 
 /// Whether the relay passes this request on (the path check alone).
 pub fn allowed_path(head: &RequestHead) -> bool {
+    if is_recycle(head) {
+        return true;
+    }
     if head.method != "GET" {
         return false;
     }
@@ -144,6 +160,7 @@ impl Relay {
             cdp_sessions: Arc::new(tokio::sync::Semaphore::new(limits.max_cdp_sessions)),
             current: std::sync::Mutex::new(None),
             reports: None,
+            control: None,
             admission: Admission::new(Slots {
                 pre_auth: limits.max_pre_auth,
                 pre_auth_per_peer: limits.max_pre_auth_per_peer,
@@ -157,6 +174,45 @@ impl Relay {
     pub fn with_reports(mut self, reports: Arc<Reports>) -> Relay {
         self.reports = Some(reports);
         self
+    }
+
+    /// Answers `POST /render/recycle` through the watchdog's control port at `addr`.
+    pub fn with_control(mut self, addr: String) -> Relay {
+        self.control = Some(addr);
+        self
+    }
+
+    /// Asks the watchdog for a fresh browser and waits for its answer: `true` once the fresh
+    /// browser answers.
+    async fn recycle(&self) -> bool {
+        use tokio::io::AsyncReadExt;
+        let Some(addr) = &self.control else {
+            return false;
+        };
+        let run = async {
+            let mut s = tokio::time::timeout(
+                self.limits.connect_timeout,
+                TcpStream::connect(addr.as_str()),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            s.write_all(b"recycle\n").await.ok()?;
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            while buf.len() < 16 && !buf.ends_with(b"\n") {
+                if s.read(&mut byte).await.ok()? == 0 {
+                    break;
+                }
+                buf.push(byte[0]);
+            }
+            Some(buf.starts_with(b"ok"))
+        };
+        tokio::time::timeout(RECYCLE_TIMEOUT, run)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false)
     }
 
     /// Accepts connections until `shutdown`.
@@ -203,6 +259,27 @@ impl Relay {
         };
         if !allowed_path(&head) {
             let _ = client.write_all(&answer(404, "Not Found")).await;
+            return;
+        }
+        if is_recycle(&head) {
+            let started = std::time::Instant::now();
+            let fresh = self.recycle().await;
+            // The old browser's session went with it.
+            if let Some(old) = self
+                .current
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                old.cancel();
+            }
+            tracing::info!(%peer, fresh, ms = started.elapsed().as_millis() as u64, "render relay: browser recycle");
+            let out: &[u8] = if fresh {
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+            } else {
+                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            let _ = client.write_all(out).await;
             return;
         }
         if let Some(key) = report_key(&head) {

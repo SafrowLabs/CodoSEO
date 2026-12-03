@@ -31,6 +31,11 @@ pub struct PageReport {
     pub timed_out: u32,
     /// The gateway itself had no slot free: not the page's doing.
     pub busy: u32,
+    /// A name could not be looked up (the resolver failed or did not answer, or the gateway's
+    /// lookup slots were all taken): not known to be the page's doing. A name that does not
+    /// exist counts as `refused`.
+    #[serde(default)]
+    pub lookup_failed: u32,
 }
 
 /// One thing the proxy saw.
@@ -40,6 +45,7 @@ pub enum Seen {
     Unreachable,
     TimedOut,
     Busy,
+    LookupFailed,
 }
 
 /// The counts of every page seen lately, keyed by the page credential's key
@@ -94,6 +100,7 @@ impl Reports {
             Seen::Unreachable => &mut r.unreachable,
             Seen::TimedOut => &mut r.timed_out,
             Seen::Busy => &mut r.busy,
+            Seen::LookupFailed => &mut r.lookup_failed,
         };
         *n = n.saturating_add(1);
     }

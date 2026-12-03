@@ -63,6 +63,8 @@ pub const BREAKER_LOCKUPS: i16 = 3;
 /// The most one page may take, from its fetch as served to its comparison. Past it the page
 /// fails and counts toward the breaker.
 pub const PAGE_DEADLINE: Duration = Duration::from_secs(90);
+/// How long the worker waits for a fresh browser (the watchdog gives one 60 s to answer).
+pub const RECYCLE_TIMEOUT: Duration = Duration::from_secs(70);
 /// Per request of the raw fetch, and the redirects it follows.
 const RAW_TIMEOUT: Duration = Duration::from_secs(15);
 const RAW_REDIRECTS: u8 = 3;
@@ -377,6 +379,9 @@ pub enum Step {
 /// workers and restarts (the breaker, a page's unavailable count) is kept in the database.
 pub struct RenderState {
     access: AccessCache,
+    /// The account of the page the browser rendered last, and whether that page carried the
+    /// site's credentials. `None`: unknown (the worker just started, or the page was dropped).
+    last: Option<(Uuid, bool)>,
 }
 
 impl Default for RenderState {
@@ -385,6 +390,7 @@ impl Default for RenderState {
             access: AccessCache {
                 entries: HashMap::new(),
             },
+            last: None,
         }
     }
 }
@@ -424,6 +430,35 @@ pub async fn render_once(
         store::stop_at(pool, page.sample_id, page.n, worker_id, store::PLAN_REASON).await?;
         return Ok(Step::Rendered);
     }
+    // A fresh browser (a new process, an empty profile) before a page of another account than
+    // the last one rendered, and after a page that carried a site's credentials: nothing one
+    // account's page left in the browser meets another's.
+    if needs_fresh_browser(state.last.take(), page.account_id) {
+        let asked = Instant::now();
+        let recycled = tokio::select! {
+            r = codoseo_render::cdp::recycle(&settings.cdp, &settings.relay_token, RECYCLE_TIMEOUT) => r,
+            () = heartbeat(pool, &page, worker_id) => return Ok(Step::Dropped),
+            () = shutdown.cancelled() => {
+                let _ = store::unclaim(pool, page.sample_id, page.n, worker_id).await;
+                return Ok(Step::Dropped);
+            }
+        };
+        match recycled {
+            Ok(()) => {
+                tracing::info!(
+                    ms = asked.elapsed().as_millis() as u64,
+                    "render: fresh browser"
+                );
+            }
+            Err(e) => {
+                // No fresh browser: the page goes back unchanged and uncounted while the loop
+                // backs off, as when the browser doesn't answer.
+                tracing::warn!(error = %e, "render: the browser could not be recycled");
+                store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
+                return Ok(Step::Unavailable);
+            }
+        }
+    }
     let cdp = match connect(settings).await {
         Ok(c) => c,
         Err(e) => {
@@ -435,6 +470,7 @@ pub async fn render_once(
         }
     };
     let started = Instant::now();
+    let mut carried = false;
     // The page in its own bounded, panic-proof turn: a page that takes too long, or makes the
     // extractor or the comparison panic, ends as a failed page and the loop goes on.
     let work = async {
@@ -446,6 +482,7 @@ pub async fn render_once(
             &mut state.access,
             access_key,
             policy,
+            &mut carried,
         ));
         match tokio::time::timeout(
             settings.page_deadline,
@@ -461,24 +498,17 @@ pub async fn render_once(
             Err(_) => lockup("The page took too long to fetch and render"),
         }
     };
-    let beat = async {
-        loop {
-            tokio::time::sleep(HEARTBEAT).await;
-            if let Ok(false) = store::heartbeat(pool, page.sample_id, page.n, worker_id).await {
-                return;
-            }
-        }
-    };
     let end = tokio::select! {
         end = work => end,
         // The page is no longer ours (queued again after a stale heartbeat).
-        () = beat => return Ok(Step::Dropped),
+        () = heartbeat(pool, &page, worker_id) => return Ok(Step::Dropped),
         () = shutdown.cancelled() => {
             // Back to the queue as it was, for the next worker.
             let _ = store::unclaim(pool, page.sample_id, page.n, worker_id).await;
             return Ok(Step::Dropped);
         }
     };
+    state.last = Some((page.account_id, carried));
     if end.unavailable {
         return Ok(
             match store::give_back(pool, page.sample_id, page.n, worker_id).await? {
@@ -511,6 +541,23 @@ pub async fn render_once(
         return Ok(Step::Unavailable);
     }
     Ok(Step::Rendered)
+}
+
+/// Whether the browser must be recycled before a page of `account`, given the last page it
+/// rendered (its account, and whether it carried a site's credentials).
+fn needs_fresh_browser(last: Option<(Uuid, bool)>, account: Uuid) -> bool {
+    !matches!(last, Some((a, false)) if a == account)
+}
+
+/// Keeps the claimed page's heartbeat going; returns once the page is no longer this worker's
+/// (queued again after a stale heartbeat, or finished).
+async fn heartbeat(pool: &PgPool, page: &ClaimedPage, worker_id: &str) {
+    loop {
+        tokio::time::sleep(HEARTBEAT).await;
+        if let Ok(false) = store::heartbeat(pool, page.sample_id, page.n, worker_id).await {
+            return;
+        }
+    }
 }
 
 /// Renders queued pages until `shutdown`: the sibling of the crawl loop, started only when the
@@ -580,6 +627,7 @@ async fn render_one(
     access: &mut AccessCache,
     access_key: Option<&AccessKey>,
     policy: AddressPolicy,
+    carried: &mut bool,
 ) -> PageEnd {
     let Ok(url) = Url::parse(&page.url) else {
         return failed("The address could not be read");
@@ -681,6 +729,8 @@ async fn render_one(
     let (user, pass) = settings.keys.sign(&claims);
     let mut opts = RenderOptions::new(url.clone(), settings.proxy.clone(), user, pass);
     opts.site = SiteRequests::new(&site_access, scope, robots(site_access.ignore_robots));
+    // The browser is recycled after a page that carried the site's credentials.
+    *carried = !site_access.credentials.is_empty();
     let rendered = match render(cdp, &opts).await {
         Ok(r) => r,
         Err(e) => {
@@ -756,8 +806,9 @@ fn at_the_proxy(e: &RenderError) -> bool {
 
 /// How a navigation that failed at the proxy ends, from what the gateway saw of the page: its
 /// server dead or silent is a lockup (it held the slot), a refusal of the gateway's rules is
-/// the page's failure, and anything else (nothing seen, the gateway out of slots, or the
-/// gateway not answering) is the renderer being unavailable.
+/// the page's failure (a name that does not exist included), and anything else (nothing seen,
+/// the gateway out of slots, its resolver failing, or the gateway not answering) is the
+/// renderer being unavailable.
 fn proxy_outcome(
     report: Result<codoseo_render::report::PageReport, codoseo_render::cdp::CdpError>,
     e: &RenderError,
@@ -929,10 +980,26 @@ mod tests {
                 busy: 1,
                 ..PageReport::default()
             },
+            // The gateway's resolver failing is not the page's doing.
+            PageReport {
+                lookup_failed: 2,
+                ..PageReport::default()
+            },
         ] {
             assert!(end(r).unavailable, "{r:?}");
         }
         assert!(proxy_outcome(Err(CdpError::Connect("refused".into())), &e).unavailable);
+    }
+
+    #[test]
+    fn the_browser_is_fresh_for_each_account_and_after_credentials() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        // Unknown (just started, or the last page was dropped): fresh.
+        assert!(needs_fresh_browser(None, a));
+        assert!(!needs_fresh_browser(Some((a, false)), a));
+        assert!(needs_fresh_browser(Some((b, false)), a));
+        assert!(needs_fresh_browser(Some((a, true)), a));
     }
 
     #[test]

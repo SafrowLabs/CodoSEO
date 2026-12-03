@@ -64,8 +64,35 @@ pub enum Refusal {
     OwnHost,
     #[error("a private or internal address")]
     Blocked,
+    /// The name does not exist (or has no address): the page's doing.
     #[error("the name did not resolve")]
     Lookup,
+    /// The name could not be looked up: the resolver failed or did not answer in time, or every
+    /// lookup slot of the gateway was taken. Not known to be the page's doing.
+    #[error("the name could not be looked up")]
+    LookupFailed,
+}
+
+/// Whether a failed lookup's error says the name does not exist (or has no address), as glibc
+/// and musl word it, rather than that the resolver failed.
+pub fn name_does_not_exist(reason: &str) -> bool {
+    [
+        "Name or service not known",
+        "No address associated with hostname",
+        "Name does not resolve",
+        "Name has no usable address",
+        "no such host",
+    ]
+    .iter()
+    .any(|m| reason.contains(m))
+}
+
+fn lookup_error(reason: &str) -> Refusal {
+    if name_does_not_exist(reason) {
+        Refusal::Lookup
+    } else {
+        Refusal::LookupFailed
+    }
 }
 
 /// What the guard knows of the install.
@@ -222,7 +249,7 @@ impl<L: Lookup + Clone> Guard<L> {
             .get(&key)
             .is_some_and(|until| *until > tokio::time::Instant::now())
         {
-            return Err(Refusal::Lookup);
+            return Err(Refusal::LookupFailed);
         }
         // Waiting for a slot has its own limit; the lookup's starts once both are held.
         let wait = tokio::time::Instant::now() + LOOKUP_TIMEOUT;
@@ -237,14 +264,16 @@ impl<L: Lookup + Clone> Guard<L> {
                     .or_insert_with(|| Arc::new(Semaphore::new(MAX_LOOKUPS_PER_PAGE))),
             )
         };
+        // Waiting on the page's own slots is the page's doing (it holds them); waiting on the
+        // gateway's is not.
         let page_permit = tokio::time::timeout_at(wait, page_slots.acquire_owned())
             .await
             .map_err(|_| Refusal::Lookup)?
             .map_err(|_| Refusal::Lookup)?;
         let permit = tokio::time::timeout_at(wait, Arc::clone(&self.lookups).acquire_owned())
             .await
-            .map_err(|_| Refusal::Lookup)?
-            .map_err(|_| Refusal::Lookup)?;
+            .map_err(|_| Refusal::LookupFailed)?
+            .map_err(|_| Refusal::LookupFailed)?;
         let lookup = self.lookup.clone();
         let policy = self.cfg.policy;
         let task_name = name.to_owned();
@@ -256,13 +285,14 @@ impl<L: Lookup + Clone> Guard<L> {
                         .await
                     {
                         Ok(a) => Ok(a.into_iter().map(|a| a.ip()).collect()),
-                        Err(GuardError::Lookup { .. }) => Err(Refusal::Lookup),
+                        Err(GuardError::Lookup { reason, .. }) => Err(lookup_error(&reason)),
                         Err(_) => Err(Refusal::Blocked),
                     }
                 }
-                AddressPolicy::AllowPrivate => {
-                    lookup.lookup(&task_name).await.map_err(|_| Refusal::Lookup)
-                }
+                AddressPolicy::AllowPrivate => lookup
+                    .lookup(&task_name)
+                    .await
+                    .map_err(|e| lookup_error(&e.to_string())),
             };
             drop(permit);
             drop(page_permit);
@@ -270,7 +300,7 @@ impl<L: Lookup + Clone> Guard<L> {
         });
         match tokio::time::timeout(LOOKUP_TIMEOUT, task).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err(Refusal::Lookup),
+            Ok(Err(_)) => Err(Refusal::LookupFailed),
             Err(_) => {
                 // The lookup itself ran its whole time: remembered, for this page only.
                 let mut cache = lock(&self.timed_out);
@@ -281,7 +311,7 @@ impl<L: Lookup + Clone> Guard<L> {
                 if cache.len() < MAX_NEGATIVE {
                     cache.insert(key, tokio::time::Instant::now() + NEGATIVE_TTL);
                 }
-                Err(Refusal::Lookup)
+                Err(Refusal::LookupFailed)
             }
         }
     }
@@ -498,6 +528,24 @@ pub fn parse_authority(authority: &str) -> Result<(Host<String>, u16), Refusal> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_does_not_exist_is_told_from_a_resolver_that_failed() {
+        for nx in [
+            "failed to lookup address information: Name or service not known",
+            "failed to lookup address information: Name does not resolve",
+            "failed to lookup address information: No address associated with hostname",
+        ] {
+            assert_eq!(lookup_error(nx), Refusal::Lookup, "{nx}");
+        }
+        for outage in [
+            "failed to lookup address information: Temporary failure in name resolution",
+            "failed to lookup address information: Try again",
+            "connection refused",
+        ] {
+            assert_eq!(lookup_error(outage), Refusal::LookupFailed, "{outage}");
+        }
+    }
 
     #[test]
     fn targets_read_like_a_browser_reads_them() {
