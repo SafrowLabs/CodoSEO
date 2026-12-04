@@ -1,0 +1,55 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/seo.html" as seo -%}
+{% block title %}Support for CodoSEO{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow">{% endblock %}
+{% block head %}
+<meta name="description" content="How to get help with CodoSEO: email support, GitHub issues, and guides for audits, the AI assistant connector, the API, billing and the crawler.">
+{% call seo::social(base, "/support", "Support for CodoSEO", "How to get help with CodoSEO: email, GitHub issues and guides.") %}{% endcall %}
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a class="btn btn-sm" href="/">Audit your site</a></nav>
+</header>
+<main class="l-wrap q-page prose">
+  <p class="l-eyebrow">Help</p>
+  <h1 class="q-title">Support</h1>
+
+  <section class="lg-summary" aria-labelledby="reach">
+    <h2 id="reach">Reach us</h2>
+    <ul>
+      <li>Email <a href="mailto:{{ contact }}">{{ contact }}</a>.</li>
+      <li>For a bug or a feature request, you can also <a href="https://github.com/SafrowLabs/CodoSEO/issues">open an issue on GitHub</a>. Please don't put private details in a public issue.</li>
+    </ul>
+  </section>
+
+  <h2>What to include</h2>
+  <ul>
+    <li>The address of the site you audited or monitor.</li>
+    <li>What you did, what you expected and what happened instead. A link to the report or a screenshot helps.</li>
+    <li>If it is about your account, write from the account's email address so we can confirm it is you.</li>
+    <li>Never send us a password or an API key. If a key may have leaked, revoke it under <strong>Settings, API keys</strong> and create a new one.</li>
+  </ul>
+
+  <h2>Guides</h2>
+  <ul>
+    <li><a href="/connect">Connect CodoSEO to Claude and other AI assistants</a>: setup, tools, limits and troubleshooting for the connector.</li>
+    <li><a href="https://github.com/SafrowLabs/CodoSEO/blob/main/docs/mcp.md">MCP reference</a> and <a href="https://github.com/SafrowLabs/CodoSEO/blob/main/docs/api.md">REST API</a>: every tool and route.</li>
+    <li><a href="https://github.com/SafrowLabs/CodoSEO#quick-start">Quick start</a> and <a href="https://github.com/SafrowLabs/CodoSEO/blob/main/docs/self-hosting.md">self-hosting</a>: the open-source command line tool and running your own copy.</li>
+    <li><a href="/bot">CodoSEObot</a>: for site owners who see our crawler in their logs and want to verify, slow down or block it.</li>
+  </ul>
+
+  <h2>Billing, refunds and your data</h2>
+  <ul>
+    <li>You can change or cancel a plan at any time from <strong>Billing</strong> in your account. See the <a href="/refunds">Refund Policy</a>.</li>
+    <li>To see, correct, export or delete your data, see the <a href="/privacy">Privacy Policy</a>.</li>
+  </ul>
+
+  <h2>Security reports</h2>
+  <p>If you have found a security problem, email <a href="mailto:{{ contact }}">{{ contact }}</a> with the details rather than opening a public issue.</p>
+</main>
+{% include "partials/legal_foot.html" %}
+{% endblock %}

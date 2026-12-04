@@ -36,7 +36,7 @@ async fn each_legal_page_is_public_indexable_and_dated() {
             format!("<h1 class=\"q-title\">{title}</h1>"),
             format!(r#"<link rel="canonical" href="https://codoseo.com{path}">"#),
             r#"<meta name="robots" content="index, follow">"#.to_owned(),
-            r#"<time datetime="2026-10-13">13 October 2026</time>"#.to_owned(),
+            r#"<time datetime="2026-12-04">4 December 2026</time>"#.to_owned(),
             "Plain-language summary".to_owned(),
             "mailto:contact@codoseo.com".to_owned(),
             r#"aria-current="page""#.to_owned(),

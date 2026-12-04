@@ -58,8 +58,8 @@
 .prose { line-height: 1.65; color: var(--ink-2); }
 .prose .q-title { color: var(--ink); }
 .prose h2 { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; margin: 30px 0 8px; color: var(--ink); }
-.prose p, .prose ul, .prose pre { margin-bottom: 12px; }
-.prose ul { padding-left: 20px; }
+.prose p, .prose ul, .prose ol, .prose pre { margin-bottom: 12px; }
+.prose ul, .prose ol { padding-left: 20px; }
 .prose li { margin-bottom: 6px; }
 .prose a { text-decoration: underline; text-underline-offset: 2px; }
 .prose code, .prose pre { font: 13px var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; overflow-wrap: anywhere; }

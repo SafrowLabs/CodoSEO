@@ -51,6 +51,7 @@
   <p>API keys are shown to you once and stored <strong>only as a SHA-256 hash</strong>, with a short prefix so you can tell them apart. We count API and MCP calls per key and per day to apply your plan's limits.</p>
   <h3>Audits without an account</h3>
   <p>When you audit a site from the home page without signing in, we keep the site's address and results, and a cookie that lets you claim the audit later. To limit abuse we keep a hashed form of your IP address, with a salt that changes every day, rather than the address itself.</p>
+  <p>The same applies when an AI assistant connected to our <a href="/connect">hosted connector</a> audits a site for you without an API key: we keep the site's address and results and the same hashed IP address, and set no cookie. We receive only what the assistant sends in its request, such as the address to audit, never your conversation with it.</p>
   <h3>Billing</h3>
   <p>For paid plans we keep your plan, its status and renewal dates, your Dodo Payments customer and subscription IDs, and the notifications Dodo Payments sends us about your subscription. <strong>We never receive or store card numbers</strong>: Dodo Payments collects payment details on its own checkout.</p>
   <h3>Server logs and analytics</h3>
