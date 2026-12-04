@@ -27,6 +27,7 @@ pub mod list_checks;
 pub mod plans;
 pub mod policy;
 pub mod pool;
+pub mod prune;
 pub mod quick;
 pub mod render;
 pub mod reports;

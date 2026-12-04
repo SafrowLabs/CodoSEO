@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::jobs::{JobContext, job_loop};
 use crate::worker::{
-    DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, requeue_stale_sweep,
-    worker_loop,
+    DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, prune_loop,
+    requeue_stale_sweep, worker_loop,
 };
 
 use super::web::{mailer_for, start_metrics, warn_if_dev_secret_key};
@@ -59,6 +59,8 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
     .await?;
     tracing::info!(%worker_id, "worker started");
     let sweep = tokio::spawn(requeue_stale_sweep(crawl_queue.clone(), shutdown.clone()));
+    // Deletes older crawls' per-page rows that finalize queued; a batch cut off rolls back.
+    let prune = tokio::spawn(prune_loop(pool.clone(), shutdown.clone()));
     let job_runner = tokio::spawn(job_loop(
         jobs,
         job_queue.clone(),
@@ -88,7 +90,9 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         let _ = task.await;
     }
     sweep.abort();
-    // The crawl loop returns once shutdown is cancelled; the job runner finishes its current job.
+    prune.abort();
+    // The crawl loop returns once shutdown is cancelled (its crawl handed back within the stop
+    // budget); the job runner finishes its current job, as before.
     let _ = job_runner.await;
     Ok(EXIT_OK)
 }

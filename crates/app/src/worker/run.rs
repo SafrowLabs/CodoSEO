@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
@@ -42,9 +42,26 @@ const STOPPED: &str = "the crawl was stopped while it ran";
 
 /// A liveness heartbeat is forced at least this often, even if progress is silent.
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
-/// How long `worker_loop` waits for an in-flight crawl to finish on shutdown before abandoning
-/// it (it will be requeued once `requeue_stale` notices its heartbeat has gone stale).
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
+/// How long the process has from SIGTERM until its platform kills it, unless
+/// `CODOSEO_STOP_BUDGET_SECS` says otherwise: Docker's default stop timeout.
+pub const DEFAULT_STOP_BUDGET: Duration = Duration::from_secs(10);
+/// The range `CODOSEO_STOP_BUDGET_SECS` is clamped to: room for the abort and the hand-back
+/// ([`HAND_BACK_RESERVE`]) and 2 s of work, and no more than 10 minutes.
+const STOP_BUDGET_SECS: std::ops::RangeInclusive<u64> = 8..=600;
+/// On shutdown, a crawl still fetching pages gets at most this long to finish before it is
+/// handed back: it restarts from its first page anyway, so waiting longer buys nothing.
+const CRAWLING_DRAIN: Duration = Duration::from_secs(4);
+/// After the drain, how long the aborted crawl task may take to stop before the crawl is handed
+/// back anyway (whatever it still does then is refused: its writes are guarded by this worker's
+/// id, and finalize by the crawl still running under it).
+const ABORT_WAIT: Duration = Duration::from_secs(2);
+/// The most the hand-back itself may take; past it, the stale sweep queues the crawl again.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
+/// What the stop budget keeps back for the abort and the hand-back ([`ABORT_WAIT`] and
+/// [`RELEASE_WAIT`]), and two seconds to spare: the hand-back is done by the budget less 2 s.
+const HAND_BACK_RESERVE: Duration = Duration::from_secs(6);
+/// How often a draining `worker_loop` looks at which stage its crawl is in.
+const DRAIN_TICK: Duration = Duration::from_millis(100);
 /// How long an idle `worker_loop` waits between `claim()` polls.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// The cap on Postgres-down backoff.
@@ -73,6 +90,12 @@ pub struct WorkerSettings {
     pub access_key: Option<AccessKey>,
     /// The rendered JavaScript sample: `None` (off) unless `CODOSEO_RENDER_CDP_URL` is set.
     pub render: Option<std::sync::Arc<crate::worker::render::RenderSettings>>,
+    /// How long the process has from SIGTERM until it is killed (`CODOSEO_STOP_BUDGET_SECS`,
+    /// [`DEFAULT_STOP_BUDGET`] unset). A shutting-down [`worker_loop`] fits in it: a crawl still
+    /// fetching pages is handed back after [`CRAWLING_DRAIN`]; one past that (its probes or its
+    /// finalize) may finish until the budget less [`HAND_BACK_RESERVE`]; then it is aborted and
+    /// handed back.
+    pub stop_budget: Duration,
 }
 
 impl Default for WorkerSettings {
@@ -82,21 +105,68 @@ impl Default for WorkerSettings {
             liveness_interval: LIVENESS_INTERVAL,
             access_key: None,
             render: None,
+            stop_budget: DEFAULT_STOP_BUDGET,
         }
     }
 }
 
 impl WorkerSettings {
-    /// The settings from the environment (`CODOSEO_PROBE_FROM`, `CODOSEO_PROBE_URLS`), with the
-    /// access key derived from `secret_key` (the process's `SECRET_KEY`).
+    /// The settings from the environment (`CODOSEO_PROBE_FROM`, `CODOSEO_PROBE_URLS`,
+    /// `CODOSEO_STOP_BUDGET_SECS`), with the access key derived from `secret_key` (the process's
+    /// `SECRET_KEY`).
     pub fn from_env(secret_key: &str) -> WorkerSettings {
         WorkerSettings {
             probes: ProbeSettings::from_env(),
             access_key: Some(AccessKey::derive(secret_key)),
             render: crate::worker::render::RenderSettings::from_env().map(std::sync::Arc::new),
+            stop_budget: stop_budget_from(
+                std::env::var("CODOSEO_STOP_BUDGET_SECS").ok().as_deref(),
+            ),
             ..WorkerSettings::default()
         }
     }
+}
+
+/// `CODOSEO_STOP_BUDGET_SECS` as a budget: whole seconds, clamped to 8 to 600; unset, empty or
+/// not a number, [`DEFAULT_STOP_BUDGET`] (logged when it doesn't read).
+pub fn stop_budget_from(value: Option<&str>) -> Duration {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return DEFAULT_STOP_BUDGET;
+    };
+    match value.parse::<u64>() {
+        Ok(secs) => {
+            let clamped = secs.clamp(*STOP_BUDGET_SECS.start(), *STOP_BUDGET_SECS.end());
+            if clamped != secs {
+                tracing::warn!(
+                    secs,
+                    clamped,
+                    "CODOSEO_STOP_BUDGET_SECS is out of range; clamped"
+                );
+            }
+            Duration::from_secs(clamped)
+        }
+        Err(_) => {
+            tracing::warn!(%value, "CODOSEO_STOP_BUDGET_SECS is not a whole number of seconds; using 10");
+            DEFAULT_STOP_BUDGET
+        }
+    }
+}
+
+/// When a shutting-down worker must give up on what it is doing (`stopped_at` is SIGTERM): a
+/// crawl past its pages, or a list check, may run until the budget less [`HAND_BACK_RESERVE`];
+/// a crawl still fetching pages until [`CRAWLING_DRAIN`] at most.
+fn drain_deadline(
+    stopped_at: tokio::time::Instant,
+    budget: Duration,
+    past_pages: bool,
+) -> tokio::time::Instant {
+    let finishing = budget.saturating_sub(HAND_BACK_RESERVE);
+    let limit = if past_pages {
+        finishing
+    } else {
+        CRAWLING_DRAIN.min(finishing)
+    };
+    stopped_at + limit
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -143,7 +213,9 @@ pub async fn worker_loop_once_with(
 ) -> Result<bool, WorkerError> {
     // Fixed, whatever the machine: 70% of `default_budget`, as on a host with no limit to read.
     let budget = HostMemory::UNKNOWN.budget(default_budget);
-    let Some((crawl_id, handle)) = claim_and_spawn(
+    let Some(Spawned {
+        crawl_id, handle, ..
+    }) = claim_and_spawn(
         pool,
         crawl_queue,
         job_queue,
@@ -176,7 +248,7 @@ async fn claim_and_spawn(
     budget: u64,
     policy: AddressPolicy,
     settings: &WorkerSettings,
-) -> Result<Option<(uuid::Uuid, JoinHandle<Result<(), String>>)>, WorkerError> {
+) -> Result<Option<Spawned>, WorkerError> {
     let claimed = match crawl_queue.claim(worker_id).await {
         Ok(Some(claimed)) => claimed,
         Ok(None) => return Ok(None),
@@ -196,6 +268,8 @@ async fn claim_and_spawn(
     let crawl_queue_for_task = crawl_queue.clone();
     let worker_id = worker_id.to_owned();
     let settings = settings.clone();
+    let past_pages = Arc::new(AtomicBool::new(false));
+    let stage = Arc::clone(&past_pages);
     let handle = tokio::spawn(async move {
         run_one_crawl(
             &pool_for_task,
@@ -205,11 +279,25 @@ async fn claim_and_spawn(
             policy,
             &settings,
             claimed,
+            &stage,
         )
         .instrument(span)
         .await
     });
-    Ok(Some((crawl_id, handle)))
+    Ok(Some(Spawned {
+        crawl_id,
+        handle,
+        past_pages,
+    }))
+}
+
+/// A crawl claimed and running in its own task.
+struct Spawned {
+    crawl_id: uuid::Uuid,
+    handle: JoinHandle<Result<(), String>>,
+    /// Set once the crawl is done fetching pages (its probes and finalize are left), so a
+    /// shutdown lets it finish if the stop budget allows.
+    past_pages: Arc<AtomicBool>,
 }
 
 /// True for a Postgres unique-constraint violation — the shape `claim()`'s domain guard can hit
@@ -337,6 +425,7 @@ pub(crate) fn site_settings(stored: &serde_json::Value) -> CrawlSettings {
 /// Runs one claimed crawl end to end: crawl → checks → diff → AI access report and synthetic
 /// probes → finalize. Returns a human-sized reason on failure so the caller can fail the crawl
 /// the same way whether this returned an error or panicked.
+#[allow(clippy::too_many_arguments)] // one claimed crawl's handles and settings, passed once
 async fn run_one_crawl(
     pool: &PgPool,
     crawl_queue: &CrawlQueue,
@@ -345,6 +434,7 @@ async fn run_one_crawl(
     policy: AddressPolicy,
     settings: &WorkerSettings,
     claimed: ClaimedCrawl,
+    past_pages: &AtomicBool,
 ) -> Result<(), String> {
     // Test-only panic seam: lets integration tests prove a panicking crawl is isolated to its
     // own task without needing the real crawler to panic. Never set by production code.
@@ -442,17 +532,20 @@ async fn run_one_crawl(
     let stopped = CancellationToken::new();
     // One writer, so the writes land in the order they were taken.
     let (live_tx, mut live_rx) = tokio::sync::mpsc::unbounded_channel::<LiveMsg>();
-    let live_writer = tokio::spawn({
+    // Aborted with this crawl (a clean shutdown aborts it), so it never writes for a crawl that
+    // went back to the queue; its writes are also guarded by this worker's id.
+    let mut live_writer = AbortOnDrop(tokio::spawn({
         let crawl_queue = crawl_queue.clone();
         let stopped = stopped.clone();
+        let worker_id = worker_id.to_owned();
         async move {
             while let Some(msg) = live_rx.recv().await {
-                if let Ok(false) = write_live(&crawl_queue, crawl_id, msg).await {
+                if let Ok(false) = write_live(&crawl_queue, crawl_id, &worker_id, msg).await {
                     stopped.cancel();
                 }
             }
         }
-    });
+    }));
     let last_heartbeat_ms = Arc::new(AtomicI64::new(0));
     let on_live = {
         let live = Arc::clone(&live);
@@ -476,22 +569,26 @@ async fn run_one_crawl(
 
     // A liveness heartbeat independent of progress, so a crawl stuck between progress calls
     // (e.g. one very slow page), or the synthetic probes after it, doesn't look dead to
-    // `requeue_stale`. Cancelled once the probes finish, below, or when this function returns
-    // early.
+    // `requeue_stale`. Kept up until finalize has returned, so a long finalize isn't taken for a
+    // dead worker; stopped when this function returns. A failed write (a database blip) is
+    // logged and the next one tried as usual.
     let liveness_interval = settings.liveness_interval;
     let liveness = AbortOnDrop({
         let crawl_queue = crawl_queue.clone();
         let stopped = stopped.clone();
+        let worker_id = worker_id.to_owned();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(liveness_interval).await;
-                match crawl_queue.touch(crawl_id).await {
+                match crawl_queue.touch(crawl_id, &worker_id).await {
                     Ok(true) => {}
                     Ok(false) => {
                         stopped.cancel();
                         return;
                     }
-                    Err(_) => return,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "liveness heartbeat failed; trying again");
+                    }
                 }
             }
         })
@@ -499,11 +596,10 @@ async fn run_one_crawl(
 
     let crawl_result = tokio::select! {
         r = crawl_watched(cfg, on_live) => r,
-        () = stopped.cancelled() => {
-            live_writer.abort();
-            return Err(STOPPED.to_owned());
-        }
+        () = stopped.cancelled() => return Err(STOPPED.to_owned()),
     };
+    // Its pages are in: a shutdown now lets it finish if there is time (see `drain_deadline`).
+    past_pages.store(true, Ordering::Relaxed);
     // The synthetic probes: a few important pages fetched as the AI bots, after a monitored crawl
     // only (never a quick audit or a failed crawl), unless the owner switched them off.
     let probe_urls = settings.probes.probe_urls(plan, &limits);
@@ -626,8 +722,7 @@ async fn run_one_crawl(
     }
     // Every live write is out before finalize, which ends the crawl.
     drop(live_tx);
-    let _ = live_writer.await;
-    drop(liveness);
+    let _ = (&mut live_writer.0).await;
 
     // What the policy screen and the API show for this crawl, kept in `summary.policy`.
     let policy_report = (claimed.trigger != CrawlTrigger::Quick)
@@ -646,6 +741,7 @@ async fn run_one_crawl(
     )
     .await
     .map_err(|e| format!("finalize failed: {e}"))?;
+    drop(liveness);
 
     // The rendered JavaScript sample of the crawl's key pages, when the install has a browser
     // (and never for a no-signup audit). Best effort: it never fails the crawl.
@@ -677,15 +773,22 @@ enum LiveMsg {
 async fn write_live(
     crawl_queue: &CrawlQueue,
     crawl_id: uuid::Uuid,
+    worker_id: &str,
     msg: LiveMsg,
 ) -> Result<bool, sqlx::Error> {
     match msg {
         LiveMsg::Write(write) => {
-            crawl_queue.add_live_rows(crawl_id, &write.rows).await?;
-            crawl_queue.heartbeat(crawl_id, &write.progress).await
+            crawl_queue
+                .add_live_rows(crawl_id, worker_id, &write.rows)
+                .await?;
+            crawl_queue
+                .heartbeat(crawl_id, worker_id, &write.progress)
+                .await
         }
         LiveMsg::Probes(url, probes) => {
-            crawl_queue.set_live_probes(crawl_id, &url, &probes).await?;
+            crawl_queue
+                .set_live_probes(crawl_id, worker_id, &url, &probes)
+                .await?;
             Ok(true)
         }
     }
@@ -768,8 +871,8 @@ fn now_millis() -> i64 {
 
 /// The real poll loop: calls `claim()` every [`POLL_INTERVAL`] when idle, backs off
 /// exponentially (capped at [`MAX_BACKOFF`]) when Postgres is unreachable, and on cancellation
-/// stops claiming new work and waits up to [`SHUTDOWN_GRACE`] for an in-flight crawl before
-/// abandoning it.
+/// stops claiming new work and lets an in-flight crawl finish within the stop budget
+/// ([`WorkerSettings::stop_budget`]) before handing it back to the queue.
 #[allow(clippy::too_many_arguments)] // the process's handles and settings, passed once
 pub async fn worker_loop(
     pool: &PgPool,
@@ -807,27 +910,62 @@ pub async fn worker_loop(
         )
         .await;
         match claimed {
-            Ok(Some((crawl_id, mut handle))) => {
+            Ok(Some(Spawned {
+                crawl_id,
+                mut handle,
+                past_pages,
+            })) => {
                 backoff = Duration::from_secs(1);
                 tokio::select! {
                     result = &mut handle => {
                         let _ = handle_outcome(crawl_queue, crawl_id, worker_id, result).await;
                     }
                     _ = shutdown.cancelled() => {
-                        // Give the in-flight crawl up to SHUTDOWN_GRACE to finish before
-                        // abandoning it: an abandoned crawl stays `running` in Postgres with a
-                        // staling heartbeat, and a `requeue_stale` sweep later puts it back in
-                        // the queue for another worker.
-                        match tokio::time::timeout(SHUTDOWN_GRACE, &mut handle).await {
-                            Ok(result) => {
+                        // Let the crawl finish if it can within the stop budget (see
+                        // `drain_deadline`), else hand it back to the queue for the next
+                        // worker. A clean shutdown is not a lost worker, so it doesn't count
+                        // towards failing the crawl (only the stale sweep's requeues do).
+                        let stopped_at = tokio::time::Instant::now();
+                        let finished = loop {
+                            let deadline = drain_deadline(
+                                stopped_at,
+                                settings.stop_budget,
+                                past_pages.load(Ordering::Relaxed),
+                            );
+                            if tokio::time::Instant::now() >= deadline {
+                                break None;
+                            }
+                            let tick = deadline.min(tokio::time::Instant::now() + DRAIN_TICK);
+                            if let Ok(result) = tokio::time::timeout_at(tick, &mut handle).await {
+                                break Some(result);
+                            }
+                        };
+                        match finished {
+                            Some(result) => {
                                 let _ = handle_outcome(crawl_queue, crawl_id, worker_id, result).await;
                             }
-                            Err(_elapsed) => {
+                            None => {
                                 tracing::warn!(
                                     %crawl_id,
-                                    "worker: shutdown grace period elapsed, abandoning in-flight crawl"
+                                    past_pages = past_pages.load(Ordering::Relaxed),
+                                    "worker: shutting down, handing the in-flight crawl back"
                                 );
                                 handle.abort();
+                                // Let it stop (an unfinished finalize rolls back) before the
+                                // crawl goes back to the queue, but not for long.
+                                match tokio::time::timeout(ABORT_WAIT, &mut handle).await {
+                                    Ok(Err(e)) if e.is_cancelled() => {
+                                        release_crawl(crawl_queue, crawl_id, worker_id).await;
+                                    }
+                                    // It ended on its own just before the abort.
+                                    Ok(result) => {
+                                        let _ = handle_outcome(crawl_queue, crawl_id, worker_id, result).await;
+                                    }
+                                    Err(_elapsed) => {
+                                        tracing::warn!(%crawl_id, "worker: the crawl task did not stop in time; handing it back anyway");
+                                        release_crawl(crawl_queue, crawl_id, worker_id).await;
+                                    }
+                                }
                             }
                         }
                         break;
@@ -865,6 +1003,22 @@ pub async fn worker_loop(
     }
 }
 
+/// Hands a crawl this worker gave up on while shutting down back to the queue, uncounted
+/// ([`CrawlQueue::release`]). If that fails, or the process is killed first, the crawl stays
+/// `running` and the stale sweep queues it again (counted) once its heartbeat is old.
+async fn release_crawl(crawl_queue: &CrawlQueue, crawl_id: uuid::Uuid, worker_id: &str) {
+    match tokio::time::timeout(RELEASE_WAIT, crawl_queue.release(crawl_id, worker_id)).await {
+        Ok(Ok(true)) => tracing::info!(%crawl_id, "worker: crawl handed back to the queue"),
+        Ok(Ok(false)) => {}
+        Err(_elapsed) => {
+            tracing::warn!(%crawl_id, "worker: handing the crawl back took too long; the stale sweep will")
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(%crawl_id, error = %e, "worker: could not hand the crawl back; the stale sweep will")
+        }
+    }
+}
+
 /// Claims and runs one list check, if one waits, draining it on shutdown as a crawl is drained.
 /// True when one was claimed. A claim that fails is logged and reads as none waiting: the crawl
 /// claim just before it decides whether Postgres is down.
@@ -891,12 +1045,25 @@ async fn run_list_check_once(
             crate::worker::list::handle_outcome(pool, id, worker_id, result).await;
         }
         _ = shutdown.cancelled() => {
-            match tokio::time::timeout(SHUTDOWN_GRACE, &mut handle).await {
+            // As long as the stop budget allows (like a crawl past its pages), then handed back
+            // to the queue, its attempt unchanged, as a crawl is.
+            let deadline = drain_deadline(tokio::time::Instant::now(), settings.stop_budget, true);
+            match tokio::time::timeout_at(deadline, &mut handle).await {
                 Ok(result) => crate::worker::list::handle_outcome(pool, id, worker_id, result).await,
                 Err(_elapsed) => {
-                    // Left `running`: the stale sweep queues it again.
-                    tracing::warn!(list_check_id = %id, "worker: abandoning an in-flight list check");
+                    tracing::warn!(list_check_id = %id, "worker: shutting down, handing the list check back");
                     handle.abort();
+                    let _ = tokio::time::timeout(ABORT_WAIT, &mut handle).await;
+                    match tokio::time::timeout(
+                        RELEASE_WAIT,
+                        codoseo_store::list_checks::release(pool, id, worker_id),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_)) => {}
+                        // Left `running`: the stale sweep queues it again.
+                        _ => tracing::warn!(list_check_id = %id, "worker: could not hand the list check back; the stale sweep will"),
+                    }
                 }
             }
         }
@@ -913,7 +1080,7 @@ fn is_benign_claim_race_worker(e: &WorkerError) -> bool {
 /// A sibling background task to [`worker_loop`]: every [`SWEEP_PERIOD`], moves `running` crawls
 /// whose heartbeat is older than [`STALE_AFTER`] back to `queued`, rescuing crawls left behind
 /// by a worker that died without a graceful shutdown (SIGKILL, not SIGTERM — `worker_loop`
-/// itself already handles the graceful case via `SHUTDOWN_GRACE`). Stale list checks get the same
+/// itself already handles the graceful case within its stop budget). Stale list checks get the same
 /// sweep ([`codoseo_store::list_checks::requeue_stale`]), and list checks queued too long are
 /// given up ([`codoseo_store::list_checks::expire_queued`]). Runs until `shutdown` fires.
 pub async fn requeue_stale_sweep(crawl_queue: CrawlQueue, shutdown: CancellationToken) {
@@ -938,5 +1105,38 @@ pub async fn requeue_stale_sweep(crawl_queue: CrawlQueue, shutdown: Cancellation
             }
             _ = shutdown.cancelled() => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stop_budget_reads_whole_seconds_within_its_range() {
+        assert_eq!(stop_budget_from(None), DEFAULT_STOP_BUDGET);
+        assert_eq!(stop_budget_from(Some(" ")), DEFAULT_STOP_BUDGET);
+        assert_eq!(stop_budget_from(Some("70")), Duration::from_secs(70));
+        assert_eq!(stop_budget_from(Some("1")), Duration::from_secs(8));
+        assert_eq!(stop_budget_from(Some("99999")), Duration::from_secs(600));
+        assert_eq!(stop_budget_from(Some("ten")), DEFAULT_STOP_BUDGET);
+        assert_eq!(stop_budget_from(Some("-5")), DEFAULT_STOP_BUDGET);
+    }
+
+    #[test]
+    fn a_crawl_past_its_pages_gets_the_budget_less_the_hand_back() {
+        let t0 = tokio::time::Instant::now();
+        let s = |n| Duration::from_secs(n);
+        // Default 10 s: 4 s either way; the hand-back (at most 4 s more) ends 2 s before the
+        // budget.
+        assert_eq!(drain_deadline(t0, s(10), false) - t0, s(4));
+        assert_eq!(drain_deadline(t0, s(10), true) - t0, s(4));
+        // 70 s (the compose files): fetching pages still 4 s; finishing 64 s.
+        assert_eq!(drain_deadline(t0, s(70), false) - t0, s(4));
+        assert_eq!(drain_deadline(t0, s(70), true) - t0, s(64));
+        // The smallest budget.
+        assert_eq!(drain_deadline(t0, s(8), false) - t0, s(2));
+        assert_eq!(drain_deadline(t0, s(8), true) - t0, s(2));
+        assert!(HAND_BACK_RESERVE >= ABORT_WAIT + RELEASE_WAIT + s(2));
     }
 }

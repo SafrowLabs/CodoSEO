@@ -78,13 +78,15 @@ pub async fn starred_urls<'e, E: sqlx::PgExecutor<'e>>(
     pool: E,
     site_id: Uuid,
 ) -> Result<Vec<url::Url>, sqlx::Error> {
-    let urls: Vec<String> = sqlx::query_scalar(
+    // A crawl queued for pruning is past the latest two: its rows are on their way out.
+    let urls: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT DISTINCT ON (p.url_hash) p.url FROM pages p \
          JOIN sites s ON s.id = p.site_id \
          JOIN crawls c ON c.id = p.crawl_id \
-         WHERE p.site_id = $1 AND p.url_hash = ANY(s.key_pages) \
+         WHERE p.site_id = $1 AND p.url_hash = ANY(s.key_pages) AND NOT {} \
          ORDER BY p.url_hash, c.created_at DESC",
-    )
+        crate::prune::QUEUED_FOR_PRUNING,
+    ))
     .bind(site_id)
     .fetch_all(pool)
     .await?;

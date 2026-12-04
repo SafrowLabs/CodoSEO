@@ -12,8 +12,8 @@ use super::web::{cancel_on_signal, prepare, serve, start_metrics};
 use super::{CliError, Outcome};
 use crate::jobs::{JobContext, job_loop};
 use crate::worker::{
-    DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, requeue_stale_sweep,
-    worker_loop,
+    DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, prune_loop,
+    requeue_stale_sweep, worker_loop,
 };
 
 #[derive(Debug, Args)]
@@ -56,6 +56,8 @@ pub async fn run(args: AllArgs) -> Outcome {
         shutdown.clone(),
     ));
     let sweep = tokio::spawn(requeue_stale_sweep(crawl_queue.clone(), shutdown.clone()));
+    // Deletes older crawls' per-page rows that finalize queued; a batch cut off rolls back.
+    let prune = tokio::spawn(prune_loop(pool.clone(), shutdown.clone()));
     let worker_settings = WorkerSettings::from_env(&state.config.secret_key);
     let render = crate::worker::render::spawn(
         &pool,
@@ -83,6 +85,8 @@ pub async fn run(args: AllArgs) -> Outcome {
     let scheduler = crate::scheduler::spawn(&state.pool, &state.config, &shutdown);
     let outcome = serve(state, shutdown.clone()).await;
     shutdown.cancel();
+    // Each finishes what it is doing, as before; the worker hands its crawl back within its stop
+    // budget (`CODOSEO_STOP_BUDGET_SECS`).
     if let Some(scheduler) = scheduler {
         let _ = scheduler.await;
     }
@@ -92,5 +96,6 @@ pub async fn run(args: AllArgs) -> Outcome {
     }
     let _ = job_runner.await;
     sweep.abort();
+    prune.abort();
     outcome
 }

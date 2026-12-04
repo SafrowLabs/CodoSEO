@@ -9,12 +9,13 @@ services:
   codoseo:
     image: ghcr.io/safrowlabs/codoseo:latest
     command: ["all"]
-    # The worker drains running crawls for up to 60 s on SIGTERM.
+    # Time from stop to kill; CODOSEO_STOP_BUDGET_SECS tells the worker how much of it to use.
     stop_grace_period: 75s
     environment:
       # Coolify assigns the domain and routes it to container port 8080.
       - SERVICE_FQDN_CODOSEO_8080
       - CODOSEO_MODE=selfhost
+      - CODOSEO_STOP_BUDGET_SECS=70
       - BASE_URL=${SERVICE_URL_CODOSEO}
       - SECRET_KEY=${SERVICE_BASE64_64_SECRETKEY}
       - DATABASE_URL=postgres://codoseo:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/codoseo

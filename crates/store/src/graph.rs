@@ -124,13 +124,16 @@ pub async fn write(
 }
 
 /// The crawl's graph; `None` when it has none (a crawl from before graphs were kept, or one the
-/// retention cleanup has dropped) or its body can't be read.
+/// retention cleanup has dropped or is about to: queued for pruning, it reads as already gone,
+/// so a view never shows it half-deleted) or its body can't be read.
 pub async fn load(pool: &PgPool, crawl_id: Uuid) -> Result<Option<StoredGraph>, sqlx::Error> {
-    let body: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT body FROM crawl_graphs WHERE crawl_id = $1")
-            .bind(crawl_id)
-            .fetch_optional(pool)
-            .await?;
+    let body: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT body FROM crawl_graphs WHERE crawl_id = $1 \
+         AND NOT EXISTS (SELECT 1 FROM crawl_detail_prunes WHERE crawl_id = $1)",
+    )
+    .bind(crawl_id)
+    .fetch_optional(pool)
+    .await?;
     let Some(body) = body else {
         return Ok(None);
     };

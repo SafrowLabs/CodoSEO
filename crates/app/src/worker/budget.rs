@@ -19,11 +19,20 @@ const RESERVATION_PER_PAGE: u64 = 1536;
 
 /// The most a crawl capped at `max_pages` may keep in memory within `budget`: its page cap at
 /// `codoseo_core::crawl::BYTES_PER_PAGE` (at least `MIN_CRAWL_BYTES`), and never more than a
-/// quarter of the budget (see the module docs).
+/// quarter of the budget (see the module docs), less what the live views keep beside the crawl
+/// ([`live_rows_bytes`]), which the crawler can't count itself.
 pub fn crawl_allowance(max_pages: u32, budget: u64) -> u64 {
     let wanted = (u64::from(max_pages) * codoseo_core::crawl::BYTES_PER_PAGE)
         .max(codoseo_core::crawl::MIN_CRAWL_BYTES);
-    wanted.min(budget / 4)
+    wanted
+        .min(budget / 4)
+        .saturating_sub(live_rows_bytes(max_pages))
+}
+
+/// What the live views' rows of a crawl capped at `max_pages` take: one row per page
+/// (`crate::worker::live::ROW_BYTES`, about 150 bytes plus the URL), kept for the whole crawl.
+pub fn live_rows_bytes(max_pages: u32) -> u64 {
+    u64::from(max_pages) * crate::worker::live::ROW_BYTES
 }
 
 /// What the machine says about its memory, read once: its cgroup's limit (v2, else v1) and its
@@ -156,15 +165,23 @@ mod tests {
         let gb = 1024 * 1024 * 1024;
         // A 4 GB server: 70% is the budget, a quarter of that the most a crawl keeps.
         let budget = 4 * gb * 7 / 10;
-        assert_eq!(crawl_allowance(500, budget), 500 * 64 * 1024);
-        assert_eq!(crawl_allowance(10_000, budget), 10_000 * 64 * 1024);
-        assert_eq!(crawl_allowance(100_000, budget), budget / 4);
+        // Less the live views' rows, which live beside the crawl.
+        let live = |pages: u64| pages * crate::worker::live::ROW_BYTES;
+        assert_eq!(crawl_allowance(500, budget), 500 * 64 * 1024 - live(500));
+        assert_eq!(
+            crawl_allowance(10_000, budget),
+            10_000 * 64 * 1024 - live(10_000)
+        );
+        assert_eq!(crawl_allowance(100_000, budget), budget / 4 - live(100_000));
+        // A few MB at the Pro cap, next to a few hundred.
+        assert!(live(10_000) < 3 * 1024 * 1024);
         // On a 2 GB server a Pro crawl gets 358 MiB: still nearly twice the 183 MiB a large
         // realistic site counts at the Pro cap (crates/crawler/tests/crawl_budget.rs).
         let small = 2 * gb * 7 / 10;
         let realistic_pro = 183 * 1024 * 1024;
         assert!(crawl_allowance(10_000, small) * 10 > realistic_pro * 19);
-        // A tiny crawl gets the floor.
-        assert_eq!(crawl_allowance(10, budget), 16 * 1024 * 1024);
+        // A tiny crawl gets the floor, less its few live rows (the crawl's own limit floors it
+        // at `MIN_CRAWL_BYTES` again).
+        assert_eq!(crawl_allowance(10, budget), 16 * 1024 * 1024 - live(10));
     }
 }

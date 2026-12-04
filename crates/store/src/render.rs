@@ -16,7 +16,7 @@
 //! A newer crawl's sample supersedes the site's older one ([`enqueue`]); a sample not finished
 //! [`QUEUE_LIMIT_HOURS`] after it was queued expires ([`expire_queued`]); a page whose worker
 //! died is queued once more, then failed ([`requeue_stale`]). Pages are kept for a site's
-//! latest two crawls, like the other per-page tables ([`prune_in`], called by finalize).
+//! latest two crawls, like the other per-page tables (`crate::prune`, queued by finalize).
 //!
 //! Nothing here touches `pages`, `changes` or a crawl's scores: the findings stay with the sample.
 
@@ -820,9 +820,9 @@ pub async fn expire_queued(pool: &PgPool) -> Result<u64, sqlx::Error> {
     Ok(expired.len() as u64)
 }
 
-/// Drops the pages of samples whose crawl is past the site's latest two `done` crawls, as
-/// finalize does for the other per-page tables; the samples themselves (and their summaries)
-/// stay with the crawl history.
+/// Drops the pages of samples whose crawl is past the site's latest two `done` crawls at once,
+/// in one statement; the samples themselves (and their summaries) stay with the crawl history.
+/// The worker does this in batches with the other per-page tables (`crate::prune`).
 pub(crate) async fn prune_in(
     tx: &mut Transaction<'_, Postgres>,
     site_id: Uuid,

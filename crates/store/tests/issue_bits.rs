@@ -294,7 +294,10 @@ async fn live_rows_with_high_bits_count_as_having_issues() {
         row(3, &[200]),
         row(4, &[63, 64]),
     ];
-    queue.add_live_rows(id, &rows).await.expect("add");
+    queue
+        .add_live_rows(id, "worker-a", &rows)
+        .await
+        .expect("add");
     // Written as before while it fits in a number; as words once a higher bit is set.
     let stored: Vec<serde_json::Value> = sqlx::query_scalar(
         "SELECT row->'issues' FROM crawl_live_rows WHERE crawl_id = $1 ORDER BY n",
