@@ -45,9 +45,9 @@ const LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
 /// How long the process has from SIGTERM until its platform kills it, unless
 /// `CODOSEO_STOP_BUDGET_SECS` says otherwise: Docker's default stop timeout.
 pub const DEFAULT_STOP_BUDGET: Duration = Duration::from_secs(10);
-/// The range `CODOSEO_STOP_BUDGET_SECS` is clamped to: at least room for the abort and the
-/// hand-back ([`HAND_BACK_RESERVE`]) and a little more, and no more than 10 minutes.
-const STOP_BUDGET_SECS: std::ops::RangeInclusive<u64> = 6..=600;
+/// The range `CODOSEO_STOP_BUDGET_SECS` is clamped to: room for the abort and the hand-back
+/// ([`HAND_BACK_RESERVE`]) and 2 s of work, and no more than 10 minutes.
+const STOP_BUDGET_SECS: std::ops::RangeInclusive<u64> = 8..=600;
 /// On shutdown, a crawl still fetching pages gets at most this long to finish before it is
 /// handed back: it restarts from its first page anyway, so waiting longer buys nothing.
 const CRAWLING_DRAIN: Duration = Duration::from_secs(4);
@@ -58,8 +58,8 @@ const ABORT_WAIT: Duration = Duration::from_secs(2);
 /// The most the hand-back itself may take; past it, the stale sweep queues the crawl again.
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
 /// What the stop budget keeps back for the abort and the hand-back ([`ABORT_WAIT`] and
-/// [`RELEASE_WAIT`]), and a second to spare: the worker is done by the budget less a second.
-const HAND_BACK_RESERVE: Duration = Duration::from_secs(5);
+/// [`RELEASE_WAIT`]), and two seconds to spare: the hand-back is done by the budget less 2 s.
+const HAND_BACK_RESERVE: Duration = Duration::from_secs(6);
 /// How often a draining `worker_loop` looks at which stage its crawl is in.
 const DRAIN_TICK: Duration = Duration::from_millis(100);
 /// How long an idle `worker_loop` waits between `claim()` polls.
@@ -127,7 +127,7 @@ impl WorkerSettings {
     }
 }
 
-/// `CODOSEO_STOP_BUDGET_SECS` as a budget: whole seconds, clamped to 6 to 600; unset, empty or
+/// `CODOSEO_STOP_BUDGET_SECS` as a budget: whole seconds, clamped to 8 to 600; unset, empty or
 /// not a number, [`DEFAULT_STOP_BUDGET`] (logged when it doesn't read).
 pub fn stop_budget_from(value: Option<&str>) -> Duration {
     let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
@@ -153,8 +153,8 @@ pub fn stop_budget_from(value: Option<&str>) -> Duration {
 }
 
 /// When a shutting-down worker must give up on what it is doing (`stopped_at` is SIGTERM): a
-/// crawl past its pages may run until the budget less [`HAND_BACK_RESERVE`]; a crawl still
-/// fetching pages, a list check, until [`CRAWLING_DRAIN`] at most.
+/// crawl past its pages, or a list check, may run until the budget less [`HAND_BACK_RESERVE`];
+/// a crawl still fetching pages until [`CRAWLING_DRAIN`] at most.
 fn drain_deadline(
     stopped_at: tokio::time::Instant,
     budget: Duration,
@@ -1045,14 +1045,25 @@ async fn run_list_check_once(
             crate::worker::list::handle_outcome(pool, id, worker_id, result).await;
         }
         _ = shutdown.cancelled() => {
-            // Within the stop budget, like a crawl still fetching pages.
-            let deadline = drain_deadline(tokio::time::Instant::now(), settings.stop_budget, false);
+            // As long as the stop budget allows (like a crawl past its pages), then handed back
+            // to the queue, its attempt unchanged, as a crawl is.
+            let deadline = drain_deadline(tokio::time::Instant::now(), settings.stop_budget, true);
             match tokio::time::timeout_at(deadline, &mut handle).await {
                 Ok(result) => crate::worker::list::handle_outcome(pool, id, worker_id, result).await,
                 Err(_elapsed) => {
-                    // Left `running`: the stale sweep queues it again.
-                    tracing::warn!(list_check_id = %id, "worker: abandoning an in-flight list check");
+                    tracing::warn!(list_check_id = %id, "worker: shutting down, handing the list check back");
                     handle.abort();
+                    let _ = tokio::time::timeout(ABORT_WAIT, &mut handle).await;
+                    match tokio::time::timeout(
+                        RELEASE_WAIT,
+                        codoseo_store::list_checks::release(pool, id, worker_id),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_)) => {}
+                        // Left `running`: the stale sweep queues it again.
+                        _ => tracing::warn!(list_check_id = %id, "worker: could not hand the list check back; the stale sweep will"),
+                    }
                 }
             }
         }
@@ -1063,24 +1074,6 @@ async fn run_list_check_once(
 fn is_benign_claim_race_worker(e: &WorkerError) -> bool {
     match e {
         WorkerError::Store(e) => is_benign_claim_race(e),
-    }
-}
-
-/// The rest of a process's shutdown after [`worker_loop`] has returned (the render loop, the
-/// job runner): awaited until `budget` after `stopped_at` (SIGTERM), then dropped, so the
-/// process exits within its stop budget. Whatever they were doing is picked up again as after a
-/// dead worker (a render page or a job is queued again by its stale sweep).
-pub async fn finish_within_budget(
-    stopped_at: tokio::time::Instant,
-    budget: Duration,
-    tasks: Vec<JoinHandle<()>>,
-) {
-    let deadline = stopped_at + budget.saturating_sub(Duration::from_secs(1));
-    for mut task in tasks {
-        if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
-            tracing::warn!("shutdown: a task did not finish within the stop budget; leaving it");
-            task.abort();
-        }
     }
 }
 
@@ -1124,7 +1117,7 @@ mod tests {
         assert_eq!(stop_budget_from(None), DEFAULT_STOP_BUDGET);
         assert_eq!(stop_budget_from(Some(" ")), DEFAULT_STOP_BUDGET);
         assert_eq!(stop_budget_from(Some("70")), Duration::from_secs(70));
-        assert_eq!(stop_budget_from(Some("1")), Duration::from_secs(6));
+        assert_eq!(stop_budget_from(Some("1")), Duration::from_secs(8));
         assert_eq!(stop_budget_from(Some("99999")), Duration::from_secs(600));
         assert_eq!(stop_budget_from(Some("ten")), DEFAULT_STOP_BUDGET);
         assert_eq!(stop_budget_from(Some("-5")), DEFAULT_STOP_BUDGET);
@@ -1134,16 +1127,16 @@ mod tests {
     fn a_crawl_past_its_pages_gets_the_budget_less_the_hand_back() {
         let t0 = tokio::time::Instant::now();
         let s = |n| Duration::from_secs(n);
-        // Default 10 s: still fetching pages, 4 s; past them, 5 s; the hand-back (at most 4 s
-        // more) ends a second before the budget.
+        // Default 10 s: 4 s either way; the hand-back (at most 4 s more) ends 2 s before the
+        // budget.
         assert_eq!(drain_deadline(t0, s(10), false) - t0, s(4));
-        assert_eq!(drain_deadline(t0, s(10), true) - t0, s(5));
-        // 70 s (the compose files): fetching pages still 4 s; finishing 65 s.
+        assert_eq!(drain_deadline(t0, s(10), true) - t0, s(4));
+        // 70 s (the compose files): fetching pages still 4 s; finishing 64 s.
         assert_eq!(drain_deadline(t0, s(70), false) - t0, s(4));
-        assert_eq!(drain_deadline(t0, s(70), true) - t0, s(65));
+        assert_eq!(drain_deadline(t0, s(70), true) - t0, s(64));
         // The smallest budget.
-        assert_eq!(drain_deadline(t0, s(6), false) - t0, s(1));
-        assert_eq!(drain_deadline(t0, s(6), true) - t0, s(1));
-        assert!(HAND_BACK_RESERVE > ABORT_WAIT + RELEASE_WAIT);
+        assert_eq!(drain_deadline(t0, s(8), false) - t0, s(2));
+        assert_eq!(drain_deadline(t0, s(8), true) - t0, s(2));
+        assert!(HAND_BACK_RESERVE >= ABORT_WAIT + RELEASE_WAIT + s(2));
     }
 }

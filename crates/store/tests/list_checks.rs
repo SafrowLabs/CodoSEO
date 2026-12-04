@@ -723,3 +723,46 @@ async fn precheck_answers_like_start_and_writes_nothing() {
         .unwrap();
     assert_eq!(rows, 1);
 }
+
+#[tokio::test]
+async fn a_list_check_handed_back_on_shutdown_keeps_its_attempt() {
+    let db = TestDb::new().await;
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana, "e.com").await;
+    let id = queued(start(&db, ana, s, &urls(1)).await);
+    let attempt = |pool: sqlx::PgPool| async move {
+        sqlx::query_scalar::<_, i16>("SELECT attempt FROM list_checks WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    // Five deploys in a row: queued again each time, never counted.
+    for i in 0..5 {
+        let worker = format!("w{i}");
+        list_checks::claim(&db.pool, &worker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !list_checks::release(&db.pool, id, "someone-else")
+                .await
+                .unwrap()
+        );
+        assert!(list_checks::release(&db.pool, id, &worker).await.unwrap());
+        assert!(!list_checks::release(&db.pool, id, &worker).await.unwrap());
+        let check = list_checks::get(&db.pool, s, id).await.unwrap().unwrap();
+        assert_eq!(check.status, ListStatus::Queued);
+        assert_eq!(attempt(db.pool.clone()).await, 0);
+    }
+    // One its owner asked to cancel ends cancelled, as the stale sweep would end it.
+    list_checks::claim(&db.pool, "w").await.unwrap().unwrap();
+    list_checks::cancel(&db.pool, s, id).await.unwrap();
+    assert!(list_checks::release(&db.pool, id, "w").await.unwrap());
+    let check = list_checks::get(&db.pool, s, id).await.unwrap().unwrap();
+    assert_eq!(check.status, ListStatus::Cancelled);
+    assert_eq!(
+        check.failure_reason.as_deref(),
+        Some(list_checks::STALE_CANCELLED_REASON)
+    );
+}

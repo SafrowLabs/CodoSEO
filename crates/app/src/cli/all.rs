@@ -11,7 +11,6 @@ use tokio_util::sync::CancellationToken;
 use super::web::{cancel_on_signal, prepare, serve, start_metrics};
 use super::{CliError, Outcome};
 use crate::jobs::{JobContext, job_loop};
-use crate::worker::finish_within_budget;
 use crate::worker::{
     DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, prune_loop,
     requeue_stale_sweep, worker_loop,
@@ -60,15 +59,6 @@ pub async fn run(args: AllArgs) -> Outcome {
     // Deletes older crawls' per-page rows that finalize queued; a batch cut off rolls back.
     let prune = tokio::spawn(prune_loop(pool.clone(), shutdown.clone()));
     let worker_settings = WorkerSettings::from_env(&state.config.secret_key);
-    // SIGTERM's time, so everything after the web server fits in the stop budget too.
-    let stop_budget = worker_settings.stop_budget;
-    let stopped_at = {
-        let shutdown = shutdown.clone();
-        tokio::spawn(async move {
-            shutdown.cancelled().await;
-            tokio::time::Instant::now()
-        })
-    };
     let render = crate::worker::render::spawn(
         &pool,
         &worker_id,
@@ -95,16 +85,17 @@ pub async fn run(args: AllArgs) -> Outcome {
     let scheduler = crate::scheduler::spawn(&state.pool, &state.config, &shutdown);
     let outcome = serve(state, shutdown.clone()).await;
     shutdown.cancel();
+    // Each finishes what it is doing, as before; the worker hands its crawl back within its stop
+    // budget (`CODOSEO_STOP_BUDGET_SECS`).
+    if let Some(scheduler) = scheduler {
+        let _ = scheduler.await;
+    }
+    let _ = worker.await;
+    for task in render {
+        let _ = task.await;
+    }
+    let _ = job_runner.await;
     sweep.abort();
     prune.abort();
-    // The worker hands its crawl back within the stop budget; the rest gets what is left of it.
-    let stopped_at = stopped_at
-        .await
-        .unwrap_or_else(|_| tokio::time::Instant::now());
-    let mut rest = vec![worker];
-    rest.extend(scheduler);
-    rest.extend(render);
-    rest.push(job_runner);
-    finish_within_budget(stopped_at, stop_budget, rest).await;
     outcome
 }

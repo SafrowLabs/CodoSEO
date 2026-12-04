@@ -753,3 +753,84 @@ async fn a_cancelled_running_check_keeps_what_it_checked() {
         server.hits()
     );
 }
+
+#[tokio::test]
+async fn clean_shutdowns_hand_a_list_check_back_and_never_fail_it() {
+    let db = TestDb::new().await;
+    let site = codoseo_testkit::SiteBuilder::new()
+        .html("/", "Home", &[])
+        .every_path(
+            codoseo_testkit::Page::html("<title>A page</title>")
+                .delayed(std::time::Duration::from_millis(400)),
+        )
+        .start()
+        .await;
+    let (account, site_id) = owned_site(&db, site.url("/").as_str()).await;
+    let urls: Vec<String> = (0..20)
+        .map(|i| site.url(&format!("/p/{i}")).to_string())
+        .collect();
+    let id = match list_checks::start(&db.pool, account, site_id, &urls, StartCaps::NONE, None)
+        .await
+        .unwrap()
+    {
+        StartOutcome::Queued(id) => id,
+        other => panic!("not queued: {other:?}"),
+    };
+    let state = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (String, i16, Option<String>)>(
+            "SELECT status, attempt, worker_id FROM list_checks WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    // Three deploys in a row, each cutting the check off partway.
+    for deploy in 0..3 {
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let worker = {
+            let pool = db.pool.clone();
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                codoseo::worker::worker_loop(
+                    &pool,
+                    &CrawlQueue::new(pool.clone()),
+                    &JobQueue::new(pool.clone()),
+                    &format!("w{deploy}"),
+                    DEFAULT_MEMORY_BUDGET,
+                    AddressPolicy::AllowPrivate,
+                    WorkerSettings {
+                        // The smallest budget: 2 s to finish, then handed back.
+                        stop_budget: std::time::Duration::from_secs(8),
+                        ..settings()
+                    },
+                    shutdown,
+                )
+                .await
+            })
+        };
+        let started = std::time::Instant::now();
+        while state(db.pool.clone()).await.0 != "running" {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(10), worker)
+            .await
+            .expect("the worker stops within its budget")
+            .unwrap();
+        assert_eq!(
+            state(db.pool.clone()).await,
+            ("queued".to_owned(), 0, None),
+            "deploy {deploy}: handed back, its attempt unchanged"
+        );
+    }
+    // The next worker runs it to the end.
+    assert!(
+        list_check_loop_once(&db.pool, "last", AddressPolicy::AllowPrivate, &settings())
+            .await
+            .unwrap()
+    );
+    assert_eq!(state(db.pool.clone()).await.0, "done");
+}

@@ -739,6 +739,29 @@ pub const STALE_CANCELLED_REASON: &str =
 /// The reason on a list check whose worker died twice.
 pub const STALE_REASON: &str = "The checker stopped before it finished. Please run it again.";
 
+/// Hands a running list check back to the queue from a worker that is shutting down cleanly
+/// and could not finish it in time: queued again with its attempt as it was, so a deploy never
+/// counts towards failing it (only a dead worker does, [`requeue_stale`]). One its owner asked
+/// to cancel ends cancelled instead, as the stale sweep would end it. Guarded by `worker_id`: a
+/// check that meanwhile finished or went to another worker is left alone. True when it moved.
+pub async fn release(pool: &PgPool, id: Uuid, worker_id: &str) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE list_checks SET \
+           status = CASE WHEN cancel_requested_at IS NULL THEN 'queued' ELSE 'cancelled' END, \
+           finished_at = CASE WHEN cancel_requested_at IS NULL THEN finished_at ELSE now() END, \
+           failure_reason = CASE WHEN cancel_requested_at IS NULL THEN failure_reason ELSE $3 END, \
+           progress = CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE progress END, \
+           worker_id = NULL, heartbeat_at = NULL \
+         WHERE id = $1 AND status = 'running' AND worker_id = $2",
+    )
+    .bind(id)
+    .bind(worker_id)
+    .bind(STALE_CANCELLED_REASON)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
 /// Running list checks whose heartbeat is older than `older_than` (their worker died): ended as
 /// cancelled when their owner had asked to cancel, else queued again the first time and failed
 /// the second. Returns how many moved.

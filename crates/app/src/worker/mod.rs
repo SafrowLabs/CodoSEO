@@ -16,6 +16,6 @@ pub use probes::ProbeSettings;
 pub use prune::prune_loop;
 pub use run::{
     DEFAULT_MEMORY_BUDGET, DEFAULT_STOP_BUDGET, WorkerError, WorkerSettings,
-    address_policy_for_mode, address_policy_from_env, finish_within_budget, requeue_stale_sweep,
-    resolve_limits, stop_budget_from, worker_loop, worker_loop_once, worker_loop_once_with,
+    address_policy_for_mode, address_policy_from_env, requeue_stale_sweep, resolve_limits,
+    stop_budget_from, worker_loop, worker_loop_once, worker_loop_once_with,
 };

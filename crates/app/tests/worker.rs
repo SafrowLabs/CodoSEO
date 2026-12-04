@@ -1888,8 +1888,8 @@ async fn a_crawl_cut_off_by_a_clean_shutdown_goes_back_to_the_queue_uncounted() 
                 DEFAULT_MEMORY_BUDGET,
                 AddressPolicy::AllowPrivate,
                 WorkerSettings {
-                    // The smallest budget: a crawl still fetching pages gets 1 s.
-                    stop_budget: std::time::Duration::from_secs(6),
+                    // The smallest budget: a crawl still fetching pages gets 2 s.
+                    stop_budget: std::time::Duration::from_secs(8),
                     ..fast_probes()
                 },
                 shutdown,
@@ -2106,16 +2106,17 @@ async fn shut_down_during_finalize(
 
 #[tokio::test]
 async fn a_finalize_that_fits_in_the_stop_budget_finishes_on_shutdown() {
-    // A 10 s budget lets a crawl past its pages run 5 s; finalize needs 3.
+    // A 10 s budget lets a crawl past its pages run 4 s; finalize needs 3.
     let (status, requeues, took) = shut_down_during_finalize(10, 3).await;
     assert_eq!((status.as_str(), requeues), ("done", 0));
-    assert!(took < std::time::Duration::from_secs(9), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
 }
 
 #[tokio::test]
 async fn a_finalize_that_does_not_fit_is_handed_back_uncounted_within_the_budget() {
-    // A 6 s budget lets it run 1 s; finalize needs 8.
-    let (status, requeues, took) = shut_down_during_finalize(6, 8).await;
+    // The smallest budget, 8 s, lets it run 2 s; finalize needs 8. The hand-back is done with
+    // 2 s of the budget to spare.
+    let (status, requeues, took) = shut_down_during_finalize(8, 8).await;
     assert_eq!((status.as_str(), requeues), ("queued", 0));
     assert!(took < std::time::Duration::from_secs(6), "{took:?}");
 }

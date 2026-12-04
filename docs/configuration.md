@@ -54,8 +54,30 @@ In self-host mode the plan limits do not apply (no caps on sites, no API quota; 
 |---|---|---|---|
 | `CODOSEO_SCHEDULER` | on | web, all | `off` stops this process from running the scheduler. The scheduler ticks once a minute: it enqueues due crawls, cleanup and inactivity emails. Several schedulers can run at once (due work is claimed with row locks), so this is only for turning it off on an extra web container. In the cloud layout the web container runs it. |
 | `SCHEDULER_HEARTBEAT_URL` | none | web, all | A URL that gets a GET after every successful scheduler tick, for a dead-man's-switch monitor. An invalid URL is logged and ignored. |
-| `CODOSEO_STOP_BUDGET_SECS` | `10` | worker, all | Seconds between SIGTERM and the platform's kill (Docker's `stop_grace_period`, or the platform's stop timeout), so a shutdown fits in it. A crawl still fetching pages is handed back to the queue after at most 4 seconds and picked up by the next worker (it starts again from its first page either way). A crawl past its pages (its AI bot fetches or saving its results) may finish until 5 seconds before the end of the budget, and is handed back then. Set it a few seconds under the stop timeout: the compose files and the Coolify template use `stop_grace_period: 75s` and `70`. A whole number from `6` to `600`; outside that it is clamped, and anything else is ignored (the worker logs it). |
+| `CODOSEO_STOP_BUDGET_SECS` | `10` | worker, all | Seconds between SIGTERM and the platform's kill (Docker's `stop_grace_period`, or the platform's stop timeout). The worker hands its crawl or list check back to the queue inside it; see [Shutdown](#shutdown). Set it a few seconds under the stop timeout: the compose files and the Coolify template use `stop_grace_period: 75s` and `70`. A whole number from `8` to `600`; outside that it is clamped, and anything else is ignored (the worker logs it). |
 | `RETENTION_DAYS_SELFHOST` | `365` | worker, all | Days of crawl history a self-hosted install keeps; the daily cleanup deletes older crawls. A whole number. |
+
+### Shutdown
+
+On SIGTERM every role stops taking new work. What happens to work in flight, with
+`CODOSEO_STOP_BUDGET_SECS` unset (10) or set to `N` (a few seconds under the stop timeout):
+
+| Work in flight | Earlier versions | Unset (10) | Set to `N` |
+|---|---|---|---|
+| Crawl still fetching pages | Up to 60 s to finish (it never does), then left `running`; queued again 45 to 75 s later by the stale sweep | Up to 4 s, then handed back to the queue at once (by 8 s); the next worker starts it again | The same, 4 s then handed back |
+| Crawl past its pages (AI bot fetches, saving its results) | Up to 60 s to finish, then left to the stale sweep | Up to 4 s to finish, then handed back (by 8 s) and run again | Up to `N` - 6 s to finish, then handed back by `N` - 2 s |
+| List check | Up to 60 s to finish, then left to the stale sweep, which fails it the second time | Up to 4 s, then handed back (by 8 s), its attempt unchanged | Up to `N` - 6 s, then handed back |
+| Job (emails, alerts, digests, AI rechecks), rendered sample page, scheduler tick | Finished, however long it takes | The same | The same |
+
+A crawl or list check that is handed back is not counted as a failure: only a worker that is
+killed outright (out of memory, a host restart, a stop timeout shorter than the budget) is
+counted, and a crawl fails only after its worker dies three times in a row at the same point, or
+ten times in all. With the variable unset, the step back from earlier versions is time: a crawl
+that is saving its results, and a list check, get about 4 s instead of a nominal 60 s (which a
+stop timeout shorter than 60 s cut short anyway, with the work left for the stale sweep). Either
+is run again if that is not enough, without counting against it. Set the variable to your
+platform's stop timeout less 5 s (the compose files: 70 with `stop_grace_period: 75s`) to give
+them the time.
 
 ## AI access probes
 
