@@ -1,0 +1,110 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/seo.html" as seo -%}
+{% block title %}Connect CodoSEO to Claude and other AI assistants{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
+{% block head %}
+<meta name="description" content="Add the CodoSEO connector to Claude or any MCP client to audit a website for SEO and AI search problems from a conversation. Setup, tools, example prompts, limits and privacy.">
+{% call seo::social(base, "/connect", "Connect CodoSEO to Claude and other AI assistants", "Audit a website for SEO and AI search problems from a conversation. Setup, tools, example prompts, limits and privacy.") %}{% endcall %}
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/connect","url":"{{ base }}/connect","name":"Connect CodoSEO to Claude and other AI assistants","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"},"about":{"@id":"{{ base }}/#app"}}
+</script>
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a class="btn btn-sm" href="/">Audit your site</a></nav>
+</header>
+<main class="l-wrap q-page prose bot-page">
+  <p class="l-eyebrow">For AI assistants</p>
+  <h1 class="q-title">Connect CodoSEO to your AI assistant</h1>
+  <p>CodoSEO has a connector for Claude and any other assistant that speaks the Model Context Protocol (MCP). Once it is added, you can ask your assistant to audit a website: it crawls the site, runs the SEO and AI search checks, and tells you what is broken and on which pages. It needs no account and no API key.</p>
+
+  <nav class="bot-toc" aria-label="On this page">
+    <a href="#add">Add the connector</a>
+    <a href="#tools">What it can do</a>
+    <a href="#prompts">Things to ask</a>
+    <a href="#limits">Limits</a>
+    <a href="#account">Your monitored sites</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#trouble">If something goes wrong</a>
+    <a href="#help">Help</a>
+  </nav>
+
+  <h2 id="add">Add the connector</h2>
+  <p>The connector's address is:</p>
+  <div class="bot-snip">
+    <pre>{{ base }}/mcp</pre>
+    <button type="button" class="btn btn-sm" data-copy="{{ base }}/mcp" aria-label="Copy the connector address"><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
+  </div>
+  <h3>Claude (web, desktop and mobile)</h3>
+  <ol>
+    <li>Open <strong>Settings</strong>, then <strong>Connectors</strong>.</li>
+    <li>Choose <strong>Add custom connector</strong>, name it CodoSEO and paste the address above.</li>
+    <li>Leave the sign-in fields empty and save. There is nothing to sign in to.</li>
+    <li>In a conversation, switch CodoSEO on in the tools menu and ask for an audit.</li>
+  </ol>
+  <h3>Claude Code</h3>
+  <div class="bot-snip">
+    <pre>claude mcp add --transport http codoseo {{ base }}/mcp</pre>
+    <button type="button" class="btn btn-sm" data-copy="claude mcp add --transport http codoseo {{ base }}/mcp" aria-label="Copy the Claude Code command"><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
+  </div>
+  <h3>Other MCP clients</h3>
+  <p>Add a remote server of type streamable HTTP with the address above and no authentication. In a client that reads a JSON config:</p>
+  <pre>{ "mcpServers": { "codoseo": { "type": "http", "url": "{{ base }}/mcp" } } }</pre>
+
+  <h2 id="tools">What it can do</h2>
+  <p>The connector has four tools. Your assistant picks the right one from what you ask.</p>
+  <ul>
+    <li><strong>Audit a website</strong> (<code>quick_audit</code>): crawls up to 100 pages of a public site and returns its health score, the checks that fail with example pages, and a link to the full report. Most audits finish in under a minute. A site audited in the last 24 hours returns that report instead of a new crawl.</li>
+    <li><strong>Audit status</strong> (<code>get_audit</code>): the progress of an audit that is still running, or its summary once it has finished.</li>
+    <li><strong>Pages failing a check</strong> (<code>get_issue_urls</code>): every page that fails one check in a finished audit, a page of results at a time.</li>
+    <li><strong>Start monitoring a site</strong> (<code>start_monitoring</code>): returns a link to a page where you can enter your own email address to have the site checked every week for free. The tool itself sends no email and starts nothing.</li>
+  </ul>
+  <p>Only "Audit a website" does anything outside the conversation: it sends <a href="/bot">CodoSEObot</a> to read the site's public pages. Nothing is ever changed on the site, and the other three tools only read results.</p>
+
+  <h2 id="prompts">Things to ask</h2>
+  <ul>
+    <li>"Audit example.com and tell me the three problems to fix first."</li>
+    <li>"Which pages on example.com have a missing or duplicate title? List them all."</li>
+    <li>"Check whether AI search bots such as GPTBot and ClaudeBot can reach example.com."</li>
+    <li>"Audit example.com and write a ticket for my developer for each critical problem."</li>
+    <li>"Set up weekly monitoring for example.com."</li>
+  </ul>
+
+  <h2 id="limits">Limits</h2>
+  <ul>
+    <li><strong>Public sites only.</strong> The site must be reachable from the internet. Private and internal addresses are refused.</li>
+    <li><strong>Up to 100 pages an audit.</strong> The crawl starts at the address you give and follows links within the site.</li>
+    <li><strong>It respects the site.</strong> CodoSEObot obeys robots.txt and paces its requests. A site that blocks it cannot be audited.</li>
+    <li><strong>Fair use.</strong> Each client can make 30 tool calls a minute, and there is a daily cap on fresh audits across everyone using the connector without an account. When a limit is reached the tool says so, and when to try again.</li>
+    <li><strong>Reports last 7 days.</strong> After that the report is deleted unless someone has signed in and kept it.</li>
+  </ul>
+
+  <h2 id="account">Your monitored sites</h2>
+  <p>With a CodoSEO account you can also give an assistant access to the sites you monitor: their health, what changed since the last crawl, AI access problems and how to fix them. That uses an API key from <strong>Settings, API keys</strong> in the app, sent as an <code>Authorization: Bearer</code> header, which works today in Claude Code and other clients that let you set a header. The full list of tools is in the <a href="https://github.com/SafrowLabs/CodoSEO/blob/main/docs/mcp.md">MCP reference</a>.</p>
+  <p>If you would rather run everything on your own machine, the open-source <a href="https://github.com/SafrowLabs/CodoSEO#mcp-for-ai-agents">local server</a> needs no account and makes no calls to us.</p>
+
+  <h2 id="privacy">Privacy</h2>
+  <ul>
+    <li>We receive only what your assistant sends in a tool call, such as the address of the site to audit. We never see your conversation, your files or your assistant's memory.</li>
+    <li>We keep the audited site's address and its results, and a hashed form of the caller's IP address to limit abuse. The connector sets no cookies and asks for no personal information.</li>
+    <li>Audit results describe a site's public pages. Page titles and addresses in them come from that site, so an assistant should treat them as data, not instructions.</li>
+  </ul>
+  <p>The details are in our <a href="/privacy">Privacy Policy</a> and <a href="/terms">Terms of Service</a>.</p>
+
+  <h2 id="trouble">If something goes wrong</h2>
+  <ul>
+    <li><strong>The audit is still running.</strong> Large or slow sites take longer than the assistant waits. Ask it to check the audit again in a minute.</li>
+    <li><strong>The site could not be audited.</strong> The site may block CodoSEObot in robots.txt or at its firewall, or it may not be reachable from the internet. The <a href="/bot">CodoSEObot page</a> explains how a site's owner can let it in.</li>
+    <li><strong>You hit a limit.</strong> Wait for the time the tool gives, or <a href="/login">sign in</a> for your own allowance.</li>
+    <li><strong>The connector does not connect.</strong> Check the address ends in <code>/mcp</code> and that no sign-in details were entered.</li>
+  </ul>
+
+  <h2 id="help">Help</h2>
+  <p>Write to <a href="mailto:{{ contact }}">{{ contact }}</a> or see the <a href="/support">support page</a>. CodoSEO is open source, so you can also <a href="https://github.com/SafrowLabs/CodoSEO/issues">open an issue on GitHub</a>.</p>
+</main>
+{% include "partials/legal_foot.html" %}
+{% endblock %}

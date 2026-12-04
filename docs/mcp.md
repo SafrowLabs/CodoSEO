@@ -58,6 +58,8 @@ Audits are cached as JSON in your user cache directory (`~/.cache/codoseo/audits
 
 The endpoint is `https://codoseo.com/mcp` (streamable HTTP, stateless, JSON responses). Authentication is `Authorization: Bearer <key>` and nothing else; cookies are ignored. One endpoint serves two tiers, chosen by whether the request carries a key.
 
+A shorter guide to the no-key connector for people adding it to an assistant (setup, example prompts, limits, privacy) is at [codoseo.com/connect](https://codoseo.com/connect), and help is at [codoseo.com/support](https://codoseo.com/support).
+
 ### Without a key (free, public sites only)
 
 claude.ai: Settings, Connectors, add a custom connector with the URL `https://codoseo.com/mcp`. Claude Code:
