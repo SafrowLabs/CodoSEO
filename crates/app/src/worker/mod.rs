@@ -6,12 +6,14 @@ pub mod budget;
 pub mod list;
 pub mod live;
 pub mod probes;
+pub mod prune;
 pub mod render;
 pub mod run;
 pub mod site_policy;
 
 pub use list::list_check_loop_once;
 pub use probes::ProbeSettings;
+pub use prune::prune_loop;
 pub use run::{
     DEFAULT_MEMORY_BUDGET, WorkerError, WorkerSettings, address_policy_for_mode,
     address_policy_from_env, requeue_stale_sweep, resolve_limits, worker_loop, worker_loop_once,

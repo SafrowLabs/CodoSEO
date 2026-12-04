@@ -21,6 +21,13 @@ use codoseo_geo::probe::{ProbedUrl, Verdict};
 use codoseo_geo::report::agent_rules;
 use codoseo_geo::robots::{AgentRules, RobotsTxt};
 
+/// What the tracker keeps per page of a crawl, for the memory budget: the row itself and its URL
+/// (up to [`URL_BYTES`]; most are far shorter). The rows live beside the crawler's own pages for
+/// the whole crawl, so [`crate::worker::budget::crawl_allowance`] sets this much aside per page.
+pub const ROW_BYTES: u64 = std::mem::size_of::<LiveRow>() as u64 + URL_BYTES;
+/// The URL length [`ROW_BYTES`] allows for.
+const URL_BYTES: u64 = 128;
+
 /// What one heartbeat writes: the progress for the crawl row and the pages not written yet.
 pub struct LiveWrite {
     pub progress: LiveProgress,
@@ -311,6 +318,15 @@ mod tests {
 
     fn engine_bit(crawler: &str) -> u16 {
         1 << engines().iter().position(|e| e.crawler == crawler).unwrap()
+    }
+
+    #[test]
+    fn a_row_is_about_150_bytes_and_the_budget_allows_for_it() {
+        // About 100 bytes of row and the URL: what the memory budget sets aside per page.
+        let row = std::mem::size_of::<LiveRow>() as u64;
+        assert!((64..=160).contains(&row), "{row}");
+        let typical = row + "https://www.example.com/blog/2024/06/a-typical-post-slug".len() as u64;
+        assert!(typical <= ROW_BYTES);
     }
 
     #[test]

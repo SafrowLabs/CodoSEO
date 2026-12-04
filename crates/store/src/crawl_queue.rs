@@ -54,6 +54,14 @@ impl ClaimedCrawl {
 /// No-signup audits running at once, across all workers.
 pub const MAX_CONCURRENT_QUICK: i64 = 8;
 
+/// The stale sweep ([`CrawlQueue::requeue_stale`]) queues a crawl again after its worker died
+/// under it, and fails it the third time that happens. A clean shutdown is not counted.
+pub const MAX_STALE_RUNS: i16 = 3;
+
+/// Why a crawl failed after its worker died under it [`MAX_STALE_RUNS`] times.
+pub const STALE_REASON: &str =
+    "the crawler stopped unexpectedly 3 times while running this crawl, so it was not tried again";
+
 #[derive(Clone)]
 pub struct CrawlQueue {
     pool: PgPool,
@@ -238,6 +246,14 @@ impl CrawlQueue {
     /// dead-worker path), and returns how many rows moved. A stale quick (no-signup) audit is
     /// failed instead: like `finish_failed`, it is never retried, so a crawl that hangs every
     /// time can't hold a quick slot, and a visitor's spinner, forever.
+    ///
+    /// Each requeue is counted on the crawl (`stale_requeues`). A worker that shuts down cleanly
+    /// hands its crawl back with [`CrawlQueue::release`], which is not counted, so this path is
+    /// left with workers that were killed hard (out of memory, a host restart) or hung. The
+    /// [`MAX_STALE_RUNS`]th time it finds the same crawl's worker gone, the crawl fails with
+    /// [`STALE_REASON`] instead, so a crawl that kills its worker every time can't loop forever.
+    /// That is an internal failure, like running out of memory budget: no "couldn't reach your
+    /// site" alert, and a manual crawl stays counted, as for any failed crawl.
     pub async fn requeue_stale(&self, older_than: std::time::Duration) -> Result<u64, sqlx::Error> {
         let age = time::Duration::try_from(older_than).unwrap_or(time::Duration::ZERO);
         let threshold = OffsetDateTime::now_utc() - age;
@@ -249,14 +265,49 @@ impl CrawlQueue {
         .bind(threshold)
         .execute(&self.pool)
         .await?;
+        let given_up: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE crawls SET status = 'failed', finished_at = now(), \
+               stale_requeues = stale_requeues + 1, failure_reason = $3 \
+             WHERE status = 'running' AND heartbeat_at < $1 AND stale_requeues + 1 >= $2 \
+             RETURNING id",
+        )
+        .bind(threshold)
+        .bind(MAX_STALE_RUNS)
+        .bind(STALE_REASON)
+        .fetch_all(&self.pool)
+        .await?;
+        for id in &given_up {
+            tracing::warn!(crawl_id = %id, "crawl failed: its worker was lost {MAX_STALE_RUNS} times");
+        }
         let requeued = sqlx::query(
-            "UPDATE crawls SET status = 'queued', worker_id = NULL, heartbeat_at = NULL \
+            "UPDATE crawls SET status = 'queued', worker_id = NULL, heartbeat_at = NULL, \
+               stale_requeues = stale_requeues + 1 \
              WHERE status = 'running' AND heartbeat_at < $1",
         )
         .bind(threshold)
         .execute(&self.pool)
         .await?;
-        Ok(failed.rows_affected() + requeued.rows_affected())
+        Ok(failed.rows_affected() + given_up.len() as u64 + requeued.rows_affected())
+    }
+
+    /// Hands a crawl back to the queue from a worker that is shutting down cleanly (a deploy, a
+    /// restart) and could not finish it in time: the same state the stale sweep would leave it
+    /// in, at once instead of a minute later, and without counting against
+    /// [`MAX_STALE_RUNS`], so a crawl that sits through a run of deploys is never failed for it.
+    /// Its `queued_at` is kept, so the aged priority puts it first. A no-signup audit is left as
+    /// it is: the stale sweep fails it as before. Guarded by `status = 'running' AND worker_id =
+    /// $2` like [`CrawlQueue::finish_failed`]: a crawl that meanwhile finished, failed or went to
+    /// another worker is left alone. True when the crawl was handed back.
+    pub async fn release(&self, id: Uuid, worker_id: &str) -> Result<bool, sqlx::Error> {
+        let done = sqlx::query(
+            "UPDATE crawls SET status = 'queued', worker_id = NULL, heartbeat_at = NULL \
+             WHERE id = $1 AND status = 'running' AND worker_id = $2 AND trigger <> 'quick'",
+        )
+        .bind(id)
+        .bind(worker_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// First failure (`attempt = 0`): requeue once, gated 15 minutes out via `queued_at` (which

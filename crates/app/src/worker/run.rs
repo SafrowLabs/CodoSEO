@@ -42,8 +42,8 @@ const STOPPED: &str = "the crawl was stopped while it ran";
 
 /// A liveness heartbeat is forced at least this often, even if progress is silent.
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
-/// How long `worker_loop` waits for an in-flight crawl to finish on shutdown before abandoning
-/// it (it will be requeued once `requeue_stale` notices its heartbeat has gone stale).
+/// How long `worker_loop` waits for an in-flight crawl to finish on shutdown before handing it
+/// back to the queue (`CrawlQueue::release`; not counted as a lost worker).
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 /// How long an idle `worker_loop` waits between `claim()` polls.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -73,6 +73,9 @@ pub struct WorkerSettings {
     pub access_key: Option<AccessKey>,
     /// The rendered JavaScript sample: `None` (off) unless `CODOSEO_RENDER_CDP_URL` is set.
     pub render: Option<std::sync::Arc<crate::worker::render::RenderSettings>>,
+    /// How long a shutting-down [`worker_loop`] waits for its crawl; [`SHUTDOWN_GRACE`]
+    /// outside tests.
+    pub shutdown_grace: Duration,
 }
 
 impl Default for WorkerSettings {
@@ -82,6 +85,7 @@ impl Default for WorkerSettings {
             liveness_interval: LIVENESS_INTERVAL,
             access_key: None,
             render: None,
+            shutdown_grace: SHUTDOWN_GRACE,
         }
     }
 }
@@ -814,20 +818,31 @@ pub async fn worker_loop(
                         let _ = handle_outcome(crawl_queue, crawl_id, worker_id, result).await;
                     }
                     _ = shutdown.cancelled() => {
-                        // Give the in-flight crawl up to SHUTDOWN_GRACE to finish before
-                        // abandoning it: an abandoned crawl stays `running` in Postgres with a
-                        // staling heartbeat, and a `requeue_stale` sweep later puts it back in
-                        // the queue for another worker.
-                        match tokio::time::timeout(SHUTDOWN_GRACE, &mut handle).await {
+                        // Give the in-flight crawl up to SHUTDOWN_GRACE to finish before handing
+                        // it back to the queue for the next worker. A clean shutdown is not a
+                        // lost worker, so it doesn't count towards failing the crawl (only the
+                        // stale sweep's requeues do, see `CrawlQueue::requeue_stale`).
+                        match tokio::time::timeout(settings.shutdown_grace, &mut handle).await {
                             Ok(result) => {
                                 let _ = handle_outcome(crawl_queue, crawl_id, worker_id, result).await;
                             }
                             Err(_elapsed) => {
                                 tracing::warn!(
                                     %crawl_id,
-                                    "worker: shutdown grace period elapsed, abandoning in-flight crawl"
+                                    "worker: shutdown grace period elapsed, handing the in-flight crawl back"
                                 );
                                 handle.abort();
+                                // Stopped for sure (an unfinished finalize rolls back) before
+                                // the crawl goes back to the queue.
+                                match handle.await {
+                                    Err(e) if e.is_cancelled() => {
+                                        release_crawl(crawl_queue, crawl_id, worker_id).await;
+                                    }
+                                    // It ended on its own just before the abort.
+                                    result => {
+                                        let _ = handle_outcome(crawl_queue, crawl_id, worker_id, result).await;
+                                    }
+                                }
                             }
                         }
                         break;
@@ -861,6 +876,19 @@ pub async fn worker_loop(
                 }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
+        }
+    }
+}
+
+/// Hands a crawl this worker gave up on while shutting down back to the queue, uncounted
+/// ([`CrawlQueue::release`]). If that fails, or the process is killed first, the crawl stays
+/// `running` and the stale sweep queues it again (counted) once its heartbeat is old.
+async fn release_crawl(crawl_queue: &CrawlQueue, crawl_id: uuid::Uuid, worker_id: &str) {
+    match crawl_queue.release(crawl_id, worker_id).await {
+        Ok(true) => tracing::info!(%crawl_id, "worker: crawl handed back to the queue"),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(%crawl_id, error = %e, "worker: could not hand the crawl back; the stale sweep will")
         }
     }
 }

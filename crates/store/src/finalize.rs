@@ -1,7 +1,8 @@
 //! Writing a finished crawl in one transaction: pages and inlinks via `COPY` (batched, so
 //! memory stays flat on a large crawl), the whole link graph as one `crawl_graphs` row (see
 //! [`crate::graph`]), one `site_files` row, `changes`, the crawl's own
-//! `done`/summary update, the 2-crawl retention cleanup, the AI access report and its incidents
+//! `done`/summary update, queuing the 2-crawl retention cleanup ([`crate::prune`], which runs
+//! after the commit), the AI access report and its incidents
 //! (see [`crate::geo`]) with the GEO and Overall scores, the alert planning job and the public crawl totals ([`crate::stats`]). A
 //! failure partway rolls the whole transaction back, so a crawl never ends up half-written.
 
@@ -126,24 +127,10 @@ pub async fn finalize_with_policy(
         .await?;
     }
 
-    // Keep only the latest 2 `done` crawls' per-URL data (spec section 6).
-    for table in [
-        "pages",
-        "inlinks",
-        "broken_targets",
-        "structured_items",
-        "site_files",
-        "crawl_graphs",
-    ] {
-        let sql = format!(
-            "DELETE FROM {table} WHERE crawl_id IN (\
-               SELECT id FROM crawls WHERE site_id = $1 AND status = 'done' \
-               ORDER BY finished_at DESC, id DESC OFFSET 2)"
-        );
-        sqlx::query(&sql).bind(site_id).execute(&mut *tx).await?;
-    }
-    // The rendered sample's pages go with them; its summaries stay with the crawl history.
-    crate::render::prune_in(&mut tx, site_id).await?;
+    // Keep only the latest 2 `done` crawls' per-URL data (spec section 6): the older crawls that
+    // still have any are queued here, and the worker's prune task deletes their rows in small
+    // batches after the commit (`crate::prune`), rather than in this transaction.
+    crate::prune::queue_in(&mut tx, site_id).await?;
     // The site's icon as this crawl found it, or none.
     match &out.signals.icon {
         Some(icon) => {

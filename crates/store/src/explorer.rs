@@ -496,13 +496,17 @@ pub async fn page(
     Ok(row.map(PageDetail::from))
 }
 
-/// Whether any kept crawl of the site has a page with this URL hash.
+/// Whether any kept crawl of the site has a page with this URL hash (a crawl queued for pruning
+/// is past the latest two: its rows are on their way out).
 pub async fn page_exists(pool: &PgPool, site_id: Uuid, url_hash: u64) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pages WHERE site_id = $1 AND url_hash = $2)")
-        .bind(site_id)
-        .bind(hash::to_db(url_hash))
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM pages p WHERE p.site_id = $1 AND p.url_hash = $2 AND NOT {})",
+        crate::prune::QUEUED_FOR_PRUNING,
+    ))
+    .bind(site_id)
+    .bind(hash::to_db(url_hash))
+    .fetch_one(pool)
+    .await
 }
 
 /// A stored link to a page: one of its samples, or any link to a broken or redirecting page.
