@@ -4,7 +4,9 @@
 //! included) and verified with ring's verifier against the published public key.
 //!
 //! This file is its own test binary, so installing the process-wide signer affects nothing
-//! else. The unsigned behaviour with no key is covered in `fetch.rs`.
+//! else. The fake sites are plain http, so the installed signer is the test variant that signs
+//! http too; `plain_http_is_never_signed_by_a_real_signer` checks the real one does not. The
+//! unsigned behaviour with no key is covered in `crawl.rs`.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -43,9 +45,12 @@ fn public_key() -> &'static [u8] {
         let auth = BotAuth::from_env_value(
             Some(&STANDARD.encode(pkcs8.as_ref())),
             &Url::parse("https://codoseo.example/").unwrap(),
+            false,
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        // The fake sites are plain http; real requests are signed over https only.
+        .signing_plain_http_for_tests();
         assert!(botauth::install(Some(Arc::new(auth))));
         public
     })
@@ -429,4 +434,34 @@ async fn another_bots_user_agent_or_a_sites_own_signature_header_is_not_signed()
     assert_eq!(r.header("signature"), Some("their-own"));
     assert!(r.header("signature-input").is_none());
     assert!(r.header("signature-agent").is_none());
+}
+
+#[tokio::test]
+async fn plain_http_is_never_signed_by_a_real_signer() {
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let real = BotAuth::from_env_value(
+        Some(&STANDARD.encode(pkcs8.as_ref())),
+        &Url::parse("https://codoseo.example/").unwrap(),
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    // An http redirect chain: every hop is plain http, so none is signed.
+    let target = SiteBuilder::new().html("/end", "End", &[]).start().await;
+    let end = target.server.localhost_url("/end");
+    let site = SiteBuilder::new()
+        .page("/start", Page::redirect(301, end.as_str()))
+        .start()
+        .await;
+    let fetcher = Fetcher::new(FetcherConfig {
+        bot_auth: Some(Arc::new(real)),
+        ..FetcherConfig::new(AddressPolicy::AllowPrivate)
+    })
+    .unwrap();
+    assert_eq!(
+        fetcher.fetch(&site.url("/start")).await.unwrap().status,
+        200
+    );
+    assert!(!is_signed(&site.logged()[0]));
+    assert!(!is_signed(&target.logged()[0]));
 }

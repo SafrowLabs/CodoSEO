@@ -32,16 +32,19 @@ It follows these specifications:
 - Set the same value on the web app and the worker: the worker signs the crawls (instant audits
   included), list checks and rechecks; the web app publishes the keys and signs the ownership
   checks it runs.
-- `BASE_URL` must be the public https address of the web app. The directory lives at
-  `BASE_URL` + `/.well-known/http-message-signatures-directory`, and that URL is what each
-  request names as its `Signature-Agent`. `http://localhost` is accepted for a local trial;
-  any other http address is refused.
+- `BASE_URL` must be the public https address of the web app, without a username or password.
+  The directory lives at `BASE_URL` + `/.well-known/http-message-signatures-directory`, and that
+  URL is what each request names as its `Signature-Agent`. Self-hosted, a localhost or loopback
+  address (http included) is accepted for a local trial; in the cloud mode it is refused.
+- Unset, empty or only whitespace means signing is off, on that container.
 - A value that is not a valid key (a public key, a truncated paste, another key type, the same
-  key twice) stops the process at startup with a message that says which key is wrong and never
-  repeats the value. The key is never logged and never stored in the database; the startup log
-  shows only the key ids (public thumbprints).
-- The command line tool (`codoseo crawl`, `codoseo probe`, the local MCP server and so on) never
-  reads the variable and never signs.
+  key twice, only commas), or a `BASE_URL` that breaks the rules above, stops that container at
+  startup with a message that says what is wrong and never repeats the value. Check a key with
+  `codoseo bot-key check` before setting it (below).
+- The key is never logged and never stored in the database; the startup log shows only the key
+  ids (public thumbprints).
+- The command line tool's crawling commands (`codoseo crawl`, `codoseo probe`, the local MCP
+  server and so on) never sign. Only `codoseo bot-key check` reads the variable, to check it.
 
 ## Making a key
 
@@ -50,8 +53,20 @@ openssl genpkey -algorithm ed25519 -outform DER | base64 -w0; echo
 ```
 
 On macOS, use `base64` without `-w0`. The output is the value of the variable. Keep it in your
-secret store only: anyone holding it can sign as your bot. To see the key id it will get, start
-the app and read the `Web Bot Auth` line in its log, or fetch the directory.
+secret store only: anyone holding it can sign as your bot.
+
+Before setting it on a server, check it with the same parser the server uses, without starting
+the app:
+
+```sh
+CODOSEO_BOT_SIGNING_KEY='…' codoseo bot-key check --base-url https://codoseo.example
+# or, keeping it out of the shell history:
+codoseo bot-key check --stdin --base-url https://codoseo.example < key.txt
+```
+
+It prints each key's id and public JWK (never the private key), which key signs, and the
+directory URL; it fails with the same message the server would give at startup. `--base-url`
+(default: `BASE_URL`, when set) also checks the address as the cloud mode requires.
 
 A PEM key works too, for example the `private-key.pem` from
 `openssl genpkey -algorithm ed25519 -out private-key.pem`. Paste the whole block; a secret store
@@ -73,14 +88,17 @@ Signature: sig1=:…:
   off by more than that makes every signature look expired or not yet valid.
 - `nonce` is 64 random bytes, base64.
 - `Signature-Agent` is sent as a single quoted string. The working group draft now prefers a
-  dictionary (`sig1="https://…"`), but Cloudflare's verifier documents that it rejects that form,
-  and the draft lets verifiers accept the string form. CodoSEO will switch once Cloudflare accepts
-  the dictionary form.
+  dictionary (`sig1="https://…"`) and lets verifiers accept the string form; Cloudflare's Web
+  Bot Auth documentation says its verifier fails on the dictionary form. The form is set in one
+  function (`signature_agent_field` in `crates/crawler/src/botauth.rs`).
+- Only https requests are signed. A plain http request, including an http hop inside a redirect
+  chain, is sent without a signature: one sent in the clear could be copied on the way and
+  replayed for the minute it is valid.
 
 ## Which requests are signed
 
-Signed, when a key is set: every request sent with CodoSEObot's own user agent, or one of the
-browser-like presets that end in `CodoSEObot/1.0 (+https://codoseo.com/bot)`. That covers the
+Signed, when a key is set: every https request sent with CodoSEObot's own user agent, or one of
+the browser-like presets that end in `CodoSEObot/1.0 (+https://codoseo.com/bot)`. That covers the
 crawl (pages, robots.txt, sitemaps, link checks on other sites, `/llms.txt` and its links, the
 Markdown request), list checks, AI access rechecks, the instant audit, ownership checks and the
 rendered sample's raw fetch. Requests that carry a site owner's password or custom headers are
@@ -97,7 +115,13 @@ Not signed:
 - **The headless browser's own requests** while it renders a page (scripts, styles, images).
 - **A request that already carries a `Signature`, `Signature-Input` or `Signature-Agent`
   header** because a site's owner configured one as a custom header: theirs is sent as is.
+- **Plain http requests**, as above.
 - Anything the command line tool sends.
+
+Several of these still carry the CodoSEObot name: the probe baseline, the headless browser's
+requests (its user agent ends in the CodoSEObot token) and the look-alike presets. So a site
+should not treat an unsigned CodoSEObot request as fake; the `/bot` page tells operators to allow
+CodoSEObot by name and use the signature as the stronger check for the requests that are signed.
 
 ## The key directory
 
@@ -170,11 +194,20 @@ instructions. User agent values are optional for a signed bot; CodoSEObot's are 
 follows robots.txt and `Crawl-delay`, keeps a reasonable request rate, and does what its public
 documentation says.
 
-## The user agent change in December 2026
+## Behaviour change: the user agent (December 2026)
 
 In the same release the default user agent changed from `CodoSEObot/0.1 (+https://codoseo.com/bot)`
 to `Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)`, and the presets now end
 in `CodoSEObot/1.0 (+https://codoseo.com/bot)` instead of
-`(compatible; CodoSEObot/0.1; +https://codoseo.com/bot)`. robots.txt groups and firewall rules
-that match on `CodoSEObot` are unaffected. A rule that allowed the old string exactly needs to
-match `CodoSEObot` instead.
+`(compatible; CodoSEObot/0.1; +https://codoseo.com/bot)`. The product token `CodoSEObot` did not
+change. What a site operator or customer may see:
+
+- robots.txt groups and firewall rules that match on `CodoSEObot` are unaffected.
+- A site that allow-listed the exact old string no longer matches, so its rules may now block
+  crawls. The fix is to match `CodoSEObot`.
+- A site whose rules treat a user agent starting with `Mozilla/5.0` differently from other
+  agents (for example, blocking user agents that don't look like a browser) may now let
+  CodoSEObot through where it was blocked, or the other way round. That includes the AI access
+  check's CodoSEObot baseline, so on such a site the check's verdicts can change after the
+  release: a page where the baseline used to be refused (nothing to compare) may now get a
+  verdict.

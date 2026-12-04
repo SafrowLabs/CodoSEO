@@ -96,6 +96,16 @@ pub enum KeyError {
     Duplicate(usize),
     #[error("{ENV_VAR} is set, so BASE_URL must be an https address (it names the key directory)")]
     NotHttps,
+    #[error(
+        "{ENV_VAR} is set, so BASE_URL must be the public address: a localhost or loopback \
+         address is only accepted outside the cloud mode, for a local trial"
+    )]
+    LocalInCloud,
+    #[error(
+        "{ENV_VAR} is set, but BASE_URL holds a username or password, which would be sent in \
+         every request's Signature-Agent; remove it"
+    )]
+    Credentials,
     #[error("{ENV_VAR} is set, but BASE_URL has no host to publish the key directory on")]
     NoHost,
 }
@@ -158,6 +168,9 @@ pub struct BotAuth {
     /// `@authority` of the directory's own signatures: the public address's, never the
     /// request's `Host`, so nobody can get our keys signed for another name.
     directory_authority: String,
+    /// Sign plain `http` requests too. Off: a signature sent in the clear could be read on the
+    /// way and replayed for a minute. Only tests against local http servers turn it on.
+    sign_plain_http: bool,
 }
 
 impl fmt::Debug for BotAuth {
@@ -194,25 +207,42 @@ impl BotAuth {
     pub fn from_env_value(
         value: Option<&str>,
         base_url: &Url,
+        allow_local: bool,
     ) -> Result<Option<BotAuth>, KeyError> {
         let Some(value) = value.filter(|v| !v.trim().is_empty()) else {
             return Ok(None);
         };
         let keys = parse_keys(value)?;
-        BotAuth::new(keys, base_url).map(Some)
+        BotAuth::new(keys, base_url, allow_local).map(Some)
     }
 
-    /// `keys` (the first signs requests) published under `base_url`, which must be https unless
-    /// it names this machine (a local trial).
-    pub fn new(keys: Vec<SigningKey>, base_url: &Url) -> Result<BotAuth, KeyError> {
+    /// `keys` (the first signs requests) published under `base_url`. `base_url` must be a public
+    /// https address without a username or password; with `allow_local` (outside the cloud
+    /// mode), a localhost or loopback address is accepted too, http included, for a local trial.
+    pub fn new(
+        keys: Vec<SigningKey>,
+        base_url: &Url,
+        allow_local: bool,
+    ) -> Result<BotAuth, KeyError> {
         if keys.is_empty() {
             return Err(KeyError::Empty);
         }
+        if !base_url.username().is_empty() || base_url.password().is_some() {
+            return Err(KeyError::Credentials);
+        }
         let authority = authority(base_url).ok_or(KeyError::NoHost)?;
-        let local = matches!(
-            base_url.host_str(),
-            Some("localhost" | "127.0.0.1" | "[::1]")
-        );
+        let local = match base_url.host() {
+            Some(url::Host::Domain(d)) => {
+                let d = d.trim_end_matches('.');
+                d == "localhost" || d.ends_with(".localhost")
+            }
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        if local && !allow_local {
+            return Err(KeyError::LocalInCloud);
+        }
         if base_url.scheme() != "https" && !local {
             return Err(KeyError::NotHttps);
         }
@@ -224,7 +254,15 @@ impl BotAuth {
             keys,
             directory_url: directory.to_string(),
             directory_authority: authority,
+            sign_plain_http: false,
         })
+    }
+
+    /// This signer, also signing plain `http` requests: for tests against local http servers
+    /// only. Real requests are signed over https alone.
+    pub fn signing_plain_http_for_tests(mut self) -> BotAuth {
+        self.sign_plain_http = true;
+        self
     }
 
     /// The key that signs requests.
@@ -243,7 +281,8 @@ impl BotAuth {
     }
 
     /// The headers that sign a request to `url` at `now`, with a fresh random nonce. `None` for a
-    /// URL without a host (nothing to sign for).
+    /// URL without a host (nothing to sign for) and for a plain `http` URL: a signature sent in
+    /// the clear could be copied on the way and replayed until it expires.
     pub fn sign_request(&self, url: &Url, now: SystemTime) -> Option<SignedHeaders> {
         let mut nonce = [0u8; NONCE_BYTES];
         SystemRandom::new().fill(&mut nonce).ok()?;
@@ -252,6 +291,9 @@ impl BotAuth {
 
     /// [`BotAuth::sign_request`] with the time and nonce given, for tests and test vectors.
     pub fn sign_request_with(&self, url: &Url, created: u64, nonce: &str) -> Option<SignedHeaders> {
+        if url.scheme() != "https" && !self.sign_plain_http {
+            return None;
+        }
         let authority = authority(url)?;
         let key = self.signing_key();
         let agent = signature_agent_field(&self.directory_url);
@@ -506,7 +548,7 @@ mod tests {
 
     /// draft-meunier-web-bot-auth-architecture-05 appendix A.2.3 and
     /// draft-ietf-webbotauth-httpsig-protocol-01 appendix E.2.2: the legacy (string)
-    /// `Signature-Agent`, which is what Cloudflare accepts. Ed25519 is deterministic, so the
+    /// `Signature-Agent` sent as a single quoted string rather than a dictionary. Ed25519 is deterministic, so the
     /// signature must match byte for byte.
     #[test]
     fn request_signature_matches_the_draft_test_vector() {
@@ -623,32 +665,81 @@ mod tests {
     }
 
     #[test]
-    fn base_url_must_be_https_unless_local() {
+    fn base_url_must_be_public_https_without_credentials() {
         let keys = || parse_keys(RFC_KEY).unwrap();
         let url = |u: &str| Url::parse(u).unwrap();
+        let err = |u: &str, local: bool| BotAuth::new(keys(), &url(u), local).err();
         assert_eq!(
-            BotAuth::new(keys(), &url("http://codoseo.example/")).err(),
+            err("http://codoseo.example/", true),
             Some(KeyError::NotHttps)
         );
-        let local = BotAuth::new(keys(), &url("http://localhost:8080/")).unwrap();
+        assert_eq!(
+            err("http://codoseo.example/", false),
+            Some(KeyError::NotHttps)
+        );
+        for local in [
+            "http://localhost:8080/",
+            "https://localhost/",
+            "http://127.0.0.1:8080/",
+            "http://127.1.2.3/",
+            "http://[::1]:8080/",
+            "http://app.localhost/",
+        ] {
+            assert_eq!(err(local, false), Some(KeyError::LocalInCloud), "{local}");
+            assert!(err(local, true).is_none(), "{local}");
+        }
+        for creds in [
+            "https://user@codoseo.example/",
+            "https://user:pw@codoseo.example/",
+        ] {
+            assert_eq!(err(creds, true), Some(KeyError::Credentials), "{creds}");
+        }
+        let msg = KeyError::Credentials.to_string();
+        assert!(!msg.contains("pw"), "{msg}");
+        let local = BotAuth::new(keys(), &url("http://localhost:8080/"), true).unwrap();
         assert_eq!(
             local.directory_url(),
             "http://localhost:8080/.well-known/http-message-signatures-directory"
         );
-        let cloud = BotAuth::new(keys(), &url("https://codoseo.example/app?x#y")).unwrap();
+        let cloud = BotAuth::new(keys(), &url("https://codoseo.example/app?x#y"), false).unwrap();
         assert_eq!(
             cloud.directory_url(),
             "https://codoseo.example/.well-known/http-message-signatures-directory"
         );
+        let base = url("https://codoseo.example/");
         assert!(
-            BotAuth::from_env_value(Some("  "), &url("https://codoseo.example/"))
+            BotAuth::from_env_value(Some("  "), &base, false)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            BotAuth::from_env_value(None, &url("https://codoseo.example/"))
+            BotAuth::from_env_value(None, &base, false)
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn only_https_requests_are_signed() {
+        let auth = BotAuth::new(
+            parse_keys(RFC_KEY).unwrap(),
+            &Url::parse("https://codoseo.example/").unwrap(),
+            false,
+        )
+        .unwrap();
+        let at = |u: &str| auth.sign_request(&Url::parse(u).unwrap(), SystemTime::now());
+        assert!(at("https://example.com/").is_some());
+        assert!(at("https://example.com:8443/a?b").is_some());
+        assert!(at("http://example.com/").is_none());
+        assert!(at("http://example.com:443/").is_none());
+        let tests = auth.signing_plain_http_for_tests();
+        assert!(
+            tests
+                .sign_request(
+                    &Url::parse("http://127.0.0.1:3000/").unwrap(),
+                    SystemTime::now()
+                )
+                .is_some()
         );
     }
 
@@ -657,6 +748,7 @@ mod tests {
         let auth = BotAuth::new(
             parse_keys(RFC_KEY).unwrap(),
             &Url::parse("https://codoseo.example/").unwrap(),
+            false,
         )
         .unwrap();
         let shown = format!("{auth:?} {:?}", auth.signing_key());

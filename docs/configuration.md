@@ -104,7 +104,7 @@ Off unless `CODOSEO_BOT_SIGNING_KEY` is set. Set it on the web app and the worke
 
 | Variable | Default | Roles | Meaning |
 |---|---|---|---|
-| `CODOSEO_BOT_SIGNING_KEY` | none | web, worker | One or more Ed25519 private keys (PKCS#8, base64 DER or PEM), comma separated, at most 4. The first signs every request sent as CodoSEObot; all are published at `/.well-known/http-message-signatures-directory`. Needs an https `BASE_URL`. A malformed value stops the process at startup. Keep it secret. |
+| `CODOSEO_BOT_SIGNING_KEY` | none | web, worker | One or more Ed25519 private keys (PKCS#8, base64 DER or PEM), comma separated, at most 4. The first signs every request sent as CodoSEObot; all are published at `/.well-known/http-message-signatures-directory`. Needs a public https `BASE_URL` without a username or password (self-hosted, localhost is accepted for a trial). Only https requests are signed. Empty means off; a malformed value stops that container at startup. Check a key first with `codoseo bot-key check`. Keep it secret. |
 
 ## Rendered JavaScript sample
 

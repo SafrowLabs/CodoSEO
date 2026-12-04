@@ -401,12 +401,7 @@ impl Config {
 
         // Read through the raw lookup: a PEM key spans lines, and only its own parser decides
         // what blank means.
-        let bot_auth = BotAuth::from_env_value(lookup(botauth::ENV_VAR).as_deref(), &base_url)
-            .map_err(|e| ConfigError::Invalid {
-                name: botauth::ENV_VAR,
-                reason: e.to_string(),
-            })?
-            .map(Arc::new);
+        let bot_auth = bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, mode)?;
 
         Ok(Config {
             mode,
@@ -454,10 +449,38 @@ impl Config {
         self.base_url.origin().ascii_serialization()
     }
 
+    /// Points the app at `base_url` (the `--bind` address when `BASE_URL` is unset), rebuilding
+    /// the Web Bot Auth keys from `CODOSEO_BOT_SIGNING_KEY` so their directory URL follows.
+    pub fn rebase(
+        &mut self,
+        base_url: Url,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<(), ConfigError> {
+        self.bot_auth = bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, self.mode)?;
+        self.base_url = base_url;
+        Ok(())
+    }
+
     /// A config for tests and local tools: self-hosted, `http://localhost:8080`.
     pub fn for_tests() -> Config {
         Config::from_lookup(|_| None).expect("defaults are valid")
     }
+}
+
+/// The Web Bot Auth keys in `value` (`CODOSEO_BOT_SIGNING_KEY`), published under `base_url`.
+/// Unset or blank is off. In the cloud the address must be public https; self-hosted, a
+/// localhost address is accepted for a local trial.
+fn bot_auth_from(
+    value: Option<&str>,
+    base_url: &Url,
+    mode: Mode,
+) -> Result<Option<Arc<BotAuth>>, ConfigError> {
+    BotAuth::from_env_value(value, base_url, mode != Mode::Cloud)
+        .map(|a| a.map(Arc::new))
+        .map_err(|e| ConfigError::Invalid {
+            name: botauth::ENV_VAR,
+            reason: e.to_string(),
+        })
 }
 
 /// A whole number of at least 0 from `name`, or `default` when it isn't set.

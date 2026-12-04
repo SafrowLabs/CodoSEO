@@ -122,9 +122,10 @@ async fn without_a_key_the_directory_is_404_and_the_bot_page_says_unsigned() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(
         page.body
-            .contains("Requests from this installation are not signed")
+            .contains("CodoSEObot's requests are not signed yet")
     );
     assert!(!page.body.contains("Signature-Agent"));
+    assert!(!page.body.contains("did not come from the CodoSEO service"));
 }
 
 #[tokio::test]
@@ -145,11 +146,17 @@ async fn the_directory_publishes_the_key_with_its_own_signature() {
             .contains("https://codoseo.com/.well-known/http-message-signatures-directory")
     );
     assert!(page.body.contains(&verified[0]));
-    assert!(
-        !page
-            .body
-            .contains("Requests from this installation are not signed")
-    );
+    assert!(!page.body.contains("are not signed yet"));
+    // Every unsigned request that carries the name is listed, and unsigned is not called fake.
+    for needle in [
+        "Only requests over https are signed",
+        "the AI access check's comparison request as CodoSEObot",
+        "the requests the headless browser makes while it renders a page",
+        "the search engine look-alikes",
+        "Don't treat every unsigned CodoSEObot request as fake",
+    ] {
+        assert!(page.body.contains(needle), "{needle}");
+    }
     // HEAD answers too, for verifiers that check before fetching.
     let head = app
         .send(
@@ -212,6 +219,51 @@ fn a_malformed_key_stops_startup_and_is_never_echoed() {
     .err()
     .unwrap();
     assert!(err.to_string().contains("https"), "{err}");
+}
+
+#[test]
+fn the_cloud_needs_a_public_https_address_without_credentials() {
+    let key = new_key();
+    for (base, mode, ok) in [
+        ("https://codoseo.com", "cloud", true),
+        ("http://localhost:8080", "cloud", false),
+        ("https://127.0.0.1", "cloud", false),
+        ("https://user:pw@codoseo.com", "cloud", false),
+        ("http://localhost:8080", "selfhost", true),
+        ("https://user:pw@codoseo.example", "selfhost", false),
+    ] {
+        let got = Config::from_lookup(|k| match k {
+            "CODOSEO_MODE" => Some(mode.into()),
+            "BASE_URL" => Some(base.into()),
+            "SECRET_KEY" => Some("test-secret".into()),
+            "SMTP_URL" => Some("smtp://127.0.0.1:2525".into()),
+            "CODOSEO_BOT_SIGNING_KEY" => Some(key.clone()),
+            _ => None,
+        });
+        assert_eq!(got.is_ok(), ok, "{base} in {mode}");
+        if let Err(e) = got {
+            assert!(!e.to_string().contains("pw"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn rebasing_moves_the_key_directory_with_the_address() {
+    let key = new_key();
+    let lookup = |k: &str| (k == "CODOSEO_BOT_SIGNING_KEY").then(|| key.clone());
+    let mut config = Config::from_lookup(lookup).unwrap();
+    assert_eq!(
+        config.bot_auth.as_ref().unwrap().directory_url(),
+        "http://localhost:8080/.well-known/http-message-signatures-directory"
+    );
+    config
+        .rebase(url::Url::parse("http://localhost:9191").unwrap(), lookup)
+        .unwrap();
+    assert_eq!(config.base_url.as_str(), "http://localhost:9191/");
+    assert_eq!(
+        config.bot_auth.as_ref().unwrap().directory_url(),
+        "http://localhost:9191/.well-known/http-message-signatures-directory"
+    );
 }
 
 #[test]

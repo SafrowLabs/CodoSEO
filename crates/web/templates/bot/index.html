@@ -56,19 +56,20 @@
 
   <h2 id="verify">How to verify a request really is CodoSEObot</h2>
   {% if let Some(dir) = directory_url %}
-  <p>A user agent is easy to copy, so the CodoSEO service signs its requests with Web Bot Auth: HTTP Message Signatures (RFC 9421) for bots. A signed request carries three extra headers:</p>
+  <p>A user agent is easy to copy, so the CodoSEO service signs most of its requests with Web Bot Auth: HTTP Message Signatures (RFC 9421) for bots. A signed request carries three extra headers:</p>
   <pre>Signature-Agent: "{{ dir }}"
 Signature-Input: sig1=("@authority" "signature-agent");created=…;keyid="…";alg="ed25519";expires=…;nonce="…";tag="web-bot-auth"
 Signature: sig1=:…:</pre>
   <ul>
-    <li>The signature is Ed25519 and covers the host the request was sent to and the <code>Signature-Agent</code> header. It is valid for one minute after <code>created</code>.</li>
+    <li>The signature is Ed25519 and covers the host the request was sent to and the <code>Signature-Agent</code> header. It is valid for one minute after <code>created</code>. Only requests over https are signed: a plain http request never carries a signature.</li>
     <li>The public keys are published as a JSON Web Key Set at <a href="{{ dir }}"><code>{{ dir }}</code></a>, with a signature from each key over the response. <code>keyid</code> is the key's JWK thumbprint{% if let Some(current) = keyids.first() %}; the current one is <code>{{ current }}</code>{% endif %}.</li>
-    <li>Signed: the requests CodoSEObot sends as itself, with the user agent above or one of the browser-like ones that end in <code>CodoSEObot/1.0</code>. That covers crawls, robots.txt and sitemaps, link checks, <code>/llms.txt</code>, ownership checks and the rendered sample's first fetch. Not signed: the search engine look-alikes, the AI access check, and the requests the headless browser makes while it renders a page.</li>
+    <li>Signed: crawls, robots.txt and sitemaps, link checks, <code>/llms.txt</code>, ownership checks and the rendered sample's first fetch, sent over https with the user agent above or one of the browser-like ones that end in <code>CodoSEObot/1.0</code>.</li>
+    <li>Also sent by the CodoSEO service with the CodoSEObot name, but not signed: the AI access check's comparison request as CodoSEObot (and its requests with other bots' user agents, below), the requests the headless browser makes while it renders a page, the search engine look-alikes a site's owner can pick for their own site, and anything sent over plain http.</li>
     <li>Many CDNs and bot managers check these signatures for you. To check one yourself, any RFC 9421 library with Ed25519 works: fetch the key set, take the key whose thumbprint is the <code>keyid</code>, rebuild the signature base and verify it.</li>
   </ul>
-  <p>A request that claims to be CodoSEObot without a valid signature did not come from the CodoSEO service. CodoSEO is open source, so it may come from someone running their own copy or the command line tool: those call themselves CodoSEObot too, run from their own machines, and are not signed with these keys.</p>
+  <p>So allow CodoSEObot by its name, and where your tools can check signatures, use a valid signature as the stronger check for the requests that are signed. Don't treat every unsigned CodoSEObot request as fake: the unsigned ones listed above are ours, and blocking them would quietly break checks a site's owner asked for. CodoSEO is also open source, so someone running their own copy or the command line tool may send CodoSEObot too, from their own machines and never signed with these keys.</p>
   {% else %}
-  <p>Requests from this installation are not signed. The hosted CodoSEO service signs its requests with Web Bot Auth (HTTP Message Signatures for bots) and publishes its public keys on its own site.</p>
+  <p>CodoSEObot's requests are not signed yet. Signing them with Web Bot Auth (HTTP Message Signatures for bots, RFC 9421), with the public keys published on this site, is on its way, so that a request can be checked cryptographically. Until then, recognise CodoSEObot by its name: match on <code>CodoSEObot</code> in the user agent{% if ip.is_some() %}, or on the address above{% endif %}.</p>
   {% endif %}
 
   <h2 id="robots">Slow it down or block it</h2>
@@ -98,7 +99,7 @@ Disallow: /</pre>
     <button type="button" class="btn btn-sm" data-copy="User-agent: CodoSEObot
 Disallow: /" aria-label="Copy the rule that blocks CodoSEObot"><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
   </div>
-  <p>If your firewall or bot protection stops CodoSEObot and you want audits to work, allow requests whose user agent contains <code>CodoSEObot</code>{% if directory_url.is_some() %}, or better, requests with a valid CodoSEObot signature{% endif %}{% if ip.is_some() %}, or the address above{% endif %}.</p>
+  <p>If your firewall or bot protection stops CodoSEObot and you want audits to work, allow requests whose user agent contains <code>CodoSEObot</code>{% if ip.is_some() %}, or the address above{% endif %}.{% if directory_url.is_some() %} Where your tools check Web Bot Auth, a valid CodoSEObot signature is the stronger check for the requests that are signed (see above).{% endif %}</p>
 
   <h2 id="ai-check">The AI access check</h2>
   <p>CodoSEO tells site owners whether AI search bots can reach their pages. robots.txt is only half the answer: a firewall or CDN can turn a bot away even when robots.txt lets it in. So after a crawl of a monitored site, CodoSEO may fetch up to {{ probe_pages }} of the pages it just crawled again, using the documented user agents of AI search and user-triggered bots{% if !probe_bots.is_empty() %} ({{ probe_bots.join(", ") }}){% endif %}, and once more as CodoSEObot to compare.</p>
@@ -108,7 +109,7 @@ Disallow: /" aria-label="Copy the rule that blocks CodoSEObot"><svg class="icon"
     <li>Requests go one at a time, at least half a second apart, or further apart when robots.txt sets a <code>Crawl-delay</code> (up to 10 seconds).</li>
     <li>It only runs for sites monitored in an account, never for the instant audits anyone can start from the home page.</li>
   </ul>
-  <p>To turn it off: the site's owner can untick <strong>Run synthetic fetch checks</strong> on the AI access screen of their CodoSEO account. As a site operator, blocking <code>CodoSEObot</code> in robots.txt (above) stops both the crawls and this check.</p>
+  <p>To turn it off: the site's owner can untick <strong>Run fetch checks</strong> in the <strong>Fetch checks</strong> section of the <strong>Site policy</strong> page in their CodoSEO account. As a site operator, blocking <code>CodoSEObot</code> in robots.txt (above) stops both the crawls and this check.</p>
 
   <h2 id="contact">Contact us about the bot</h2>
   <p>Write to <a href="mailto:{{ contact }}">{{ contact }}</a> with your domain and, if you can, the time and the paths of the requests you saw. CodoSEO is open source: you can also open an issue on <a href="https://github.com/SafrowLabs/CodoSEO/issues">GitHub</a>, or read exactly what the crawler does.</p>

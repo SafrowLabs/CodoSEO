@@ -120,6 +120,7 @@ codoseo diff baseline.json audit.json
 | `codoseo check <URL>` | Inspect one page: fields, raw HTML content, redirect chain, page-level issues |
 | `codoseo robots <URL>` | Show the site's `robots.txt`, test whether CodoSEObot may fetch a path and what it says to each AI bot |
 | `codoseo bots` | List the AI crawlers, fetchers and control tokens CodoSEO knows (`--format json` prints the public registry file) |
+| `codoseo bot-key check` | Check a Web Bot Auth signing key before setting `CODOSEO_BOT_SIGNING_KEY`: prints its key id and public JWK, never the private key ([docs/web-bot-auth.md](docs/web-bot-auth.md)) |
 | `codoseo probe <URL>` | Synthetic check: fetch one page as each AI search and user-triggered bot with its documented user agent and compare with CodoSEObot (`--bots` for a subset; `crawl --probes` does it for up to 5 pages) |
 | `codoseo llms-txt <URL>` | Fetch the site's `/llms.txt` and check it against the llmstxt.org format and Lighthouse's audit (`--format table\|json\|markdown`). Informational, never scored; exits 2 if robots.txt disallows it |
 | `codoseo redirects <URL>` | Follow a URL's redirect chain hop by hop |

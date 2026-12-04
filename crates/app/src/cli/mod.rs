@@ -1,6 +1,7 @@
 //! Argument definitions and dispatch.
 
 mod all;
+mod bot_key;
 mod bots;
 mod check;
 mod check_list;
@@ -91,6 +92,9 @@ enum Command {
     Robots(robots::RobotsArgs),
     /// List the AI crawlers, fetchers and control tokens CodoSEO knows
     Bots(bots::BotsArgs),
+    /// Check a Web Bot Auth signing key before setting it (CODOSEO_BOT_SIGNING_KEY)
+    #[command(name = "bot-key")]
+    BotKey(bot_key::BotKeyArgs),
     /// Fetch one page as each AI search and user-triggered bot and compare with CodoSEObot (synthetic)
     Probe(probe::ProbeArgs),
     /// Fetch a site's /llms.txt and check its format and links (informational, not scored)
@@ -130,6 +134,7 @@ pub async fn run(cli: Cli) -> Outcome {
         Command::Check(args) => check::run(args).await,
         Command::Robots(args) => robots::run(args).await,
         Command::Bots(args) => bots::run(args),
+        Command::BotKey(args) => bot_key::run(args),
         Command::Probe(args) => probe::run(args).await,
         Command::LlmsTxt(args) => llms::run(args).await,
         Command::Redirects(args) => redirects::run(args).await,

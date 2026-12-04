@@ -55,14 +55,19 @@ pub fn install_bot_auth(config: &Config) {
 pub fn prepare(bind: Option<SocketAddr>) -> Result<AppState, CliError> {
     let mut config = Config::from_env().map_err(|e| CliError::msg(e.to_string()))?;
     warn_if_dev_secret_key();
-    install_bot_auth(&config);
     if let Some(bind) = bind {
         config.bind = bind;
         if std::env::var("BASE_URL").is_err() {
-            config.base_url = url::Url::parse(&format!("http://localhost:{}", bind.port()))
+            let base = url::Url::parse(&format!("http://localhost:{}", bind.port()))
                 .expect("localhost url is valid");
+            // The key directory moves with the address.
+            config
+                .rebase(base, |k| std::env::var(k).ok())
+                .map_err(|e| CliError::msg(e.to_string()))?;
         }
     }
+    // After any change to the address, so requests name the directory actually served.
+    install_bot_auth(&config);
     let database_url =
         std::env::var("DATABASE_URL").map_err(|_| CliError::msg("DATABASE_URL is not set"))?;
     let pool = codoseo_web::state::lazy_pool(&database_url)
