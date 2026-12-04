@@ -11,7 +11,7 @@ use crate::worker::{
     requeue_stale_sweep, worker_loop,
 };
 
-use super::web::{mailer_for, start_metrics, warn_if_dev_secret_key};
+use super::web::{install_bot_auth, mailer_for, start_metrics, warn_if_dev_secret_key};
 use super::{CliError, EXIT_OK, Outcome};
 
 #[derive(Debug, Args)]
@@ -28,6 +28,7 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
     // SECRET_KEY and BASE_URL are required in the cloud; elsewhere the dev defaults apply.
     let config = codoseo_web::Config::from_env().map_err(|e| CliError::msg(e.to_string()))?;
     warn_if_dev_secret_key();
+    install_bot_auth(&config);
     let jobs = JobContext::from_config(pool.clone(), mailer_for(&config)?, &config);
 
     let crawl_queue = CrawlQueue::new(pool.clone());

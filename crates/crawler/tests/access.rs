@@ -195,7 +195,7 @@ async fn the_user_agent_choice_reaches_the_site_only() {
         .html("/b", "B", &[])
         .start()
         .await;
-    let preset = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) (compatible; CodoSEObot/0.1; +https://codoseo.com/bot)";
+    let preset = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) CodoSEObot/1.0 (+https://codoseo.com/bot)";
     let access = Access {
         user_agent: Some(preset.to_owned()),
         ..Access::default()

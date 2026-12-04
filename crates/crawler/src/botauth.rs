@@ -251,12 +251,7 @@ impl BotAuth {
     }
 
     /// [`BotAuth::sign_request`] with the time and nonce given, for tests and test vectors.
-    pub fn sign_request_with(
-        &self,
-        url: &Url,
-        created: u64,
-        nonce: &str,
-    ) -> Option<SignedHeaders> {
+    pub fn sign_request_with(&self, url: &Url, created: u64, nonce: &str) -> Option<SignedHeaders> {
         let authority = authority(url)?;
         let key = self.signing_key();
         let agent = signature_agent_field(&self.directory_url);
@@ -591,9 +586,8 @@ mod tests {
         let both = parse_keys(&format!("{RFC_KEY}, {other}")).unwrap();
         assert_eq!(both.len(), 2);
         assert_eq!(both[0].keyid(), RFC_KEYID);
-        let two_pems = format!(
-            "{pem}-----BEGIN PRIVATE KEY-----\n{other}\n-----END PRIVATE KEY-----\n"
-        );
+        let two_pems =
+            format!("{pem}-----BEGIN PRIVATE KEY-----\n{other}\n-----END PRIVATE KEY-----\n");
         assert_eq!(parse_keys(&two_pems).unwrap().len(), 2);
     }
 
@@ -617,7 +611,9 @@ mod tests {
             (&format!("{RFC_KEY},{RFC_KEY}"), KeyError::Duplicate(2)),
         ];
         for (value, want) in cases {
-            let got = parse_keys(value).err().unwrap_or_else(|| panic!("{value:?} parsed"));
+            let got = parse_keys(value)
+                .err()
+                .unwrap_or_else(|| panic!("{value:?} parsed"));
             assert_eq!(got, want, "{value:?}");
             let msg = got.to_string();
             assert!(!msg.contains(secretish) && !msg.contains("MC4C"), "{msg}");
@@ -683,8 +679,12 @@ mod tests {
     fn the_user_agents_that_sign() {
         let ua = |c: UserAgentChoice| c.user_agent();
         assert!(signs_user_agent(codoseo_core::crawl::USER_AGENT.as_bytes()));
-        assert!(signs_user_agent(ua(UserAgentChoice::ChromeDesktop).as_bytes()));
-        assert!(signs_user_agent(ua(UserAgentChoice::ChromeMobile).as_bytes()));
+        assert!(signs_user_agent(
+            ua(UserAgentChoice::ChromeDesktop).as_bytes()
+        ));
+        assert!(signs_user_agent(
+            ua(UserAgentChoice::ChromeMobile).as_bytes()
+        ));
         assert!(!signs_user_agent(ua(UserAgentChoice::Googlebot).as_bytes()));
         assert!(!signs_user_agent(
             ua(UserAgentChoice::GooglebotSmartphone).as_bytes()

@@ -888,7 +888,7 @@ async fn probes_reach_a_site_behind_a_password_with_its_credentials_only() {
             headers: Vec::new(),
         },
         // The site's preset never replaces a bot's own user agent.
-        user_agent: Some("Preset (compatible; CodoSEObot/0.1)".into()),
+        user_agent: Some("Preset CodoSEObot/1.0".into()),
         ..Access::default()
     };
     let mut cfg = config(&site, &["/"], vec![bot(OAI)]);

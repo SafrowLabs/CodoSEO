@@ -80,6 +80,12 @@
 .prose .lg-summary ul { margin-bottom: 0; }
 .prose h3 { font-size: 15.5px; font-weight: 600; margin: 20px 0 6px; color: var(--ink); }
 .prose strong { color: var(--ink); font-weight: 600; }
+.bot-toc { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 4px 0 8px; font-size: 14px; }
+.bot-snip { position: relative; margin-bottom: 12px; }
+.bot-snip pre { margin-bottom: 0; padding-right: 92px; }
+.bot-snip .btn { position: absolute; top: 7px; right: 7px; }
+.bot-snip .icon { width: 14px; height: 14px; }
+.bot-uas code { display: inline-block; }
 
 /* The small footer on the public pages: the legal links and how to reach us. */
 .l-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding-top: 22px; padding-bottom: 40px; border-top: 1px solid var(--line); font-size: 13px; color: var(--faint-2); }

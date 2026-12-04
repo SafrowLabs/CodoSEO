@@ -512,7 +512,7 @@ The score is 0–100 and reads only the SEO checks: the 114 standard ones and th
 
 ## Crawler behaviour
 
-CodoSEO identifies itself as `CodoSEObot/0.1 (+https://codoseo.com/bot)`. It:
+CodoSEO identifies itself as `Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)` (before December 2026 it sent `CodoSEObot/0.1 (+https://codoseo.com/bot)`; robots.txt groups and rules that match on `CodoSEObot` cover both). It:
 
 - Fetches and obeys `robots.txt` before starting the crawl (unless you pass `--ignore-robots` for a site you own; the hosted app offers the same only on a site you have verified)
 - Respects the `Crawl-delay` directive
@@ -520,6 +520,8 @@ CodoSEO identifies itself as `CodoSEObot/0.1 (+https://codoseo.com/bot)`. It:
 - Refuses to crawl private/internal IP ranges (SSRF protection)
 - Caps HTML bodies at 5 MB and does not download non-HTML resources
 - Writes crawl progress to stderr, only when stderr is a terminal
+
+The hosted service also signs its requests with [Web Bot Auth](docs/web-bot-auth.md) so sites can verify them; the CLI never signs, and a self-hosted install signs only with a key its operator sets up.
 
 ---
 

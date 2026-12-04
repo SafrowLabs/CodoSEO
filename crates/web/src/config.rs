@@ -1,8 +1,10 @@
 //! Web configuration, read from the environment (spec section 11).
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use codoseo_core::plan::Plan;
+use codoseo_crawler::botauth::{self, BotAuth};
 use url::Url;
 
 /// `CODOSEO_MODE`: self-hosted (the default) or the codoseo.com cloud.
@@ -185,6 +187,10 @@ pub struct Config {
     /// The rendered JavaScript sample is on (`CODOSEO_RENDER_CDP_URL` is set, as the worker
     /// reads it). Off, the audit shows nothing of it and reads none of its tables.
     pub render: bool,
+    /// Web Bot Auth: the keys in `CODOSEO_BOT_SIGNING_KEY` that sign CodoSEObot's requests and
+    /// are published at `/.well-known/http-message-signatures-directory`. `None` (unset) signs
+    /// nothing and the directory answers 404. A malformed key stops the process at startup.
+    pub bot_auth: Option<Arc<BotAuth>>,
 }
 
 /// The most pages `CODOSEO_PROBE_URLS` may ask for (the worker clamps to it too).
@@ -241,6 +247,7 @@ impl std::fmt::Debug for Config {
             .field("mcp", &self.mcp)
             .field("probe_urls", &self.probe_urls)
             .field("render", &self.render)
+            .field("bot_auth", &self.bot_auth)
             .finish()
     }
 }
@@ -392,6 +399,15 @@ impl Config {
                 .collect(),
         };
 
+        // Read through the raw lookup: a PEM key spans lines, and only its own parser decides
+        // what blank means.
+        let bot_auth = BotAuth::from_env_value(lookup(botauth::ENV_VAR).as_deref(), &base_url)
+            .map_err(|e| ConfigError::Invalid {
+                name: botauth::ENV_VAR,
+                reason: e.to_string(),
+            })?
+            .map(Arc::new);
+
         Ok(Config {
             mode,
             base_url,
@@ -415,6 +431,7 @@ impl Config {
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .map(|n| n.min(u32::from(MAX_PROBE_URLS)) as u8),
             render: get("CODOSEO_RENDER_CDP_URL").is_some_and(|v| !v.trim().is_empty()),
+            bot_auth,
         })
     }
 

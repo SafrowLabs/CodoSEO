@@ -941,7 +941,11 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
     let res = app.get("/bot", None).await;
     assert_eq!(res.status, StatusCode::OK);
     for needle in [
-        "CodoSEObot/0.1",
+        "Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)",
+        "older lines in your logs may show <code>CodoSEObot/0.1</code>",
+        "Crawl-delay: 5",
+        "contact@codoseo.com",
+        "Requests from this installation are not signed",
         "robots.txt",
         "203.0.113.7",
         "5 requests per second",

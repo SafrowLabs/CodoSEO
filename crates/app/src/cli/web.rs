@@ -33,11 +33,29 @@ pub fn warn_if_dev_secret_key() {
     }
 }
 
+/// Makes the Web Bot Auth keys in `config` (if any) sign every request this process sends as
+/// CodoSEObot. Only the key ids are logged.
+pub fn install_bot_auth(config: &Config) {
+    codoseo_crawler::botauth::install(config.bot_auth.clone());
+    match &config.bot_auth {
+        Some(auth) => tracing::info!(
+            keyids = ?auth.keyids(),
+            directory = %auth.directory_url(),
+            "Web Bot Auth: requests sent as CodoSEObot are signed"
+        ),
+        None => tracing::info!(
+            "Web Bot Auth: off ({} is not set); requests are not signed",
+            codoseo_crawler::botauth::ENV_VAR
+        ),
+    }
+}
+
 /// Reads the web configuration and opens a lazy pool, so the web role starts (and serves its
 /// 503 page) even while Postgres is down.
 pub fn prepare(bind: Option<SocketAddr>) -> Result<AppState, CliError> {
     let mut config = Config::from_env().map_err(|e| CliError::msg(e.to_string()))?;
     warn_if_dev_secret_key();
+    install_bot_auth(&config);
     if let Some(bind) = bind {
         config.bind = bind;
         if std::env::var("BASE_URL").is_err() {

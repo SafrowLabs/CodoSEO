@@ -8,7 +8,14 @@ use url::Url;
 use crate::access::Access;
 use crate::crawl_settings::CrawlSettings;
 
-pub const USER_AGENT: &str = "CodoSEObot/0.1 (+https://codoseo.com/bot)";
+/// The robots.txt product token: what `User-agent:` lines and site rules match on. It never
+/// changes; the version and the rest of [`USER_AGENT`] may.
+pub const BOT_NAME: &str = "CodoSEObot";
+
+/// What CodoSEObot sends as `User-Agent`, in the conventional crawler form. Before December 2026
+/// it was `CodoSEObot/0.1 (+https://codoseo.com/bot)`; anything matching on [`BOT_NAME`] sees
+/// no difference.
+pub const USER_AGENT: &str = "Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)";
 
 /// The `From` header (RFC 9110 §10.1.2) on every synthetic AI fetch probe and its baseline, so a
 /// site owner who sees a bot's user agent from our address can reach us.

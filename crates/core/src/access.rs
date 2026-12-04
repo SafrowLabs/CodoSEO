@@ -37,8 +37,10 @@ pub const MAX_AUTH_LEN: usize = 256;
 /// Longest user agent the CLI accepts.
 pub const MAX_USER_AGENT: usize = 512;
 
-/// The token appended to every preset user agent, so a request can be traced back to us.
-pub const BOT_TOKEN: &str = "(compatible; CodoSEObot/0.1; +https://codoseo.com/bot)";
+/// What every preset user agent ends with, so a request can be traced back to us: the product
+/// token and the bot page, without a second `(compatible; …)` clause after the one a search
+/// engine preset already has.
+pub const BOT_TOKEN: &str = "CodoSEObot/1.0 (+https://codoseo.com/bot)";
 
 /// A credential: never printed by `Debug`, never serialized.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -733,14 +735,14 @@ mod tests {
         for c in UserAgentChoice::ALL {
             assert_eq!(UserAgentChoice::from_slug(c.slug()), Some(c));
             let ua = c.user_agent();
-            assert!(ua.contains("CodoSEObot/0.1"), "{ua}");
+            assert!(ua.contains("CodoSEObot/1.0"), "{ua}");
             assert!(user_agent_problem(&ua).is_none(), "{ua}");
         }
         assert_eq!(UserAgentChoice::Codoseobot.override_string(), None);
         assert!(
             UserAgentChoice::Googlebot
                 .user_agent()
-                .ends_with("(compatible; CodoSEObot/0.1; +https://codoseo.com/bot)")
+                .ends_with(" CodoSEObot/1.0 (+https://codoseo.com/bot)")
         );
         assert_eq!(UserAgentChoice::from_slug("anything"), None);
     }

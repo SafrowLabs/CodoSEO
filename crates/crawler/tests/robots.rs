@@ -202,6 +202,30 @@ fn our_groups_are_chosen_once_not_on_every_url() {
     );
 }
 
+/// Groups match on the product token, whatever version a line names and whatever the full
+/// `User-Agent` header looks like: the old and new versions, and the token alone.
+#[test]
+fn groups_match_the_token_whatever_the_version() {
+    for line in [
+        "CodoSEObot",
+        "codoseobot",
+        "CodoSEObot/0.1",
+        "CodoSEObot/1.0",
+    ] {
+        let body = format!("User-agent: *\nAllow: /\n\nUser-agent: {line}\nDisallow: /\n");
+        let r = RobotsRules::parse(body.as_bytes(), codoseo_crawler::robots::ROBOTS_AGENT);
+        assert!(!r.allowed("/anything"), "{line}");
+    }
+    let r = RobotsRules::parse(
+        b"User-agent: Mozilla\nDisallow: /\n",
+        codoseo_crawler::robots::ROBOTS_AGENT,
+    );
+    assert!(
+        r.allowed("/anything"),
+        "a group for Mozilla is not a group for CodoSEObot"
+    );
+}
+
 #[test]
 fn versioned_agent_lines_match_our_product_token() {
     let r = RobotsRules::parse(
