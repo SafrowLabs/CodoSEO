@@ -1888,7 +1888,8 @@ async fn a_crawl_cut_off_by_a_clean_shutdown_goes_back_to_the_queue_uncounted() 
                 DEFAULT_MEMORY_BUDGET,
                 AddressPolicy::AllowPrivate,
                 WorkerSettings {
-                    shutdown_grace: std::time::Duration::from_millis(300),
+                    // The smallest budget: a crawl still fetching pages gets 1 s.
+                    stop_budget: std::time::Duration::from_secs(6),
                     ..fast_probes()
                 },
                 shutdown,
@@ -2011,4 +2012,110 @@ async fn a_finalize_longer_than_the_stale_window_is_not_taken_for_a_dead_worker(
             .await
             .unwrap();
     assert_eq!((status.as_str(), requeues), ("done", 0));
+}
+
+/// Runs a crawl of a two-page site whose finalize sleeps `finalize_secs` before its first page
+/// row, shuts the worker down (as a deploy does) while finalize sleeps, and returns the crawl's
+/// status and stale requeue count once the worker has stopped, with how long that took.
+async fn shut_down_during_finalize(
+    stop_budget_secs: u64,
+    finalize_secs: u64,
+) -> (String, i16, std::time::Duration) {
+    let db = TestDb::new().await;
+    let site = SiteBuilder::new()
+        .html("/", "Home", &["/a"])
+        .html("/a", "A", &[])
+        .start()
+        .await;
+    let site_id = seed_owned_site(&db, site.url("/").as_str(), "pro").await;
+    let id = CrawlQueue::new(db.pool.clone())
+        .enqueue(site_id, "example.test", CrawlTrigger::Manual, 2, None, None)
+        .await
+        .unwrap();
+    sqlx::query(&format!(
+        "CREATE FUNCTION slow_finalize() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN PERFORM pg_sleep({finalize_secs}); RETURN NULL; END $$"
+    ))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER slow_finalize BEFORE INSERT ON pages \
+         FOR EACH STATEMENT EXECUTE FUNCTION slow_finalize()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let worker = {
+        let pool = db.pool.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let crawl_queue = CrawlQueue::new(pool.clone());
+            let job_queue = JobQueue::new(pool.clone());
+            codoseo::worker::worker_loop(
+                &pool,
+                &crawl_queue,
+                &job_queue,
+                "test-worker",
+                DEFAULT_MEMORY_BUDGET,
+                AddressPolicy::AllowPrivate,
+                WorkerSettings {
+                    stop_budget: std::time::Duration::from_secs(stop_budget_secs),
+                    ..fast_probes()
+                },
+                shutdown,
+            )
+            .await
+        })
+    };
+    // Wait until finalize is asleep.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let sleeping: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event = 'PgSleep')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if sleeping {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "finalize never started"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let stopped_at = std::time::Instant::now();
+    shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(30), worker)
+        .await
+        .expect("the worker stops")
+        .unwrap();
+    let took = stopped_at.elapsed();
+    let (status, requeues): (String, i16) =
+        sqlx::query_as("SELECT status::text, stale_requeues FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    (status, requeues, took)
+}
+
+#[tokio::test]
+async fn a_finalize_that_fits_in_the_stop_budget_finishes_on_shutdown() {
+    // A 10 s budget lets a crawl past its pages run 5 s; finalize needs 3.
+    let (status, requeues, took) = shut_down_during_finalize(10, 3).await;
+    assert_eq!((status.as_str(), requeues), ("done", 0));
+    assert!(took < std::time::Duration::from_secs(9), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_finalize_that_does_not_fit_is_handed_back_uncounted_within_the_budget() {
+    // A 6 s budget lets it run 1 s; finalize needs 8.
+    let (status, requeues, took) = shut_down_during_finalize(6, 8).await;
+    assert_eq!((status.as_str(), requeues), ("queued", 0));
+    assert!(took < std::time::Duration::from_secs(6), "{took:?}");
 }

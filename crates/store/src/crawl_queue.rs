@@ -55,10 +55,16 @@ impl ClaimedCrawl {
 pub const MAX_CONCURRENT_QUICK: i64 = 8;
 
 /// The stale sweep ([`CrawlQueue::requeue_stale`]) queues a crawl again after its worker died
-/// under it, and fails it the third time in a row that a run got no further than the furthest
-/// earlier run (see [`CrawlQueue::requeue_stale`] for what "further" is read from). A clean
-/// shutdown is not counted.
+/// under it, and fails it the third time in a row that a run died at the same point as the run
+/// before it (see [`CrawlQueue::requeue_stale`]). A clean shutdown is not counted.
 pub const MAX_STALE_STALLS: i16 = 3;
+
+/// A run that died with at most this many pages died at the start: a stall whatever came before.
+pub const STALL_START_PAGES: i32 = 20;
+
+/// A run that died within this many pages (or a tenth of the previous run's pages, if more) of
+/// where the previous killed run died, died at the same point.
+pub const STALL_NEAR_PAGES: i32 = 50;
 
 /// Whatever the progress, the stale sweep fails a crawl it has found without a worker this many
 /// times: a crawl restarts from its first page each time, so this bounds what a crawl can cost.
@@ -278,16 +284,19 @@ impl CrawlQueue {
     ///
     /// A worker that shuts down cleanly hands its crawl back with [`CrawlQueue::release`], so
     /// this path is left with workers that were killed hard (out of memory, a host restart) or
-    /// hung. To tell a crawl that kills its worker every time from one that was merely cut off
-    /// while it advanced, each requeue compares how far the run got with the furthest earlier
-    /// run. "How far" is `progress.pages_done`, the pages the run's own crawler had recorded at
-    /// its last heartbeat (written every 2 seconds); the progress is cleared whenever the crawl
-    /// goes back to the queue, so a run that never reported reads as 0. A run that got further
-    /// than every earlier one raises `stale_best_pages` and resets `stale_stalls`; any other run
-    /// is a stall. The [`MAX_STALE_STALLS`]th stall in a row fails the crawl with
-    /// [`STALE_REASON`], and the [`MAX_STALE_RUNS`]th requeue of any kind with
-    /// [`STALE_RUNS_REASON`]. A site can only move the count up by serving pages the crawler
-    /// records, which the page cap bounds, and the second limit bounds the rest.
+    /// hung. To tell a crawl that kills its worker at the same point every time from one that
+    /// was merely cut off somewhere, each requeue compares how far the run got with how far the
+    /// previous killed run got (`stale_last_pages`). "How far" is `progress.pages_done`, the
+    /// pages the run's own crawler had recorded at its last heartbeat (written every 2 seconds);
+    /// the progress is cleared whenever the crawl goes back to the queue, so a run that never
+    /// reported reads as 0. A run is a stall when it died at the start (at most
+    /// [`STALL_START_PAGES`] pages) or within [`STALL_NEAR_PAGES`] pages or a tenth of the
+    /// previous run's count of where the previous one died, whichever is more. Any other run
+    /// resets `stale_stalls` to 0. Either way the run's count becomes `stale_last_pages`. The
+    /// [`MAX_STALE_STALLS`]th stall in a row fails the crawl with [`STALE_REASON`], and the
+    /// [`MAX_STALE_RUNS`]th requeue of any kind with [`STALE_RUNS_REASON`], which bounds what a
+    /// crawl can cost whatever its counts. A clean hand-back ([`CrawlQueue::release`]) changes
+    /// none of this: it says nothing about where a crawl dies.
     ///
     /// Either failure is an internal one, like running out of memory budget: no "couldn't reach
     /// your site" alert, and a manual crawl stays counted, as for any failed crawl.
@@ -305,7 +314,9 @@ impl CrawlQueue {
         let moved: Vec<(Uuid, String, i32, i32)> = sqlx::query_as(
             "WITH s AS ( \
                SELECT id, COALESCE((progress->>'pages_done')::int, 0) AS pages, \
-                      COALESCE((progress->>'pages_done')::int, 0) <= stale_best_pages AS stalled, \
+                      COALESCE((progress->>'pages_done')::int, 0) <= $6 \
+                        OR abs(COALESCE((progress->>'pages_done')::int, 0) - stale_last_pages) \
+                           <= GREATEST($7, stale_last_pages / 10) AS stalled, \
                       stale_stalls + 1 >= $2 AS stalls_out, stale_requeues + 1 >= $3 AS runs_out \
                FROM crawls WHERE status = 'running' AND heartbeat_at < $1 \
                FOR UPDATE SKIP LOCKED), \
@@ -313,7 +324,7 @@ impl CrawlQueue {
              UPDATE crawls c SET \
                stale_requeues = c.stale_requeues + 1, \
                stale_stalls = CASE WHEN d.stalled THEN c.stale_stalls + 1 ELSE 0 END, \
-               stale_best_pages = GREATEST(c.stale_best_pages, d.pages), \
+               stale_last_pages = d.pages, \
                status = CASE WHEN d.fail THEN 'failed' ELSE 'queued' END::crawl_status, \
                finished_at = CASE WHEN d.fail THEN now() ELSE c.finished_at END, \
                failure_reason = CASE WHEN d.stalled AND d.stalls_out THEN $4 \
@@ -329,6 +340,8 @@ impl CrawlQueue {
         .bind(MAX_STALE_RUNS)
         .bind(STALE_REASON)
         .bind(STALE_RUNS_REASON)
+        .bind(STALL_START_PAGES)
+        .bind(STALL_NEAR_PAGES)
         .fetch_all(&self.pool)
         .await?;
         for (id, status, pages, stalls) in &moved {
@@ -398,7 +411,7 @@ impl CrawlQueue {
                heartbeat_at = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN NULL ELSE heartbeat_at END, \
                stale_requeues = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN 0 ELSE stale_requeues END, \
                stale_stalls = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN 0 ELSE stale_stalls END, \
-               stale_best_pages = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN 0 ELSE stale_best_pages END, \
+               stale_last_pages = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN 0 ELSE stale_last_pages END, \
                failure_reason = $2 \
              WHERE id = $1 AND status = 'running' AND worker_id = $3 \
              RETURNING status::text, trigger::text",

@@ -70,7 +70,7 @@ Keep `SECRET_KEY` with the backup. It encrypts stored channel secrets (webhook U
 
 `docker compose up -d` against `compose.cloud.yml` does all three in order, because `web` and `worker` depend on `migrate` completing. The `web` role does not apply migrations itself, so never start it on a new version before `migrate` has run.
 
-On shutdown (SIGTERM) the worker stops claiming work and lets the running crawl finish for up to 60 seconds. The cloud compose file sets `stop_grace_period: 75s` to leave room for that. A crawl that does not finish in time is picked up again by the stale-crawl sweep once its heartbeat is 45 seconds old.
+On shutdown (SIGTERM) the worker stops claiming work. A crawl still fetching pages is handed back to the queue within seconds and the next worker starts it again; a crawl past its pages may finish within `CODOSEO_STOP_BUDGET_SECS` (default 10; the compose files set 70 with `stop_grace_period: 75s`) and is handed back if it can't. A worker killed outright leaves its crawl to the stale-crawl sweep, which queues it again once its heartbeat is 45 seconds old; a crawl whose worker dies three times in a row at the same point (or ten times in all) fails instead of looping.
 
 ### Large databases: build the pages index first
 

@@ -102,13 +102,16 @@ services:
     # The worker budgets crawl memory as 70% of this limit, so keep it honest.
     mem_limit: 1536m
     cpus: 1.5
-    # Lets a running crawl finish its current batch on `docker stop` (the worker drains for 60 s).
+    # Time from `docker stop` to the kill. CODOSEO_STOP_BUDGET_SECS tells the worker how much of
+    # it to use: a crawl still fetching pages is handed back to the queue within seconds, one
+    # that is finalizing may finish. Keep the two in step (the budget a few seconds under).
     stop_grace_period: 75s
     expose:
       - "9090"
     environment:
       <<: *app-env
       DATABASE_URL: ${DATABASE_URL}
+      CODOSEO_STOP_BUDGET_SECS: "70"
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -65,7 +65,7 @@ package is public; if it ever goes private, log the Coolify server's Docker in t
 ### Behaviour worth knowing
 
 - **Worker memory.** The worker budgets crawl memory as 70% of its cgroup limit (it falls back to 1 GB when no limit is readable), so keep `mem_limit` accurate. A crawl whose page cap does not fit the budget is failed rather than risking an out-of-memory kill.
-- **Shutdown.** `worker` has `stop_grace_period: 75s`; on SIGTERM it stops claiming work and lets running crawls drain for up to 60 seconds, so redeploys do not cut crawls off mid-batch.
+- **Shutdown.** The service has `stop_grace_period: 75s` and `CODOSEO_STOP_BUDGET_SECS=70`. On SIGTERM the worker stops claiming work, hands a crawl that is still fetching pages back to the queue within seconds (the next container picks it up), and lets a crawl that is saving its results finish within the budget. If your stop timeout is different, set `CODOSEO_STOP_BUDGET_SECS` a few seconds under it (see [configuration.md](configuration.md)).
 - **Health.** `web` has a health check (`codoseo healthcheck`, which probes `/readyz`); `worker` has none, because it serves no HTTP. Watch the worker through metrics ([operations.md](operations.md)).
 - **Metrics.** `CODOSEO_METRICS_BIND` defaults to `0.0.0.0:9090` in this file. Scrape `web:9090` and `worker:9090` from inside the Docker network; do not publish 9090 or route the domain to it.
 - **Logs.** Cloud mode writes JSON lines to stderr; Coolify shows them in the service log.

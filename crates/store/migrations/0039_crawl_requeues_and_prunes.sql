@@ -9,14 +9,15 @@ SET LOCAL lock_timeout = '5s';
 -- What the stale sweep knows about a crawl whose worker it found gone (killed hard: out of
 -- memory, a host restart). A worker that shuts down cleanly hands its crawl back itself and is
 -- not counted here. `stale_requeues`: every time the sweep found it so. `stale_stalls`: those in
--- a row that got no further than the furthest earlier run (`stale_best_pages`, the pages its
--- heartbeat had reported). At 3 stalls, or 10 in all, the crawl fails instead of looping
+-- a row that died at the start or at the same point as the killed run before
+-- (`stale_last_pages`, the pages its heartbeat had reported). At 3 stalls, or 10 in all, the
+-- crawl fails instead of looping
 -- (`crawl_queue`). Constant defaults, so adding the columns is catalog only (ACCESS EXCLUSIVE on
 -- `crawls`, held for the length of this short transaction).
 ALTER TABLE crawls
   ADD COLUMN stale_requeues smallint NOT NULL DEFAULT 0,
   ADD COLUMN stale_stalls smallint NOT NULL DEFAULT 0,
-  ADD COLUMN stale_best_pages integer NOT NULL DEFAULT 0;
+  ADD COLUMN stale_last_pages integer NOT NULL DEFAULT 0;
 
 -- Finished crawls past a site's latest two whose per-page rows (pages, inlinks, broken targets,
 -- structured items, site files, the link graph, the rendered sample's pages) are still to be

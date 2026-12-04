@@ -19,12 +19,14 @@ services:
     image: ${CODOSEO_IMAGE:-ghcr.io/safrowlabs/codoseo}:${CODOSEO_VERSION:-latest}
     command: ["all"]
     restart: unless-stopped
-    # The worker drains running crawls for up to 60 s on SIGTERM.
+    # Time from `docker stop` to the kill; CODOSEO_STOP_BUDGET_SECS below tells the worker how
+    # much of it to use (a few seconds under). See docs/configuration.md.
     stop_grace_period: 75s
     ports:
       - "${CODOSEO_PORT:-8080}:8080"
     environment:
       CODOSEO_MODE: selfhost
+      CODOSEO_STOP_BUDGET_SECS: "70"
       DATABASE_URL: postgres://codoseo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/codoseo
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env (openssl rand -hex 32)}
       BASE_URL: ${BASE_URL:-http://localhost:${CODOSEO_PORT:-8080}}

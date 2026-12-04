@@ -953,7 +953,7 @@ async fn run_and_lose_worker_at(
 
 async fn stall_state(pool: &sqlx::PgPool, id: Uuid) -> (String, i16, i16, i32) {
     sqlx::query_as(
-        "SELECT status::text, stale_requeues, stale_stalls, stale_best_pages FROM crawls \
+        "SELECT status::text, stale_requeues, stale_stalls, stale_last_pages FROM crawls \
          WHERE id = $1",
     )
     .bind(id)
@@ -996,8 +996,94 @@ async fn a_crawl_killed_while_it_advances_is_never_failed_for_it() {
     }
 }
 
+/// A crawl lost its worker at each of `pages` in turn; its state after each.
+async fn kills(pages: &[u32]) -> Vec<(String, i16, i16, i32)> {
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "kills.example").await;
+    let id = queue
+        .enqueue(
+            site_id,
+            "kills.example",
+            CrawlTrigger::Manual,
+            2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut states = Vec::new();
+    for (i, n) in pages.iter().enumerate() {
+        run_and_lose_worker_at(&queue, &db.pool, id, &format!("w{i}"), *n).await;
+        states.push(stall_state(&db.pool, id).await);
+    }
+    states
+}
+
+fn queued(total: i16, stalls: i16, last: i32) -> (String, i16, i16, i32) {
+    ("queued".into(), total, stalls, last)
+}
+
 #[tokio::test]
-async fn a_crawl_that_keeps_dying_at_the_same_point_fails_and_progress_resets_the_count() {
+async fn kills_at_different_points_are_not_stalls() {
+    // Each run cut off somewhere else (a host restart, a deploy that could not hand back).
+    assert_eq!(
+        kills(&[8_000, 3_000, 2_000, 5_000]).await,
+        vec![
+            queued(1, 0, 8_000),
+            queued(2, 0, 3_000),
+            queued(3, 0, 2_000),
+            queued(4, 0, 5_000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn three_kills_at_the_point_of_the_kill_before_fail_the_crawl() {
+    // The first kill sets the point (nothing before it to compare with); the next three land
+    // within a tenth of the run before (here 300 pages), and the third of those fails it.
+    let states = kills(&[3_000, 3_050, 2_990, 3_010]).await;
+    assert_eq!(
+        states[..3],
+        [
+            queued(1, 0, 3_000),
+            queued(2, 1, 3_050),
+            queued(3, 2, 2_990)
+        ]
+    );
+    assert_eq!(states[3], ("failed".into(), 4, 3, 3_010));
+}
+
+#[tokio::test]
+async fn three_kills_at_the_start_fail_the_crawl() {
+    // At most 20 pages is the start, whatever came before.
+    assert_eq!(
+        kills(&[0, 15, 20]).await,
+        vec![
+            queued(1, 1, 0),
+            queued(2, 2, 15),
+            ("failed".into(), 3, 3, 20)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_kill_elsewhere_between_stalls_starts_the_count_over() {
+    assert_eq!(
+        kills(&[3_000, 3_010, 3_020, 6_000, 6_050, 6_100]).await,
+        vec![
+            queued(1, 0, 3_000),
+            queued(2, 1, 3_010),
+            queued(3, 2, 3_020),
+            queued(4, 0, 6_000),
+            queued(5, 1, 6_050),
+            queued(6, 2, 6_100),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_crawl_keeps_its_reason_and_pages_and_alerts_nobody() {
     use codoseo_store::crawl_queue::STALE_REASON;
     let db = TestDb::new().await;
     let queue = CrawlQueue::new(db.pool.clone());
@@ -1006,38 +1092,13 @@ async fn a_crawl_that_keeps_dying_at_the_same_point_fails_and_progress_resets_th
         .enqueue(site_id, "oom2.example", CrawlTrigger::Manual, 2, None, None)
         .await
         .unwrap();
-    // The first run gets to 3,000 pages: further than any before it, not a stall.
-    run_and_lose_worker_at(&queue, &db.pool, id, "w1", 3_000).await;
+    for (i, n) in [3_000, 3_000, 3_000, 3_100].into_iter().enumerate() {
+        run_and_lose_worker_at(&queue, &db.pool, id, &format!("w{i}"), n).await;
+    }
     assert_eq!(
-        stall_state(&db.pool, id).await,
-        ("queued".into(), 1, 0, 3_000)
+        requeue_state(&db.pool, id).await,
+        ("failed".into(), 4, Some(STALE_REASON.to_owned()))
     );
-    // Two runs die at (or before) the same point...
-    run_and_lose_worker_at(&queue, &db.pool, id, "w2", 3_000).await;
-    run_and_lose_worker_at(&queue, &db.pool, id, "w3", 2_950).await;
-    assert_eq!(
-        stall_state(&db.pool, id).await,
-        ("queued".into(), 3, 2, 3_000)
-    );
-    // ...then one gets further, which starts the count over.
-    run_and_lose_worker_at(&queue, &db.pool, id, "w4", 3_100).await;
-    assert_eq!(
-        stall_state(&db.pool, id).await,
-        ("queued".into(), 4, 0, 3_100)
-    );
-    // Three in a row at that point fail it.
-    run_and_lose_worker_at(&queue, &db.pool, id, "w5", 3_100).await;
-    run_and_lose_worker_at(&queue, &db.pool, id, "w6", 3_050).await;
-    run_and_lose_worker_at(&queue, &db.pool, id, "w7", 3_100).await;
-    assert_eq!(
-        stall_state(&db.pool, id).await,
-        ("failed".into(), 7, 3, 3_100)
-    );
-    assert_eq!(
-        requeue_state(&db.pool, id).await.2.as_deref(),
-        Some(STALE_REASON)
-    );
-    // It keeps the pages it had reached, for the crawls list.
     let pages: Option<i64> =
         sqlx::query_scalar("SELECT (progress->>'pages_done')::bigint FROM crawls WHERE id = $1")
             .bind(id)
@@ -1045,7 +1106,7 @@ async fn a_crawl_that_keeps_dying_at_the_same_point_fails_and_progress_resets_th
             .await
             .unwrap();
     assert_eq!(pages, Some(3_100));
-    assert!(queue.claim("w8").await.unwrap().is_none());
+    assert!(queue.claim("w9").await.unwrap().is_none());
     assert!(alert_jobs(&db.pool).await.is_empty());
 }
 
@@ -1068,7 +1129,12 @@ async fn ten_lost_workers_fail_a_crawl_even_while_it_advances() {
         .unwrap();
     assert!(!STALE_RUNS_REASON.contains('\u{2014}'));
     for i in 0..MAX_STALE_RUNS {
-        run_and_lose_worker_at(&queue, &db.pool, id, &format!("w{i}"), 100 + i as u32).await;
+        // Each run cut off at a different point: never a stall.
+        let pages = if i % 2 == 0 { 1_000 } else { 5_000 };
+        run_and_lose_worker_at(&queue, &db.pool, id, &format!("w{i}"), pages).await;
+        if i + 1 < MAX_STALE_RUNS {
+            assert_eq!(requeue_state(&db.pool, id).await.0, "queued");
+        }
     }
     assert_eq!(
         requeue_state(&db.pool, id).await,

@@ -54,6 +54,7 @@ In self-host mode the plan limits do not apply (no caps on sites, no API quota; 
 |---|---|---|---|
 | `CODOSEO_SCHEDULER` | on | web, all | `off` stops this process from running the scheduler. The scheduler ticks once a minute: it enqueues due crawls, cleanup and inactivity emails. Several schedulers can run at once (due work is claimed with row locks), so this is only for turning it off on an extra web container. In the cloud layout the web container runs it. |
 | `SCHEDULER_HEARTBEAT_URL` | none | web, all | A URL that gets a GET after every successful scheduler tick, for a dead-man's-switch monitor. An invalid URL is logged and ignored. |
+| `CODOSEO_STOP_BUDGET_SECS` | `10` | worker, all | Seconds between SIGTERM and the platform's kill (Docker's `stop_grace_period`, or the platform's stop timeout), so a shutdown fits in it. A crawl still fetching pages is handed back to the queue after at most 4 seconds and picked up by the next worker (it starts again from its first page either way). A crawl past its pages (its AI bot fetches or saving its results) may finish until 5 seconds before the end of the budget, and is handed back then. Set it a few seconds under the stop timeout: the compose files and the Coolify template use `stop_grace_period: 75s` and `70`. A whole number from `6` to `600`; outside that it is clamped, and anything else is ignored (the worker logs it). |
 | `RETENTION_DAYS_SELFHOST` | `365` | worker, all | Days of crawl history a self-hosted install keeps; the daily cleanup deletes older crawls. A whole number. |
 
 ## AI access probes

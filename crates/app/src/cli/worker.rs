@@ -6,6 +6,7 @@ use codoseo_store::jobs::JobQueue;
 use tokio_util::sync::CancellationToken;
 
 use crate::jobs::{JobContext, job_loop};
+use crate::worker::finish_within_budget;
 use crate::worker::{
     DEFAULT_MEMORY_BUDGET, WorkerSettings, address_policy_from_env, prune_loop,
     requeue_stale_sweep, worker_loop,
@@ -68,6 +69,15 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         shutdown.clone(),
     ));
     let settings = WorkerSettings::from_env(&config.secret_key);
+    // SIGTERM's time, so everything after the crawl loop fits in the stop budget too.
+    let stop_budget = settings.stop_budget;
+    let stopped_at = {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            shutdown.cancelled().await;
+            tokio::time::Instant::now()
+        })
+    };
     let render = crate::worker::render::spawn(
         &pool,
         &worker_id,
@@ -86,13 +96,16 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         shutdown,
     )
     .await;
-    for task in render {
-        let _ = task.await;
-    }
     sweep.abort();
     prune.abort();
-    // The crawl loop returns once shutdown is cancelled; the job runner finishes its current job.
-    let _ = job_runner.await;
+    // The crawl loop returns once shutdown is cancelled; the render loop and the job runner
+    // finish what they are doing, within the stop budget.
+    let stopped_at = stopped_at
+        .await
+        .unwrap_or_else(|_| tokio::time::Instant::now());
+    let mut rest = render;
+    rest.push(job_runner);
+    finish_within_budget(stopped_at, stop_budget, rest).await;
     Ok(EXIT_OK)
 }
 
