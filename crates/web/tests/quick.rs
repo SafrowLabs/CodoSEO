@@ -945,7 +945,7 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
         "older lines in your logs may show <code>CodoSEObot/0.1</code>",
         "Crawl-delay: 5",
         "contact@codoseo.com",
-        "CodoSEObot's requests are not signed yet",
+        "CodoSEObot's requests are not signed.",
         "match on <code>CodoSEObot</code> in the user agent",
         "robots.txt",
         "203.0.113.7",

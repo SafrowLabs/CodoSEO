@@ -188,9 +188,14 @@ pub struct Config {
     /// reads it). Off, the audit shows nothing of it and reads none of its tables.
     pub render: bool,
     /// Web Bot Auth: the keys in `CODOSEO_BOT_SIGNING_KEY` that sign CodoSEObot's requests and
-    /// are published at `/.well-known/http-message-signatures-directory`. `None` (unset) signs
-    /// nothing and the directory answers 404. A malformed key stops the process at startup.
+    /// are published at `/.well-known/http-message-signatures-directory`. `None` (unset, or a
+    /// value that can't be used) signs nothing and the directory answers 404.
     pub bot_auth: Option<Arc<BotAuth>>,
+    /// Why `CODOSEO_BOT_SIGNING_KEY` is set but signing is off: a malformed key, or a
+    /// `BASE_URL` keys can't be published under. Never holds any of the value. The process
+    /// still starts (a bad secret must not take the site down); the server roles log this as
+    /// an error, and `codoseo bot-key check` fails on the same input.
+    pub bot_auth_error: Option<String>,
 }
 
 /// The most pages `CODOSEO_PROBE_URLS` may ask for (the worker clamps to it too).
@@ -248,6 +253,7 @@ impl std::fmt::Debug for Config {
             .field("probe_urls", &self.probe_urls)
             .field("render", &self.render)
             .field("bot_auth", &self.bot_auth)
+            .field("bot_auth_error", &self.bot_auth_error)
             .finish()
     }
 }
@@ -401,7 +407,8 @@ impl Config {
 
         // Read through the raw lookup: a PEM key spans lines, and only its own parser decides
         // what blank means.
-        let bot_auth = bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, mode)?;
+        let (bot_auth, bot_auth_error) =
+            bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, mode);
 
         Ok(Config {
             mode,
@@ -427,6 +434,7 @@ impl Config {
                 .map(|n| n.min(u32::from(MAX_PROBE_URLS)) as u8),
             render: get("CODOSEO_RENDER_CDP_URL").is_some_and(|v| !v.trim().is_empty()),
             bot_auth,
+            bot_auth_error,
         })
     }
 
@@ -451,14 +459,10 @@ impl Config {
 
     /// Points the app at `base_url` (the `--bind` address when `BASE_URL` is unset), rebuilding
     /// the Web Bot Auth keys from `CODOSEO_BOT_SIGNING_KEY` so their directory URL follows.
-    pub fn rebase(
-        &mut self,
-        base_url: Url,
-        lookup: impl Fn(&str) -> Option<String>,
-    ) -> Result<(), ConfigError> {
-        self.bot_auth = bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, self.mode)?;
+    pub fn rebase(&mut self, base_url: Url, lookup: impl Fn(&str) -> Option<String>) {
+        (self.bot_auth, self.bot_auth_error) =
+            bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, self.mode);
         self.base_url = base_url;
-        Ok(())
     }
 
     /// A config for tests and local tools: self-hosted, `http://localhost:8080`.
@@ -467,20 +471,19 @@ impl Config {
     }
 }
 
-/// The Web Bot Auth keys in `value` (`CODOSEO_BOT_SIGNING_KEY`), published under `base_url`.
-/// Unset or blank is off. In the cloud the address must be public https; self-hosted, a
-/// localhost address is accepted for a local trial.
+/// The Web Bot Auth keys in `value` (`CODOSEO_BOT_SIGNING_KEY`), published under `base_url`,
+/// or why there are none. Unset or blank is off, with no error. In the cloud the address must
+/// be public https; self-hosted, a localhost address is accepted for a local trial. A value that
+/// can't be used turns signing off with the reason, rather than stopping the process.
 fn bot_auth_from(
     value: Option<&str>,
     base_url: &Url,
     mode: Mode,
-) -> Result<Option<Arc<BotAuth>>, ConfigError> {
-    BotAuth::from_env_value(value, base_url, mode != Mode::Cloud)
-        .map(|a| a.map(Arc::new))
-        .map_err(|e| ConfigError::Invalid {
-            name: botauth::ENV_VAR,
-            reason: e.to_string(),
-        })
+) -> (Option<Arc<BotAuth>>, Option<String>) {
+    match BotAuth::from_env_value(value, base_url, mode != Mode::Cloud) {
+        Ok(auth) => (auth.map(Arc::new), None),
+        Err(e) => (None, Some(e.to_string())),
+    }
 }
 
 /// A whole number of at least 0 from `name`, or `default` when it isn't set.

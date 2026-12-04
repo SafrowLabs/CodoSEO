@@ -259,7 +259,10 @@ impl BotAuth {
     }
 
     /// This signer, also signing plain `http` requests: for tests against local http servers
-    /// only. Real requests are signed over https alone.
+    /// only. Real requests are signed over https alone. Compiled only into this crate's tests
+    /// and builds with the `test-util` feature, which only the crate's own dev-dependency turns
+    /// on, so no production build can call it.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn signing_plain_http_for_tests(mut self) -> BotAuth {
         self.sign_plain_http = true;
         self

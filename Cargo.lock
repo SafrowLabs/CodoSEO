@@ -721,6 +721,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "codoseo-core",
+ "codoseo-crawler",
  "codoseo-geo",
  "codoseo-testkit",
  "encoding_rs",

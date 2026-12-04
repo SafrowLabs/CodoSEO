@@ -120,10 +120,7 @@ async fn without_a_key_the_directory_is_404_and_the_bot_page_says_unsigned() {
     assert!(res.headers.get("signature").is_none());
     let page = app.get("/bot", None).await;
     assert_eq!(page.status, StatusCode::OK);
-    assert!(
-        page.body
-            .contains("CodoSEObot's requests are not signed yet")
-    );
+    assert!(page.body.contains("CodoSEObot's requests are not signed."));
     assert!(!page.body.contains("Signature-Agent"));
     assert!(!page.body.contains("did not come from the CodoSEO service"));
 }
@@ -146,7 +143,9 @@ async fn the_directory_publishes_the_key_with_its_own_signature() {
             .contains("https://codoseo.com/.well-known/http-message-signatures-directory")
     );
     assert!(page.body.contains(&verified[0]));
-    assert!(!page.body.contains("are not signed yet"));
+    assert!(!page.body.contains("CodoSEObot's requests are not signed."));
+    // The list of signed requests is complete.
+    assert!(page.body.contains("list checks, AI access rechecks"));
     // Every unsigned request that carries the name is listed, and unsigned is not called fake.
     for needle in [
         "Only requests over https are signed",
@@ -189,42 +188,52 @@ async fn two_keys_are_both_published_and_both_sign_the_directory() {
     );
 }
 
-#[test]
-fn a_malformed_key_stops_startup_and_is_never_echoed() {
-    let secret = "c2VjcmV0LXZhbHVlLXRoYXQtaXMtbm90LWEta2V5";
-    for bad in [secret, "-----BEGIN PRIVATE KEY-----\nnope", "x,y,z,w,v"] {
-        let err = Config::from_lookup(|k| match k {
-            "CODOSEO_MODE" => Some("cloud".into()),
-            "BASE_URL" => Some("https://codoseo.com".into()),
-            "SECRET_KEY" => Some("test-secret".into()),
-            "SMTP_URL" => Some("smtp://127.0.0.1:2525".into()),
-            "CODOSEO_BOT_SIGNING_KEY" => Some(bad.into()),
-            _ => None,
-        })
-        .err()
-        .unwrap_or_else(|| panic!("{bad:?} was accepted"));
-        let msg = err.to_string();
-        assert!(
-            msg.starts_with("CODOSEO_BOT_SIGNING_KEY is invalid"),
-            "{msg}"
-        );
-        assert!(!msg.contains(secret) && !msg.contains("nope"), "{msg}");
-    }
-    // A key needs an https BASE_URL, since it names the key directory.
-    let err = Config::from_lookup(|k| match k {
-        "BASE_URL" => Some("http://codoseo.example".into()),
-        "CODOSEO_BOT_SIGNING_KEY" => Some(new_key()),
+/// A config read the way the server roles read it, with `key` and `base`.
+fn config_with(mode: &str, base: &str, key: &str) -> Config {
+    Config::from_lookup(|k| match k {
+        "CODOSEO_MODE" => Some(mode.into()),
+        "BASE_URL" => Some(base.into()),
+        "SECRET_KEY" => Some("test-secret".into()),
+        "SMTP_URL" => Some("smtp://127.0.0.1:2525".into()),
+        "CODOSEO_BOT_SIGNING_KEY" => Some(key.into()),
         _ => None,
     })
-    .err()
-    .unwrap();
-    assert!(err.to_string().contains("https"), "{err}");
+    .expect("a bad signing configuration never stops startup")
+}
+
+#[test]
+fn a_malformed_key_turns_signing_off_with_a_reason_and_is_never_echoed() {
+    let secret = "c2VjcmV0LXZhbHVlLXRoYXQtaXMtbm90LWEta2V5";
+    for bad in [
+        secret,
+        "-----BEGIN PRIVATE KEY-----\nnope",
+        "x,y,z,w,v",
+        ",",
+        " , ,",
+    ] {
+        let config = config_with("cloud", "https://codoseo.com", bad);
+        assert!(config.bot_auth.is_none(), "{bad:?} was accepted");
+        let why = config.bot_auth_error.clone().unwrap();
+        assert!(!why.contains(secret) && !why.contains("nope"), "{why}");
+        let shown = format!("{config:?}");
+        assert!(
+            !shown.contains(secret) && !shown.contains("nope"),
+            "{shown}"
+        );
+    }
+    // Blank is simply off, with no error.
+    let blank = config_with("cloud", "https://codoseo.com", "  ");
+    assert!(blank.bot_auth.is_none() && blank.bot_auth_error.is_none());
+    // A key needs an https BASE_URL, since it names the key directory.
+    let config = config_with("selfhost", "http://codoseo.example", &new_key());
+    assert!(config.bot_auth.is_none());
+    assert!(config.bot_auth_error.unwrap().contains("https"));
 }
 
 #[test]
 fn the_cloud_needs_a_public_https_address_without_credentials() {
     let key = new_key();
-    for (base, mode, ok) in [
+    for (base, mode, signs) in [
         ("https://codoseo.com", "cloud", true),
         ("http://localhost:8080", "cloud", false),
         ("https://127.0.0.1", "cloud", false),
@@ -232,19 +241,33 @@ fn the_cloud_needs_a_public_https_address_without_credentials() {
         ("http://localhost:8080", "selfhost", true),
         ("https://user:pw@codoseo.example", "selfhost", false),
     ] {
-        let got = Config::from_lookup(|k| match k {
-            "CODOSEO_MODE" => Some(mode.into()),
-            "BASE_URL" => Some(base.into()),
-            "SECRET_KEY" => Some("test-secret".into()),
-            "SMTP_URL" => Some("smtp://127.0.0.1:2525".into()),
-            "CODOSEO_BOT_SIGNING_KEY" => Some(key.clone()),
-            _ => None,
-        });
-        assert_eq!(got.is_ok(), ok, "{base} in {mode}");
-        if let Err(e) = got {
-            assert!(!e.to_string().contains("pw"), "{e}");
+        let config = config_with(mode, base, &key);
+        assert_eq!(config.bot_auth.is_some(), signs, "{base} in {mode}");
+        assert_eq!(config.bot_auth_error.is_some(), !signs, "{base} in {mode}");
+        if let Some(e) = &config.bot_auth_error {
+            assert!(!e.contains("pw"), "{e}");
         }
     }
+}
+
+#[tokio::test]
+async fn with_a_malformed_key_the_app_serves_unsigned() {
+    let app = TestApp::with_config(cloud_config_with(&[(
+        "CODOSEO_BOT_SIGNING_KEY",
+        "-----BEGIN PRIVATE KEY-----\ntruncated",
+    )]))
+    .await;
+    // No signer, so the server role installs none and no request is signed.
+    assert!(app.state.config.bot_auth.is_none());
+    assert!(app.state.config.bot_auth_error.is_some());
+    assert_eq!(app.get("/healthz", None).await.status, StatusCode::OK);
+    let dir = app.get(PATH, None).await;
+    assert_eq!(dir.status, StatusCode::NOT_FOUND);
+    assert!(dir.headers.get("signature").is_none());
+    let page = app.get("/bot", None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("CodoSEObot's requests are not signed."));
+    assert!(!page.body.contains("Signature-Agent"));
 }
 
 #[test]
@@ -256,9 +279,7 @@ fn rebasing_moves_the_key_directory_with_the_address() {
         config.bot_auth.as_ref().unwrap().directory_url(),
         "http://localhost:8080/.well-known/http-message-signatures-directory"
     );
-    config
-        .rebase(url::Url::parse("http://localhost:9191").unwrap(), lookup)
-        .unwrap();
+    config.rebase(url::Url::parse("http://localhost:9191").unwrap(), lookup);
     assert_eq!(config.base_url.as_str(), "http://localhost:9191/");
     assert_eq!(
         config.bot_auth.as_ref().unwrap().directory_url(),

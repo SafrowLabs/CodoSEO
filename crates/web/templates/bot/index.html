@@ -63,13 +63,13 @@ Signature: sig1=:…:</pre>
   <ul>
     <li>The signature is Ed25519 and covers the host the request was sent to and the <code>Signature-Agent</code> header. It is valid for one minute after <code>created</code>. Only requests over https are signed: a plain http request never carries a signature.</li>
     <li>The public keys are published as a JSON Web Key Set at <a href="{{ dir }}"><code>{{ dir }}</code></a>, with a signature from each key over the response. <code>keyid</code> is the key's JWK thumbprint{% if let Some(current) = keyids.first() %}; the current one is <code>{{ current }}</code>{% endif %}.</li>
-    <li>Signed: crawls, robots.txt and sitemaps, link checks, <code>/llms.txt</code>, ownership checks and the rendered sample's first fetch, sent over https with the user agent above or one of the browser-like ones that end in <code>CodoSEObot/1.0</code>.</li>
+    <li>Signed: crawls, robots.txt and sitemaps, link checks, <code>/llms.txt</code>, list checks, AI access rechecks, ownership checks and the rendered sample's first fetch, sent over https with the user agent above or one of the browser-like ones that end in <code>CodoSEObot/1.0</code>.</li>
     <li>Also sent by the CodoSEO service with the CodoSEObot name, but not signed: the AI access check's comparison request as CodoSEObot (and its requests with other bots' user agents, below), the requests the headless browser makes while it renders a page, the search engine look-alikes a site's owner can pick for their own site, and anything sent over plain http.</li>
     <li>Many CDNs and bot managers check these signatures for you. To check one yourself, any RFC 9421 library with Ed25519 works: fetch the key set, take the key whose thumbprint is the <code>keyid</code>, rebuild the signature base and verify it.</li>
   </ul>
   <p>So allow CodoSEObot by its name, and where your tools can check signatures, use a valid signature as the stronger check for the requests that are signed. Don't treat every unsigned CodoSEObot request as fake: the unsigned ones listed above are ours, and blocking them would quietly break checks a site's owner asked for. CodoSEO is also open source, so someone running their own copy or the command line tool may send CodoSEObot too, from their own machines and never signed with these keys.</p>
   {% else %}
-  <p>CodoSEObot's requests are not signed yet. Signing them with Web Bot Auth (HTTP Message Signatures for bots, RFC 9421), with the public keys published on this site, is on its way, so that a request can be checked cryptographically. Until then, recognise CodoSEObot by its name: match on <code>CodoSEObot</code> in the user agent{% if ip.is_some() %}, or on the address above{% endif %}.</p>
+  <p>CodoSEObot's requests are not signed. Recognise CodoSEObot by its name: match on <code>CodoSEObot</code> in the user agent{% if ip.is_some() %}, or on the address above{% endif %}.</p>
   {% endif %}
 
   <h2 id="robots">Slow it down or block it</h2>

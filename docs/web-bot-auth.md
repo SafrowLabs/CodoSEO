@@ -38,11 +38,21 @@ It follows these specifications:
   address (http included) is accepted for a local trial; in the cloud mode it is refused.
 - Unset, empty or only whitespace means signing is off, on that container.
 - A value that is not a valid key (a public key, a truncated paste, another key type, the same
-  key twice, only commas), or a `BASE_URL` that breaks the rules above, stops that container at
-  startup with a message that says what is wrong and never repeats the value. Check a key with
-  `codoseo bot-key check` before setting it (below).
-- The key is never logged and never stored in the database; the startup log shows only the key
-  ids (public thumbprints).
+  key twice, only commas), or a `BASE_URL` that breaks the rules above, does not stop the app:
+  that container starts normally with signing **off**, logs one error line that says why (never
+  the value), and the key directory answers 404. Check a key with `codoseo bot-key check` before
+  setting it (below), and after deploying confirm signing is on from the startup log or the
+  directory URL.
+- The key is never logged and never stored in the database. Each web, worker or `all` container
+  logs one line at startup:
+
+  ```text
+  Web Bot Auth: signing is on; key ids <keyid>[, <keyid>] (the first signs requests); key directory https://codoseo.example/.well-known/http-message-signatures-directory
+  Web Bot Auth: signing is off (CODOSEO_BOT_SIGNING_KEY is not set); requests are not signed
+  Web Bot Auth: signing is OFF because CODOSEO_BOT_SIGNING_KEY can't be used: <reason>. Requests are sent unsigned and the key directory answers 404; check the value with `codoseo bot-key check`
+  ```
+
+  The first two are info lines, the last an error line.
 - The command line tool's crawling commands (`codoseo crawl`, `codoseo probe`, the local MCP
   server and so on) never sign. Only `codoseo bot-key check` reads the variable, to check it.
 
@@ -65,7 +75,8 @@ codoseo bot-key check --stdin --base-url https://codoseo.example < key.txt
 ```
 
 It prints each key's id and public JWK (never the private key), which key signs, and the
-directory URL; it fails with the same message the server would give at startup. `--base-url`
+directory URL. On a value the server could not use it fails (exit code 2) with the reason the
+server would log, while the server itself would start with signing off. `--base-url`
 (default: `BASE_URL`, when set) also checks the address as the cloud mode requires.
 
 A PEM key works too, for example the `private-key.pem` from
