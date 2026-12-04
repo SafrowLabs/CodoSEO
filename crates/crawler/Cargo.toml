@@ -28,6 +28,8 @@ httpdate.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
+# Ed25519 for Web Bot Auth request signatures; already built for the web crate and TLS.
+ring = "0.17"
 
 [dev-dependencies]
 codoseo-testkit.workspace = true

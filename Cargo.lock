@@ -734,6 +734,7 @@ dependencies = [
  "proptest",
  "quick-xml",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",

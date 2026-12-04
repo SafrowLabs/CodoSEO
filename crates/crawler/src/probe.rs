@@ -145,6 +145,11 @@ pub async fn run_probes_watched(
         connect_timeout: cfg.request_timeout.min(Duration::from_secs(10)),
         max_body_bytes: MAX_PROBE_BODY,
         access: cfg.access.clone(),
+        // Unsigned, the CodoSEObot baseline included: every request of a probe must carry the
+        // same headers apart from `User-Agent`, or the comparison would measure the signature
+        // instead of the user agent. Signing the probes is the owner's decision (see the
+        // Web Bot Auth docs); until then they go out exactly as before.
+        bot_auth: None,
         ..FetcherConfig::new(cfg.address_policy)
     }) {
         Ok(f) => f,

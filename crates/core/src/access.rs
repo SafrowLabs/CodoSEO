@@ -290,6 +290,21 @@ impl UserAgentChoice {
         format!("{base} {BOT_TOKEN}")
     }
 
+    /// Whether requests with this user agent go out as CodoSEObot, and so carry its signature
+    /// when one is configured: CodoSEObot itself and the browser-like presets. The presets that
+    /// borrow a search engine's bot name are sent unsigned, so a signed request never claims to
+    /// be another operator's bot.
+    pub fn goes_out_as_codoseobot(self) -> bool {
+        match self {
+            UserAgentChoice::Codoseobot
+            | UserAgentChoice::ChromeDesktop
+            | UserAgentChoice::ChromeMobile => true,
+            UserAgentChoice::Googlebot
+            | UserAgentChoice::GooglebotSmartphone
+            | UserAgentChoice::Bingbot => false,
+        }
+    }
+
     /// `None` for the default, which needs no override.
     pub fn override_string(self) -> Option<String> {
         (self != UserAgentChoice::Codoseobot).then(|| self.user_agent())
