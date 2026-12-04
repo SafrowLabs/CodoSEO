@@ -27,8 +27,14 @@ pub struct BotPage {
     pub user_agent: &'static str,
     /// What every browser-like preset ends with.
     pub bot_token: &'static str,
-    /// The preset user agents an owner can pick for a verified site.
-    pub presets: Vec<String>,
+    /// The browser-like user agents an owner can pick for their own verified site; they end in
+    /// [`BOT_TOKEN`] and are signed like CodoSEObot's own.
+    pub browser_presets: Vec<String>,
+    /// The search engine look-alikes an owner can pick for their own verified site; never
+    /// signed.
+    pub engine_presets: Vec<String>,
+    /// What the rendered sample's headless browser sends.
+    pub render_user_agent: String,
     /// The key directory's address when requests are signed.
     pub directory_url: Option<String>,
     /// The published key ids, the signing one first.
@@ -51,11 +57,9 @@ pub async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
     Ok(html(&BotPage {
         user_agent: USER_AGENT,
         bot_token: BOT_TOKEN,
-        presets: UserAgentChoice::ALL
-            .into_iter()
-            .filter(|c| *c != UserAgentChoice::Codoseobot)
-            .map(UserAgentChoice::user_agent)
-            .collect(),
+        browser_presets: presets(true),
+        engine_presets: presets(false),
+        render_user_agent: codoseo_render::renderer::default_user_agent(),
         directory_url: auth.map(|a| a.directory_url().to_owned()),
         keyids: auth
             .map(|a| a.keyids().into_iter().map(str::to_owned).collect())
@@ -69,6 +73,17 @@ pub async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
         umami: state.config.umami.clone(),
     })?
     .into_response())
+}
+
+/// The preset user agents other than CodoSEObot's own that go out as CodoSEObot (`true`: the
+/// browser-like ones) or borrow a search engine's bot name (`false`).
+fn presets(as_codoseobot: bool) -> Vec<String> {
+    UserAgentChoice::ALL
+        .into_iter()
+        .filter(|c| *c != UserAgentChoice::Codoseobot)
+        .filter(|c| c.goes_out_as_codoseobot() == as_codoseobot)
+        .map(UserAgentChoice::user_agent)
+        .collect()
 }
 
 /// The most pages any cloud plan fetches with the AI bots' user agents after a crawl.

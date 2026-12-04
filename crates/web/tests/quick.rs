@@ -961,7 +961,7 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
     // The AI access check: what it sends, how many pages, and how to stop it.
     for needle in [
         "The AI access check",
-        "up to 5 of the pages",
+        "up to 5 of the site's pages",
         "<code>From: hello@codoseo.com</code>",
         "OAI-SearchBot, ChatGPT-User",
         "follows robots.txt for each bot it imitates",
@@ -983,6 +983,53 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
     assert!(res.body.contains(
         "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) CodoSEObot/1.0 (+https://codoseo.com/bot)"
     ));
+
+    // How it accesses a site comes first, as plain facts; the owner-run tests with other user
+    // agents come in their own later section, after everything CodoSEObot does as itself.
+    let at = |id: &str| {
+        res.body
+            .find(&format!("id=\"{id}\""))
+            .unwrap_or_else(|| panic!("no #{id}"))
+    };
+    assert!(at("access") < at("what"));
+    assert!(at("what") < at("ua") && at("ua") < at("verify") && at("verify") < at("robots"));
+    assert!(at("robots") < at("owner-tests") && at("owner-tests") < at("look-alike"));
+    assert!(at("look-alike") < at("ai-check") && at("ai-check") < at("contact"));
+    let access = &res.body[at("access")..at("what")];
+    for needle in [
+        "Operated only by CodoSEO.",
+        "runs on CodoSEO's own servers",
+        "connects to your site straight from those servers, with its own user agent",
+        "It is not a proxy, a browser extension or an agent a person drives page by page.",
+        "The crawler itself decides what to request",
+        "It never logs in, except with a password or access header that a site's owner entered for their own site after proving they own it.",
+    ] {
+        assert!(access.contains(needle), "{needle}: {access}");
+    }
+    // Without a key, nothing about signatures is claimed.
+    assert!(!access.contains("signature") && !access.contains("sign as CodoSEObot"));
+    assert!(!res.body.contains("someone asked CodoSEO to check it"));
+    // Everything before the owner-run tests is CodoSEObot as itself: no other bot's name.
+    let own = &res.body[..at("owner-tests")];
+    for token in ["Googlebot", "bingbot", "GPTBot", "OAI-SearchBot"] {
+        assert!(!own.contains(token), "{token} before the owner tests");
+    }
+    let look_alike = &res.body[at("look-alike")..at("ai-check")];
+    for needle in [
+        "On a site whose owner has proved they own it",
+        "Like a search engine (never signed",
+        "bingbot/2.0",
+        "Chrome/131.0.0.0 Safari/537.36 CodoSEObot/1.0 (+https://codoseo.com/bot)",
+    ] {
+        assert!(look_alike.contains(needle), "{needle}: {look_alike}");
+    }
+    let ai = &res.body[at("ai-check")..at("contact")];
+    assert!(ai.contains("It runs for sites monitored in an account, unless switched off"));
+    assert!(ai.contains("None of these requests is signed"));
+    assert!(
+        !ai.contains("proved"),
+        "the AI check needs no ownership proof: {ai}"
+    );
 
     let res = app.get("/robots.txt", None).await;
     assert_eq!(res.status, StatusCode::OK);
