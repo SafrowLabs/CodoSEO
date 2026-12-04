@@ -43,8 +43,19 @@ const STOPPED: &str = "the crawl was stopped while it ran";
 /// A liveness heartbeat is forced at least this often, even if progress is silent.
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
 /// How long `worker_loop` waits for an in-flight crawl to finish on shutdown before handing it
-/// back to the queue (`CrawlQueue::release`; not counted as a lost worker).
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
+/// back to the queue (`CrawlQueue::release`; not counted as a lost worker). Short, so the whole
+/// shutdown of a crawl ([`SHUTDOWN_GRACE`], then at most [`ABORT_WAIT`] and [`RELEASE_WAIT`],
+/// 9 s in all) ends before a container stop's default 10 s turns into a kill.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// After the grace, how long the aborted crawl task may take to stop before the crawl is handed
+/// back anyway (whatever it still does then is refused: its writes are guarded by this worker's
+/// id, and finalize by the crawl still running under it).
+const ABORT_WAIT: Duration = Duration::from_secs(2);
+/// The most the hand-back itself may take; past it, the stale sweep queues the crawl again.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
+/// How long `worker_loop` waits for an in-flight list check on shutdown, as before; the stale
+/// sweep queues an abandoned one again.
+const LIST_CHECK_SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 /// How long an idle `worker_loop` waits between `claim()` polls.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// The cap on Postgres-down backoff.
@@ -446,17 +457,20 @@ async fn run_one_crawl(
     let stopped = CancellationToken::new();
     // One writer, so the writes land in the order they were taken.
     let (live_tx, mut live_rx) = tokio::sync::mpsc::unbounded_channel::<LiveMsg>();
-    let live_writer = tokio::spawn({
+    // Aborted with this crawl (a clean shutdown aborts it), so it never writes for a crawl that
+    // went back to the queue; its writes are also guarded by this worker's id.
+    let mut live_writer = AbortOnDrop(tokio::spawn({
         let crawl_queue = crawl_queue.clone();
         let stopped = stopped.clone();
+        let worker_id = worker_id.to_owned();
         async move {
             while let Some(msg) = live_rx.recv().await {
-                if let Ok(false) = write_live(&crawl_queue, crawl_id, msg).await {
+                if let Ok(false) = write_live(&crawl_queue, crawl_id, &worker_id, msg).await {
                     stopped.cancel();
                 }
             }
         }
-    });
+    }));
     let last_heartbeat_ms = Arc::new(AtomicI64::new(0));
     let on_live = {
         let live = Arc::clone(&live);
@@ -480,22 +494,26 @@ async fn run_one_crawl(
 
     // A liveness heartbeat independent of progress, so a crawl stuck between progress calls
     // (e.g. one very slow page), or the synthetic probes after it, doesn't look dead to
-    // `requeue_stale`. Cancelled once the probes finish, below, or when this function returns
-    // early.
+    // `requeue_stale`. Kept up until finalize has returned, so a long finalize isn't taken for a
+    // dead worker; stopped when this function returns. A failed write (a database blip) is
+    // logged and the next one tried as usual.
     let liveness_interval = settings.liveness_interval;
     let liveness = AbortOnDrop({
         let crawl_queue = crawl_queue.clone();
         let stopped = stopped.clone();
+        let worker_id = worker_id.to_owned();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(liveness_interval).await;
-                match crawl_queue.touch(crawl_id).await {
+                match crawl_queue.touch(crawl_id, &worker_id).await {
                     Ok(true) => {}
                     Ok(false) => {
                         stopped.cancel();
                         return;
                     }
-                    Err(_) => return,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "liveness heartbeat failed; trying again");
+                    }
                 }
             }
         })
@@ -503,10 +521,7 @@ async fn run_one_crawl(
 
     let crawl_result = tokio::select! {
         r = crawl_watched(cfg, on_live) => r,
-        () = stopped.cancelled() => {
-            live_writer.abort();
-            return Err(STOPPED.to_owned());
-        }
+        () = stopped.cancelled() => return Err(STOPPED.to_owned()),
     };
     // The synthetic probes: a few important pages fetched as the AI bots, after a monitored crawl
     // only (never a quick audit or a failed crawl), unless the owner switched them off.
@@ -630,8 +645,7 @@ async fn run_one_crawl(
     }
     // Every live write is out before finalize, which ends the crawl.
     drop(live_tx);
-    let _ = live_writer.await;
-    drop(liveness);
+    let _ = (&mut live_writer.0).await;
 
     // What the policy screen and the API show for this crawl, kept in `summary.policy`.
     let policy_report = (claimed.trigger != CrawlTrigger::Quick)
@@ -650,6 +664,7 @@ async fn run_one_crawl(
     )
     .await
     .map_err(|e| format!("finalize failed: {e}"))?;
+    drop(liveness);
 
     // The rendered JavaScript sample of the crawl's key pages, when the install has a browser
     // (and never for a no-signup audit). Best effort: it never fails the crawl.
@@ -681,15 +696,22 @@ enum LiveMsg {
 async fn write_live(
     crawl_queue: &CrawlQueue,
     crawl_id: uuid::Uuid,
+    worker_id: &str,
     msg: LiveMsg,
 ) -> Result<bool, sqlx::Error> {
     match msg {
         LiveMsg::Write(write) => {
-            crawl_queue.add_live_rows(crawl_id, &write.rows).await?;
-            crawl_queue.heartbeat(crawl_id, &write.progress).await
+            crawl_queue
+                .add_live_rows(crawl_id, worker_id, &write.rows)
+                .await?;
+            crawl_queue
+                .heartbeat(crawl_id, worker_id, &write.progress)
+                .await
         }
         LiveMsg::Probes(url, probes) => {
-            crawl_queue.set_live_probes(crawl_id, &url, &probes).await?;
+            crawl_queue
+                .set_live_probes(crawl_id, worker_id, &url, &probes)
+                .await?;
             Ok(true)
         }
     }
@@ -773,7 +795,7 @@ fn now_millis() -> i64 {
 /// The real poll loop: calls `claim()` every [`POLL_INTERVAL`] when idle, backs off
 /// exponentially (capped at [`MAX_BACKOFF`]) when Postgres is unreachable, and on cancellation
 /// stops claiming new work and waits up to [`SHUTDOWN_GRACE`] for an in-flight crawl before
-/// abandoning it.
+/// handing it back to the queue.
 #[allow(clippy::too_many_arguments)] // the process's handles and settings, passed once
 pub async fn worker_loop(
     pool: &PgPool,
@@ -832,15 +854,19 @@ pub async fn worker_loop(
                                     "worker: shutdown grace period elapsed, handing the in-flight crawl back"
                                 );
                                 handle.abort();
-                                // Stopped for sure (an unfinished finalize rolls back) before
-                                // the crawl goes back to the queue.
-                                match handle.await {
-                                    Err(e) if e.is_cancelled() => {
+                                // Let it stop (an unfinished finalize rolls back) before the
+                                // crawl goes back to the queue, but not for long.
+                                match tokio::time::timeout(ABORT_WAIT, &mut handle).await {
+                                    Ok(Err(e)) if e.is_cancelled() => {
                                         release_crawl(crawl_queue, crawl_id, worker_id).await;
                                     }
                                     // It ended on its own just before the abort.
-                                    result => {
+                                    Ok(result) => {
                                         let _ = handle_outcome(crawl_queue, crawl_id, worker_id, result).await;
+                                    }
+                                    Err(_elapsed) => {
+                                        tracing::warn!(%crawl_id, "worker: the crawl task did not stop in time; handing it back anyway");
+                                        release_crawl(crawl_queue, crawl_id, worker_id).await;
                                     }
                                 }
                             }
@@ -884,10 +910,13 @@ pub async fn worker_loop(
 /// ([`CrawlQueue::release`]). If that fails, or the process is killed first, the crawl stays
 /// `running` and the stale sweep queues it again (counted) once its heartbeat is old.
 async fn release_crawl(crawl_queue: &CrawlQueue, crawl_id: uuid::Uuid, worker_id: &str) {
-    match crawl_queue.release(crawl_id, worker_id).await {
-        Ok(true) => tracing::info!(%crawl_id, "worker: crawl handed back to the queue"),
-        Ok(false) => {}
-        Err(e) => {
+    match tokio::time::timeout(RELEASE_WAIT, crawl_queue.release(crawl_id, worker_id)).await {
+        Ok(Ok(true)) => tracing::info!(%crawl_id, "worker: crawl handed back to the queue"),
+        Ok(Ok(false)) => {}
+        Err(_elapsed) => {
+            tracing::warn!(%crawl_id, "worker: handing the crawl back took too long; the stale sweep will")
+        }
+        Ok(Err(e)) => {
             tracing::warn!(%crawl_id, error = %e, "worker: could not hand the crawl back; the stale sweep will")
         }
     }
@@ -919,7 +948,7 @@ async fn run_list_check_once(
             crate::worker::list::handle_outcome(pool, id, worker_id, result).await;
         }
         _ = shutdown.cancelled() => {
-            match tokio::time::timeout(SHUTDOWN_GRACE, &mut handle).await {
+            match tokio::time::timeout(LIST_CHECK_SHUTDOWN_GRACE, &mut handle).await {
                 Ok(result) => crate::worker::list::handle_outcome(pool, id, worker_id, result).await,
                 Err(_elapsed) => {
                     // Left `running`: the stale sweep queues it again.

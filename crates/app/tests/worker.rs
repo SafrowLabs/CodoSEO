@@ -1939,3 +1939,76 @@ async fn a_crawl_cut_off_by_a_clean_shutdown_goes_back_to_the_queue_uncounted() 
     );
     assert_eq!(crawl_status(&db, id).await, "done");
 }
+
+#[tokio::test]
+async fn a_finalize_longer_than_the_stale_window_is_not_taken_for_a_dead_worker() {
+    let db = TestDb::new().await;
+    let site = SiteBuilder::new()
+        .html("/", "Home", &["/a"])
+        .html("/a", "A", &[])
+        .start()
+        .await;
+    let site_id = seed_owned_site(&db, site.url("/").as_str(), "pro").await;
+    let crawl_queue = CrawlQueue::new(db.pool.clone());
+    let id = crawl_queue
+        .enqueue(site_id, "example.test", CrawlTrigger::Manual, 2, None, None)
+        .await
+        .unwrap();
+    // Finalize takes 3 s, three times the stale window below: it sleeps before its first page
+    // row, so before it holds any lock on the crawl row.
+    sqlx::query(
+        "CREATE FUNCTION slow_finalize() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN PERFORM pg_sleep(3); RETURN NULL; END $$",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER slow_finalize BEFORE INSERT ON pages \
+         FOR EACH STATEMENT EXECUTE FUNCTION slow_finalize()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    // A stale sweep with a 1 s window, every 100 ms, all through the crawl.
+    let sweeping = tokio_util::sync::CancellationToken::new();
+    let sweep = {
+        let crawl_queue = crawl_queue.clone();
+        let sweeping = sweeping.clone();
+        tokio::spawn(async move {
+            while !sweeping.is_cancelled() {
+                crawl_queue
+                    .requeue_stale(std::time::Duration::from_secs(1))
+                    .await
+                    .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+    };
+    let settings = WorkerSettings {
+        liveness_interval: std::time::Duration::from_millis(200),
+        ..fast_probes()
+    };
+    assert!(
+        worker_loop_once_with(
+            &db.pool,
+            &crawl_queue,
+            &JobQueue::new(db.pool.clone()),
+            "test-worker",
+            DEFAULT_MEMORY_BUDGET,
+            AddressPolicy::AllowPrivate,
+            &settings,
+        )
+        .await
+        .unwrap()
+    );
+    sweeping.cancel();
+    sweep.await.unwrap();
+    let (status, requeues): (String, i16) =
+        sqlx::query_as("SELECT status::text, stale_requeues FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), requeues), ("done", 0));
+}

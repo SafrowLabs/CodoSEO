@@ -55,12 +55,21 @@ impl ClaimedCrawl {
 pub const MAX_CONCURRENT_QUICK: i64 = 8;
 
 /// The stale sweep ([`CrawlQueue::requeue_stale`]) queues a crawl again after its worker died
-/// under it, and fails it the third time that happens. A clean shutdown is not counted.
-pub const MAX_STALE_RUNS: i16 = 3;
+/// under it, and fails it the third time in a row that a run got no further than the furthest
+/// earlier run (see [`CrawlQueue::requeue_stale`] for what "further" is read from). A clean
+/// shutdown is not counted.
+pub const MAX_STALE_STALLS: i16 = 3;
 
-/// Why a crawl failed after its worker died under it [`MAX_STALE_RUNS`] times.
-pub const STALE_REASON: &str =
-    "the crawler stopped unexpectedly 3 times while running this crawl, so it was not tried again";
+/// Whatever the progress, the stale sweep fails a crawl it has found without a worker this many
+/// times: a crawl restarts from its first page each time, so this bounds what a crawl can cost.
+pub const MAX_STALE_RUNS: i16 = 10;
+
+/// Why a crawl failed after its worker died [`MAX_STALE_STALLS`] times at the same point.
+pub const STALE_REASON: &str = "the crawler stopped unexpectedly 3 times at the same point in this crawl, so it was not tried again";
+
+/// Why a crawl failed after its worker was lost [`MAX_STALE_RUNS`] times.
+pub const STALE_RUNS_REASON: &str =
+    "the crawler was interrupted 10 times while running this crawl, so it was not tried again";
 
 #[derive(Clone)]
 pub struct CrawlQueue {
@@ -163,25 +172,37 @@ impl CrawlQueue {
     /// Takes a plain `Progress` or a `LiveProgress` with the newest pages; both are stored
     /// as the same flat JSON. False when the crawl is no longer running (requeued, or stopped
     /// by its owner), so the worker can drop it.
+    ///
+    /// Only `worker_id`, the worker running the crawl, can write: a worker that lost the crawl
+    /// (handed back, or requeued and claimed by another) writes nothing.
     pub async fn heartbeat(
         &self,
         id: Uuid,
+        worker_id: &str,
         progress: &impl Serialize,
     ) -> Result<bool, sqlx::Error> {
         let progress = serde_json::to_value(progress).expect("progress always serializes");
         let done = sqlx::query(
-            "UPDATE crawls SET heartbeat_at = now(), progress = $2 WHERE id = $1 AND status = 'running'",
+            "UPDATE crawls SET heartbeat_at = now(), progress = $2 \
+             WHERE id = $1 AND status = 'running' AND worker_id = $3",
         )
         .bind(id)
         .bind(progress)
+        .bind(worker_id)
         .execute(&self.pool)
         .await?;
         Ok(done.rows_affected() > 0)
     }
 
-    /// Adds pages to a still-`running` crawl's live rows. A row already there (a late write
-    /// overlapping a newer one) is kept.
-    pub async fn add_live_rows(&self, id: Uuid, rows: &[LiveRow]) -> Result<(), sqlx::Error> {
+    /// Adds pages to a still-`running` crawl's live rows, from `worker_id`, the worker running
+    /// it (any other writes nothing). A row already there (a late write overlapping a newer
+    /// one) is kept.
+    pub async fn add_live_rows(
+        &self,
+        id: Uuid,
+        worker_id: &str,
+        rows: &[LiveRow],
+    ) -> Result<(), sqlx::Error> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -189,32 +210,37 @@ impl CrawlQueue {
         sqlx::query(
             "INSERT INTO crawl_live_rows (crawl_id, n, row) \
              SELECT $1, (r->>'n')::int, r FROM jsonb_array_elements($2) r \
-             WHERE EXISTS (SELECT 1 FROM crawls WHERE id = $1 AND status = 'running') \
+             WHERE EXISTS (SELECT 1 FROM crawls WHERE id = $1 AND status = 'running' \
+                           AND worker_id = $3) \
              ON CONFLICT (crawl_id, n) DO NOTHING",
         )
         .bind(id)
         .bind(rows)
+        .bind(worker_id)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Sets the AI bot fetches on a still-`running` crawl's live row for `url`.
+    /// Sets the AI bot fetches on a still-`running` crawl's live row for `url`, from
+    /// `worker_id`, the worker running it (any other writes nothing).
     pub async fn set_live_probes(
         &self,
         id: Uuid,
+        worker_id: &str,
         url: &str,
         probes: &[LiveProbe],
     ) -> Result<(), sqlx::Error> {
         let probes = serde_json::to_value(probes).expect("live probes always serialize");
         sqlx::query(
             "UPDATE crawl_live_rows l SET row = jsonb_set(l.row, '{probes}', $3) \
-             FROM crawls c WHERE c.id = l.crawl_id AND c.status = 'running' \
+             FROM crawls c WHERE c.id = l.crawl_id AND c.status = 'running' AND c.worker_id = $4 \
                AND l.crawl_id = $1 AND l.row->>'url' = $2",
         )
         .bind(id)
         .bind(url)
         .bind(probes)
+        .bind(worker_id)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -231,12 +257,15 @@ impl CrawlQueue {
 
     /// A liveness heartbeat: like [`CrawlQueue::heartbeat`] but it keeps the stored progress, so
     /// a crawl stuck on one slow page, or past its pages in the probes, doesn't read as zero.
-    /// False, like [`CrawlQueue::heartbeat`], when the crawl is no longer running.
-    pub async fn touch(&self, id: Uuid) -> Result<bool, sqlx::Error> {
+    /// False, like [`CrawlQueue::heartbeat`], when the crawl is no longer running under
+    /// `worker_id`.
+    pub async fn touch(&self, id: Uuid, worker_id: &str) -> Result<bool, sqlx::Error> {
         let done = sqlx::query(
-            "UPDATE crawls SET heartbeat_at = now() WHERE id = $1 AND status = 'running'",
+            "UPDATE crawls SET heartbeat_at = now() \
+             WHERE id = $1 AND status = 'running' AND worker_id = $2",
         )
         .bind(id)
+        .bind(worker_id)
         .execute(&self.pool)
         .await?;
         Ok(done.rows_affected() > 0)
@@ -247,13 +276,21 @@ impl CrawlQueue {
     /// failed instead: like `finish_failed`, it is never retried, so a crawl that hangs every
     /// time can't hold a quick slot, and a visitor's spinner, forever.
     ///
-    /// Each requeue is counted on the crawl (`stale_requeues`). A worker that shuts down cleanly
-    /// hands its crawl back with [`CrawlQueue::release`], which is not counted, so this path is
-    /// left with workers that were killed hard (out of memory, a host restart) or hung. The
-    /// [`MAX_STALE_RUNS`]th time it finds the same crawl's worker gone, the crawl fails with
-    /// [`STALE_REASON`] instead, so a crawl that kills its worker every time can't loop forever.
-    /// That is an internal failure, like running out of memory budget: no "couldn't reach your
-    /// site" alert, and a manual crawl stays counted, as for any failed crawl.
+    /// A worker that shuts down cleanly hands its crawl back with [`CrawlQueue::release`], so
+    /// this path is left with workers that were killed hard (out of memory, a host restart) or
+    /// hung. To tell a crawl that kills its worker every time from one that was merely cut off
+    /// while it advanced, each requeue compares how far the run got with the furthest earlier
+    /// run. "How far" is `progress.pages_done`, the pages the run's own crawler had recorded at
+    /// its last heartbeat (written every 2 seconds); the progress is cleared whenever the crawl
+    /// goes back to the queue, so a run that never reported reads as 0. A run that got further
+    /// than every earlier one raises `stale_best_pages` and resets `stale_stalls`; any other run
+    /// is a stall. The [`MAX_STALE_STALLS`]th stall in a row fails the crawl with
+    /// [`STALE_REASON`], and the [`MAX_STALE_RUNS`]th requeue of any kind with
+    /// [`STALE_RUNS_REASON`]. A site can only move the count up by serving pages the crawler
+    /// records, which the page cap bounds, and the second limit bounds the rest.
+    ///
+    /// Either failure is an internal one, like running out of memory budget: no "couldn't reach
+    /// your site" alert, and a manual crawl stays counted, as for any failed crawl.
     pub async fn requeue_stale(&self, older_than: std::time::Duration) -> Result<u64, sqlx::Error> {
         let age = time::Duration::try_from(older_than).unwrap_or(time::Duration::ZERO);
         let threshold = OffsetDateTime::now_utc() - age;
@@ -265,42 +302,58 @@ impl CrawlQueue {
         .bind(threshold)
         .execute(&self.pool)
         .await?;
-        let given_up: Vec<Uuid> = sqlx::query_scalar(
-            "UPDATE crawls SET status = 'failed', finished_at = now(), \
-               stale_requeues = stale_requeues + 1, failure_reason = $3 \
-             WHERE status = 'running' AND heartbeat_at < $1 AND stale_requeues + 1 >= $2 \
-             RETURNING id",
+        let moved: Vec<(Uuid, String, i32, i32)> = sqlx::query_as(
+            "WITH s AS ( \
+               SELECT id, COALESCE((progress->>'pages_done')::int, 0) AS pages, \
+                      COALESCE((progress->>'pages_done')::int, 0) <= stale_best_pages AS stalled, \
+                      stale_stalls + 1 >= $2 AS stalls_out, stale_requeues + 1 >= $3 AS runs_out \
+               FROM crawls WHERE status = 'running' AND heartbeat_at < $1 \
+               FOR UPDATE SKIP LOCKED), \
+             d AS (SELECT s.*, (s.stalled AND s.stalls_out) OR s.runs_out AS fail FROM s) \
+             UPDATE crawls c SET \
+               stale_requeues = c.stale_requeues + 1, \
+               stale_stalls = CASE WHEN d.stalled THEN c.stale_stalls + 1 ELSE 0 END, \
+               stale_best_pages = GREATEST(c.stale_best_pages, d.pages), \
+               status = CASE WHEN d.fail THEN 'failed' ELSE 'queued' END::crawl_status, \
+               finished_at = CASE WHEN d.fail THEN now() ELSE c.finished_at END, \
+               failure_reason = CASE WHEN d.stalled AND d.stalls_out THEN $4 \
+                                     WHEN d.runs_out THEN $5 ELSE c.failure_reason END, \
+               worker_id = CASE WHEN d.fail THEN c.worker_id END, \
+               heartbeat_at = CASE WHEN d.fail THEN c.heartbeat_at END, \
+               progress = CASE WHEN d.fail THEN c.progress END \
+             FROM d WHERE c.id = d.id \
+             RETURNING c.id, c.status::text, d.pages, c.stale_stalls::int",
         )
         .bind(threshold)
+        .bind(MAX_STALE_STALLS)
         .bind(MAX_STALE_RUNS)
         .bind(STALE_REASON)
+        .bind(STALE_RUNS_REASON)
         .fetch_all(&self.pool)
         .await?;
-        for id in &given_up {
-            tracing::warn!(crawl_id = %id, "crawl failed: its worker was lost {MAX_STALE_RUNS} times");
+        for (id, status, pages, stalls) in &moved {
+            if status == "failed" {
+                tracing::warn!(crawl_id = %id, pages, "crawl failed: its worker kept being lost");
+            } else {
+                tracing::warn!(crawl_id = %id, pages, stalls, "crawl queued again after its worker was lost");
+            }
         }
-        let requeued = sqlx::query(
-            "UPDATE crawls SET status = 'queued', worker_id = NULL, heartbeat_at = NULL, \
-               stale_requeues = stale_requeues + 1 \
-             WHERE status = 'running' AND heartbeat_at < $1",
-        )
-        .bind(threshold)
-        .execute(&self.pool)
-        .await?;
-        Ok(failed.rows_affected() + given_up.len() as u64 + requeued.rows_affected())
+        Ok(failed.rows_affected() + moved.len() as u64)
     }
 
     /// Hands a crawl back to the queue from a worker that is shutting down cleanly (a deploy, a
     /// restart) and could not finish it in time: the same state the stale sweep would leave it
     /// in, at once instead of a minute later, and without counting against
-    /// [`MAX_STALE_RUNS`], so a crawl that sits through a run of deploys is never failed for it.
+    /// [`MAX_STALE_STALLS`] or [`MAX_STALE_RUNS`], so a crawl that sits through a run of deploys is never
+    /// failed for it.
     /// Its `queued_at` is kept, so the aged priority puts it first. A no-signup audit is left as
     /// it is: the stale sweep fails it as before. Guarded by `status = 'running' AND worker_id =
     /// $2` like [`CrawlQueue::finish_failed`]: a crawl that meanwhile finished, failed or went to
     /// another worker is left alone. True when the crawl was handed back.
     pub async fn release(&self, id: Uuid, worker_id: &str) -> Result<bool, sqlx::Error> {
         let done = sqlx::query(
-            "UPDATE crawls SET status = 'queued', worker_id = NULL, heartbeat_at = NULL \
+            "UPDATE crawls SET status = 'queued', worker_id = NULL, heartbeat_at = NULL, \
+               progress = NULL \
              WHERE id = $1 AND status = 'running' AND worker_id = $2 AND trigger <> 'quick'",
         )
         .bind(id)
@@ -323,6 +376,9 @@ impl CrawlQueue {
     /// alert exists exactly when the crawl ended `failed`, and there's no read-then-write race
     /// against a concurrent call.
     ///
+    /// The retry is a fresh start: the stale sweep's counts for the crawl
+    /// ([`CrawlQueue::requeue_stale`]) start over with it.
+    ///
     /// Guarded by `status = 'running' AND worker_id = $3`: a worker that was requeued (by
     /// `requeue_stale`) and reclaimed by someone else before this call lands is a no-op here,
     /// the same way a late `heartbeat()` is — the row no longer belongs to the caller.
@@ -340,6 +396,9 @@ impl CrawlQueue {
                queued_at = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN now() + interval '15 minutes' ELSE queued_at END, \
                worker_id = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN NULL ELSE worker_id END, \
                heartbeat_at = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN NULL ELSE heartbeat_at END, \
+               stale_requeues = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN 0 ELSE stale_requeues END, \
+               stale_stalls = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN 0 ELSE stale_stalls END, \
+               stale_best_pages = CASE WHEN attempt = 0 AND trigger <> 'quick' THEN 0 ELSE stale_best_pages END, \
                failure_reason = $2 \
              WHERE id = $1 AND status = 'running' AND worker_id = $3 \
              RETURNING status::text, trigger::text",

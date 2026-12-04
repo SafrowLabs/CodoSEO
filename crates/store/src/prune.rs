@@ -185,6 +185,18 @@ async fn drop_entry(tx: &mut Transaction<'_, Postgres>, crawl_id: Uuid) -> Resul
     Ok(())
 }
 
+/// Moves the oldest queued crawl to the back of the queue, after a batch failed, so one crawl
+/// that keeps failing can't hold up every other site's prune. Returns the crawl moved, if any.
+pub async fn defer_head(pool: &PgPool) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE crawl_detail_prunes SET queued_at = now() WHERE crawl_id = ( \
+           SELECT crawl_id FROM crawl_detail_prunes ORDER BY queued_at, crawl_id LIMIT 1) \
+         RETURNING crawl_id",
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 /// [`prune_once`] until nothing is queued: for tests and tools; the worker paces its calls.
 pub async fn prune_all(pool: &PgPool, batch: i64) -> Result<Vec<Pruned>, sqlx::Error> {
     let mut done = Vec::new();

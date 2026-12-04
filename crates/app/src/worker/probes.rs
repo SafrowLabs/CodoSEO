@@ -132,8 +132,12 @@ pub async fn probe(
     };
     // Its own task, so a panic in the executor is caught here instead of failing the crawl.
     let backstop = cfg.deadline + BACKSTOP;
-    let mut run = tokio::spawn(run_probes_watched(cfg, on_url).in_current_span());
-    match tokio::time::timeout(backstop, &mut run).await {
+    // Aborted if this future is dropped (the crawl was aborted by a clean shutdown), so the
+    // probes never go on fetching the site for a crawl that went back to the queue.
+    let mut run = AbortOnDrop(tokio::spawn(
+        run_probes_watched(cfg, on_url).in_current_span(),
+    ));
+    match tokio::time::timeout(backstop, &mut run.0).await {
         Ok(Ok(probes)) => {
             metrics::probe_requests(u64::from(probes.requests));
             tracing::info!(
@@ -149,12 +153,21 @@ pub async fn probe(
             None
         }
         Err(_elapsed) => {
-            run.abort();
+            run.0.abort();
             tracing::warn!(
                 "synthetic probe run did not stop at its deadline; the report keeps no probes"
             );
             None
         }
+    }
+}
+
+/// Aborts the task when dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

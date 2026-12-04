@@ -542,12 +542,16 @@ pub async fn page_diffs(
         .collect())
 }
 
-/// How many pages a crawl recorded; `0` once retention has dropped them.
+/// How many pages a crawl recorded; `0` once retention has dropped them, or queued them to be
+/// dropped (the "no longer stored" state, rather than a count that shrinks as they go).
 pub async fn page_count(pool: &PgPool, crawl_id: Uuid) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("SELECT count(*) FROM pages WHERE crawl_id = $1")
-        .bind(crawl_id)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pages WHERE crawl_id = $1 \
+         AND NOT EXISTS (SELECT 1 FROM crawl_detail_prunes WHERE crawl_id = $1)",
+    )
+    .bind(crawl_id)
+    .fetch_one(pool)
+    .await
 }
 
 #[cfg(test)]

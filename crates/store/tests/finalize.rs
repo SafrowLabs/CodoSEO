@@ -1787,3 +1787,87 @@ async fn pages_of_a_crawl_queued_for_pruning_are_not_read_as_kept() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_crawl_whose_prune_keeps_failing_goes_to_the_back_and_the_others_still_go() {
+    let db = TestDb::new().await;
+    let pool = &db.pool;
+    let a = owned_site(pool, "stuck.example").await;
+    let b = owned_site(pool, "fine.example").await;
+    let stuck = done_crawl_with_rows(pool, a, "stuck.example", 30, 3).await;
+    done_crawl_with_rows(pool, a, "stuck.example", 20, 3).await;
+    finalize_new(pool, a, "stuck.example").await;
+    let fine = done_crawl_with_rows(pool, b, "fine.example", 30, 3).await;
+    done_crawl_with_rows(pool, b, "fine.example", 20, 3).await;
+    finalize_new(pool, b, "fine.example").await;
+    // The stuck crawl is first in line, and deleting its pages fails.
+    sqlx::query("UPDATE crawl_detail_prunes SET queued_at = queued_at - interval '1 hour' WHERE crawl_id = $1")
+        .bind(stuck)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF OLD.crawl_id = '{stuck}' THEN RAISE EXCEPTION 'refused'; END IF; RETURN OLD; END $$"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER refuse BEFORE DELETE ON pages FOR EACH ROW EXECUTE FUNCTION refuse()",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    assert!(prune::prune_once(pool, 5).await.is_err());
+    assert_eq!(prune::defer_head(pool).await.unwrap(), Some(stuck));
+    // The other site's crawl goes now.
+    prune::prune_all(pool, 5).await.unwrap_err();
+    assert_eq!(rows_of(pool, fine).await, vec![0; 7]);
+    assert_eq!(rows_of(pool, stuck).await[0], 3);
+    assert_eq!(queued_for_pruning(pool).await, vec![stuck]);
+}
+
+#[tokio::test]
+async fn a_crawl_queued_for_pruning_reads_as_no_longer_stored() {
+    let db = TestDb::new().await;
+    let pool = &db.pool;
+    let site_id = owned_site(pool, "stored.example").await;
+    let oldest = done_crawl_with_rows(pool, site_id, "stored.example", 30, 12).await;
+    done_crawl_with_rows(pool, site_id, "stored.example", 20, 2).await;
+    let graph_body = |pool: &sqlx::PgPool, id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            // A real (empty) graph body, so `load` can decode it.
+            let out = empty_output(Vec::new(), StopReason::Completed);
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("DELETE FROM crawl_graphs WHERE crawl_id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            graph::write(&mut tx, id, &out).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    graph_body(pool, oldest).await;
+    assert_eq!(
+        codoseo_store::site_graph::page_count(pool, oldest)
+            .await
+            .unwrap(),
+        12
+    );
+    assert!(graph::load(pool, oldest).await.unwrap().is_some());
+
+    finalize_new(pool, site_id, "stored.example").await;
+    // Its rows are still there, but it reads as gone, as it will once they are.
+    assert_eq!(rows_of(pool, oldest).await[0], 12);
+    assert_eq!(
+        codoseo_store::site_graph::page_count(pool, oldest)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(graph::load(pool, oldest).await.unwrap().is_none());
+}

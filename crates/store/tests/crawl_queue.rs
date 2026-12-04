@@ -410,7 +410,10 @@ async fn heartbeat_updates_progress_on_a_running_crawl() {
         depth: 2,
         elapsed_ms: 1500,
     };
-    queue.heartbeat(id, &progress).await.expect("heartbeat");
+    queue
+        .heartbeat(id, "worker-a", &progress)
+        .await
+        .expect("heartbeat");
 
     let (heartbeat_at, stored): (OffsetDateTime, serde_json::Value) =
         sqlx::query("SELECT heartbeat_at, progress FROM crawls WHERE id = $1")
@@ -684,7 +687,10 @@ async fn live_rows_are_added_once_read_in_crawl_order_and_reset_for_a_retry() {
         .expect("enqueue");
 
     // Not running yet: nothing is kept.
-    queue.add_live_rows(id, &[live_row(1)]).await.expect("add");
+    queue
+        .add_live_rows(id, "worker-a", &[live_row(1)])
+        .await
+        .expect("add");
     assert!(
         crawls::live_rows(&db.pool, id, 0, 10)
             .await
@@ -698,14 +704,14 @@ async fn live_rows_are_added_once_read_in_crawl_order_and_reset_for_a_retry() {
         .expect("claim")
         .expect("a crawl");
     queue
-        .add_live_rows(id, &[live_row(2), live_row(1)])
+        .add_live_rows(id, "worker-a", &[live_row(2), live_row(1)])
         .await
         .expect("add");
     // A late write overlapping a newer one keeps the row already there.
     let mut late = live_row(2);
     late.status = 500;
     queue
-        .add_live_rows(id, &[late, live_row(3)])
+        .add_live_rows(id, "worker-a", &[late, live_row(3)])
         .await
         .expect("add");
 
@@ -753,7 +759,7 @@ async fn requeue_state(pool: &sqlx::PgPool, id: Uuid) -> (String, i16, Option<St
 
 #[tokio::test]
 async fn a_crawl_whose_worker_keeps_dying_fails_the_third_time_instead_of_looping() {
-    use codoseo_store::crawl_queue::{MAX_STALE_RUNS, STALE_REASON};
+    use codoseo_store::crawl_queue::{MAX_STALE_STALLS, STALE_REASON};
     let db = TestDb::new().await;
     let queue = CrawlQueue::new(db.pool.clone());
     let site_id = make_site(&db.pool, "oom.example").await;
@@ -761,7 +767,7 @@ async fn a_crawl_whose_worker_keeps_dying_fails_the_third_time_instead_of_loopin
         .enqueue(site_id, "oom.example", CrawlTrigger::Manual, 2, None, None)
         .await
         .unwrap();
-    assert_eq!(MAX_STALE_RUNS, 3);
+    assert_eq!(MAX_STALE_STALLS, 3);
     // Every user-facing reason reads plainly; never an em dash.
     assert!(!STALE_REASON.contains('\u{2014}'));
 
@@ -911,4 +917,268 @@ async fn a_quick_audit_is_not_handed_back_and_the_sweep_fails_it_as_before() {
             Some("the crawler stopped before the audit finished".into())
         )
     );
+}
+
+/// Claims `id` as `worker`, reports `pages` on a heartbeat, then loses the worker (no clean
+/// hand-back: as when a deploy kills it before it can) and runs the sweep.
+async fn run_and_lose_worker_at(
+    queue: &CrawlQueue,
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    worker: &str,
+    pages: u32,
+) {
+    queue.claim(worker).await.unwrap().expect("claimable");
+    let progress = Progress {
+        pages_done: pages,
+        queued: 10,
+        failures: 0,
+        depth: 1,
+        elapsed_ms: 1000,
+    };
+    assert!(queue.heartbeat(id, worker, &progress).await.unwrap());
+    sqlx::query("UPDATE crawls SET heartbeat_at = now() - interval '5 minutes' WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
+            .requeue_stale(StdDuration::from_secs(60))
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+async fn stall_state(pool: &sqlx::PgPool, id: Uuid) -> (String, i16, i16, i32) {
+    sqlx::query_as(
+        "SELECT status::text, stale_requeues, stale_stalls, stale_best_pages FROM crawls \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_crawl_killed_while_it_advances_is_never_failed_for_it() {
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "advancing.example").await;
+    let id = queue
+        .enqueue(
+            site_id,
+            "advancing.example",
+            CrawlTrigger::Schedule,
+            5,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    // Five deploys that kill the worker outright, each run getting further than the last.
+    for (i, pages) in [120, 450, 900, 1_300, 2_000].into_iter().enumerate() {
+        run_and_lose_worker_at(&queue, &db.pool, id, &format!("w{i}"), pages).await;
+        assert_eq!(
+            stall_state(&db.pool, id).await,
+            ("queued".into(), i as i16 + 1, 0, pages as i32)
+        );
+        // The next run starts with no progress of its own.
+        let progress: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT progress FROM crawls WHERE id = $1")
+                .bind(id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(progress, None);
+    }
+}
+
+#[tokio::test]
+async fn a_crawl_that_keeps_dying_at_the_same_point_fails_and_progress_resets_the_count() {
+    use codoseo_store::crawl_queue::STALE_REASON;
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "oom2.example").await;
+    let id = queue
+        .enqueue(site_id, "oom2.example", CrawlTrigger::Manual, 2, None, None)
+        .await
+        .unwrap();
+    // The first run gets to 3,000 pages: further than any before it, not a stall.
+    run_and_lose_worker_at(&queue, &db.pool, id, "w1", 3_000).await;
+    assert_eq!(
+        stall_state(&db.pool, id).await,
+        ("queued".into(), 1, 0, 3_000)
+    );
+    // Two runs die at (or before) the same point...
+    run_and_lose_worker_at(&queue, &db.pool, id, "w2", 3_000).await;
+    run_and_lose_worker_at(&queue, &db.pool, id, "w3", 2_950).await;
+    assert_eq!(
+        stall_state(&db.pool, id).await,
+        ("queued".into(), 3, 2, 3_000)
+    );
+    // ...then one gets further, which starts the count over.
+    run_and_lose_worker_at(&queue, &db.pool, id, "w4", 3_100).await;
+    assert_eq!(
+        stall_state(&db.pool, id).await,
+        ("queued".into(), 4, 0, 3_100)
+    );
+    // Three in a row at that point fail it.
+    run_and_lose_worker_at(&queue, &db.pool, id, "w5", 3_100).await;
+    run_and_lose_worker_at(&queue, &db.pool, id, "w6", 3_050).await;
+    run_and_lose_worker_at(&queue, &db.pool, id, "w7", 3_100).await;
+    assert_eq!(
+        stall_state(&db.pool, id).await,
+        ("failed".into(), 7, 3, 3_100)
+    );
+    assert_eq!(
+        requeue_state(&db.pool, id).await.2.as_deref(),
+        Some(STALE_REASON)
+    );
+    // It keeps the pages it had reached, for the crawls list.
+    let pages: Option<i64> =
+        sqlx::query_scalar("SELECT (progress->>'pages_done')::bigint FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(pages, Some(3_100));
+    assert!(queue.claim("w8").await.unwrap().is_none());
+    assert!(alert_jobs(&db.pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn ten_lost_workers_fail_a_crawl_even_while_it_advances() {
+    use codoseo_store::crawl_queue::{MAX_STALE_RUNS, STALE_RUNS_REASON};
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "creep.example").await;
+    let id = queue
+        .enqueue(
+            site_id,
+            "creep.example",
+            CrawlTrigger::Manual,
+            2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!STALE_RUNS_REASON.contains('\u{2014}'));
+    for i in 0..MAX_STALE_RUNS {
+        run_and_lose_worker_at(&queue, &db.pool, id, &format!("w{i}"), 100 + i as u32).await;
+    }
+    assert_eq!(
+        requeue_state(&db.pool, id).await,
+        ("failed".into(), 10, Some(STALE_RUNS_REASON.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_retry_after_a_failure_starts_the_stale_counts_over() {
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "retry.example").await;
+    let id = queue
+        .enqueue(
+            site_id,
+            "retry.example",
+            CrawlTrigger::Manual,
+            2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    run_and_lose_worker_at(&queue, &db.pool, id, "w1", 0).await;
+    run_and_lose_worker_at(&queue, &db.pool, id, "w2", 0).await;
+    assert_eq!(stall_state(&db.pool, id).await, ("queued".into(), 2, 2, 0));
+    run_and_lose_worker_at(&queue, &db.pool, id, "w3", 500).await;
+    queue.claim("w4").await.unwrap().expect("claimable");
+    queue
+        .finish_failed(id, "internal error", "w4")
+        .await
+        .unwrap();
+    assert_eq!(stall_state(&db.pool, id).await, ("queued".into(), 0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_its_crawl_can_no_longer_write_to_it() {
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "handoff.example").await;
+    let id = queue
+        .enqueue(
+            site_id,
+            "handoff.example",
+            CrawlTrigger::Manual,
+            2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    queue.claim("old").await.unwrap().expect("claimable");
+    assert!(queue.release(id, "old").await.unwrap());
+    queue.claim("new").await.unwrap().expect("claimable");
+    let progress = Progress {
+        pages_done: 99,
+        queued: 0,
+        failures: 0,
+        depth: 1,
+        elapsed_ms: 1,
+    };
+    // The old worker's leftover writes are all refused.
+    assert!(!queue.heartbeat(id, "old", &progress).await.unwrap());
+    assert!(!queue.touch(id, "old").await.unwrap());
+    queue
+        .add_live_rows(id, "old", &[live_row(1)])
+        .await
+        .unwrap();
+    assert!(
+        crawls::live_rows(&db.pool, id, 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The new owner's go through.
+    queue
+        .add_live_rows(id, "new", &[live_row(1)])
+        .await
+        .unwrap();
+    let probe = codoseo_core::output::LiveProbe {
+        token: "GPTBot".to_owned(),
+        outcome: "same".to_owned(),
+        status: Some(200),
+    };
+    queue
+        .set_live_probes(id, "old", &live_row(1).url, std::slice::from_ref(&probe))
+        .await
+        .unwrap();
+    assert!(queue.touch(id, "new").await.unwrap());
+    let rows = crawls::live_rows(&db.pool, id, 0, 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].probes.is_empty(),
+        "the old worker's probes never landed"
+    );
+    queue
+        .set_live_probes(id, "new", &live_row(1).url, &[probe])
+        .await
+        .unwrap();
+    assert_eq!(
+        crawls::live_rows(&db.pool, id, 0, 10).await.unwrap()[0]
+            .probes
+            .len(),
+        1
+    );
+    let stored: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT progress FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, None, "the old worker's progress never landed");
 }

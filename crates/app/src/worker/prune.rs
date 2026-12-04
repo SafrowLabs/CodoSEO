@@ -10,8 +10,11 @@ use tokio_util::sync::CancellationToken;
 
 /// How often an idle prune task looks for queued crawls.
 pub const PRUNE_PERIOD: Duration = Duration::from_secs(30);
-/// The pause between two batches.
-const PRUNE_PAUSE: Duration = Duration::from_millis(100);
+/// The pause between two batches: each batch holds one of the pool's connections (5, shared
+/// with the web app in `all` mode) for well under a second, and then lets go for this long.
+/// A 10,000-page crawl (up to about 55 batches with its inlinks, broken targets and structured
+/// items at their caps) goes in about a minute at worst, after up to [`PRUNE_PERIOD`].
+const PRUNE_PAUSE: Duration = Duration::from_millis(500);
 
 /// Runs until `shutdown` fires: every [`PRUNE_PERIOD`], deletes batches of
 /// [`prune::BATCH`] rows until nothing is queued. Stopping mid-way loses nothing: each batch is
@@ -36,7 +39,9 @@ async fn drain(pool: &PgPool, shutdown: &CancellationToken) {
             Ok(step) if step.more() => {}
             Ok(_) => return,
             Err(e) => {
-                tracing::warn!(error = %e, "prune: a batch failed; trying again later");
+                // The crawl it was on goes to the back, so the others still get their turn.
+                let deferred = prune::defer_head(pool).await.ok().flatten();
+                tracing::warn!(error = %e, crawl_id = ?deferred, "prune: a batch failed; trying again later");
                 return;
             }
         }
