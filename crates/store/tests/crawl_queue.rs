@@ -723,3 +723,192 @@ async fn live_rows_are_added_once_read_in_crawl_order_and_reset_for_a_retry() {
             .is_empty()
     );
 }
+
+/// Claims `id` as `worker`, then lets its heartbeat go stale and runs the sweep, as after a
+/// worker killed hard.
+async fn claim_and_lose_worker(queue: &CrawlQueue, pool: &sqlx::PgPool, id: Uuid, worker: &str) {
+    let claimed = queue.claim(worker).await.unwrap().expect("claimable");
+    assert_eq!(claimed.id, id);
+    sqlx::query("UPDATE crawls SET heartbeat_at = now() - interval '5 minutes' WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
+            .requeue_stale(StdDuration::from_secs(60))
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+async fn requeue_state(pool: &sqlx::PgPool, id: Uuid) -> (String, i16, Option<String>) {
+    sqlx::query_as("SELECT status::text, stale_requeues, failure_reason FROM crawls WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_crawl_whose_worker_keeps_dying_fails_the_third_time_instead_of_looping() {
+    use codoseo_store::crawl_queue::{MAX_STALE_RUNS, STALE_REASON};
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "oom.example").await;
+    let id = queue
+        .enqueue(site_id, "oom.example", CrawlTrigger::Manual, 2, None, None)
+        .await
+        .unwrap();
+    assert_eq!(MAX_STALE_RUNS, 3);
+    // Every user-facing reason reads plainly; never an em dash.
+    assert!(!STALE_REASON.contains('\u{2014}'));
+
+    claim_and_lose_worker(&queue, &db.pool, id, "w1").await;
+    assert_eq!(
+        requeue_state(&db.pool, id).await,
+        ("queued".into(), 1, None)
+    );
+    claim_and_lose_worker(&queue, &db.pool, id, "w2").await;
+    assert_eq!(
+        requeue_state(&db.pool, id).await,
+        ("queued".into(), 2, None)
+    );
+    claim_and_lose_worker(&queue, &db.pool, id, "w3").await;
+    assert_eq!(
+        requeue_state(&db.pool, id).await,
+        ("failed".into(), 3, Some(STALE_REASON.to_owned()))
+    );
+
+    // Failed for good: nothing left to claim, and the sweep leaves it alone.
+    assert!(queue.claim("w4").await.unwrap().is_none());
+    assert_eq!(
+        queue
+            .requeue_stale(StdDuration::from_secs(60))
+            .await
+            .unwrap(),
+        0
+    );
+    let finished: Option<OffsetDateTime> =
+        sqlx::query_scalar("SELECT finished_at FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(finished.is_some());
+    // An internal failure, like the memory budget: no "couldn't reach your site" alert.
+    assert!(alert_jobs(&db.pool).await.is_empty());
+    let shown = crawls::get(&db.pool, site_id, id).await.unwrap().unwrap();
+    assert_eq!(shown.failure_reason.as_deref(), Some(STALE_REASON));
+}
+
+#[tokio::test]
+async fn a_clean_shutdown_hands_the_crawl_back_without_counting_it() {
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "deploys.example").await;
+    let id = queue
+        .enqueue(
+            site_id,
+            "deploys.example",
+            CrawlTrigger::Schedule,
+            5,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let queued_at: OffsetDateTime =
+        sqlx::query_scalar("SELECT queued_at FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+
+    // A busy deploy day: ten deploys in a row cut the crawl off, and it is never failed for it.
+    for i in 0..10 {
+        let worker = format!("w{i}");
+        queue.claim(&worker).await.unwrap().expect("claimable");
+        // Another worker can't hand it back.
+        assert!(!queue.release(id, "someone-else").await.unwrap());
+        assert!(queue.release(id, &worker).await.unwrap());
+        let (status, worker_id, heartbeat, requeues, kept_queued_at): (
+            String,
+            Option<String>,
+            Option<OffsetDateTime>,
+            i16,
+            OffsetDateTime,
+        ) = sqlx::query_as(
+            "SELECT status::text, worker_id, heartbeat_at, stale_requeues, queued_at \
+             FROM crawls WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (status.as_str(), worker_id, heartbeat, requeues),
+            ("queued", None, None, 0)
+        );
+        // It keeps its place in the queue.
+        assert_eq!(kept_queued_at, queued_at);
+        // Handing back twice is harmless.
+        assert!(!queue.release(id, &worker).await.unwrap());
+    }
+
+    // One hard kill in between still counts once.
+    claim_and_lose_worker(&queue, &db.pool, id, "killed").await;
+    assert_eq!(
+        requeue_state(&db.pool, id).await,
+        ("queued".into(), 1, None)
+    );
+
+    // A finished crawl is never handed back.
+    queue.claim("last").await.unwrap().expect("claimable");
+    sqlx::query("UPDATE crawls SET status = 'done', finished_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(!queue.release(id, "last").await.unwrap());
+    assert_eq!(requeue_state(&db.pool, id).await.0, "done");
+}
+
+#[tokio::test]
+async fn a_quick_audit_is_not_handed_back_and_the_sweep_fails_it_as_before() {
+    let db = TestDb::new().await;
+    let queue = CrawlQueue::new(db.pool.clone());
+    let site_id = make_site(&db.pool, "quick.example").await;
+    let id = queue
+        .enqueue(
+            site_id,
+            "quick.example",
+            CrawlTrigger::Quick,
+            0,
+            Some("web"),
+            None,
+        )
+        .await
+        .unwrap();
+    queue.claim("w").await.unwrap().expect("claimable");
+    assert!(!queue.release(id, "w").await.unwrap());
+    assert_eq!(requeue_state(&db.pool, id).await.0, "running");
+    sqlx::query("UPDATE crawls SET heartbeat_at = now() - interval '5 minutes' WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    queue
+        .requeue_stale(StdDuration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(
+        requeue_state(&db.pool, id).await,
+        (
+            "failed".into(),
+            0,
+            Some("the crawler stopped before the audit finished".into())
+        )
+    );
+}

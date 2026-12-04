@@ -1853,3 +1853,89 @@ async fn a_crawl_past_its_size_limit_ends_as_a_finished_crawl_with_its_pages() {
             .unwrap();
     assert_eq!(unreachable, 0);
 }
+
+#[tokio::test]
+async fn a_crawl_cut_off_by_a_clean_shutdown_goes_back_to_the_queue_uncounted() {
+    let db = TestDb::new().await;
+    let links: Vec<String> = (0..40).map(|i| format!("/p/{i}")).collect();
+    let links: Vec<&str> = links.iter().map(String::as_str).collect();
+    let site = SiteBuilder::new()
+        .html("/", "Home", &links)
+        .every_path(
+            codoseo_testkit::Page::html("<title>A page</title>")
+                .delayed(std::time::Duration::from_millis(400)),
+        )
+        .start()
+        .await;
+    let site_id = seed_owned_site(&db, site.url("/").as_str(), "pro").await;
+    let crawl_queue = CrawlQueue::new(db.pool.clone());
+    let id = crawl_queue
+        .enqueue(site_id, "example.test", CrawlTrigger::Manual, 2, None, None)
+        .await
+        .unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let worker = {
+        let pool = db.pool.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let crawl_queue = CrawlQueue::new(pool.clone());
+            let job_queue = JobQueue::new(pool.clone());
+            codoseo::worker::worker_loop(
+                &pool,
+                &crawl_queue,
+                &job_queue,
+                "test-worker",
+                DEFAULT_MEMORY_BUDGET,
+                AddressPolicy::AllowPrivate,
+                WorkerSettings {
+                    shutdown_grace: std::time::Duration::from_millis(300),
+                    ..fast_probes()
+                },
+                shutdown,
+            )
+            .await
+        })
+    };
+    // Let it get going, then shut the worker down as a deploy does.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(crawl_status(&db, id).await, "running");
+    shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(10), worker)
+        .await
+        .expect("the worker stops within its grace")
+        .unwrap();
+
+    let (status, worker_id, requeues, reason): (String, Option<String>, i16, Option<String>) =
+        sqlx::query_as(
+            "SELECT status::text, worker_id, stale_requeues, failure_reason FROM crawls \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (status.as_str(), worker_id, requeues, reason),
+        ("queued", None, 0, None),
+        "handed back at once, not counted as a lost worker"
+    );
+    let hits_then = site.hits();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(site.hits(), hits_then, "nothing fetches for it any more");
+
+    // The next worker takes it from the queue straight away (no stale wait) and finishes it.
+    assert!(
+        worker_loop_once_with(
+            &db.pool,
+            &crawl_queue,
+            &JobQueue::new(db.pool.clone()),
+            "next-worker",
+            DEFAULT_MEMORY_BUDGET,
+            AddressPolicy::AllowPrivate,
+            &fast_probes(),
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(crawl_status(&db, id).await, "done");
+}

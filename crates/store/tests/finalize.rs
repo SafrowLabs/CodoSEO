@@ -1,5 +1,5 @@
 //! T4.3: one-transaction finalize (pages/inlinks via `COPY`, site_files, changes, the crawl's
-//! own done/summary update, 2-crawl retention cleanup, default-rule alert jobs), backed by
+//! own done/summary update, queuing the 2-crawl retention cleanup, default-rule alert jobs), backed by
 //! real Postgres.
 
 mod support;
@@ -536,6 +536,19 @@ async fn finalize_keeps_only_the_latest_two_done_crawls_pages() {
     )
     .await
     .expect("finalize");
+
+    // Finalize only queues the older crawls; their rows go after the commit, in batches.
+    let mut queued: Vec<Uuid> = sqlx::query_scalar("SELECT crawl_id FROM crawl_detail_prunes")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    queued.sort();
+    let mut oldest = vec![old_crawl_ids[0], old_crawl_ids[1]];
+    oldest.sort();
+    assert_eq!(queued, oldest);
+    codoseo_store::prune::prune_all(&db.pool, codoseo_store::prune::BATCH)
+        .await
+        .expect("prune");
 
     // Oldest 2 of the 4 total `done` crawls (seeded crawl 0 and 1) must have lost their pages;
     // the newest seeded one (crawl 2) and the one just finalized must keep theirs.
@@ -1403,6 +1416,9 @@ async fn structured_items_go_with_the_crawls_retention_drops() {
         .expect("finalize");
         crawls.push(crawl_id);
     }
+    codoseo_store::prune::prune_all(&db.pool, codoseo_store::prune::BATCH)
+        .await
+        .expect("prune");
     let kept: Vec<Uuid> =
         sqlx::query_scalar("SELECT DISTINCT crawl_id FROM structured_items ORDER BY crawl_id")
             .fetch_all(&db.pool)
@@ -1412,5 +1428,362 @@ async fn structured_items_go_with_the_crawls_retention_drops() {
     assert!(
         !kept.contains(&crawls[0]),
         "the oldest crawl's items are gone"
+    );
+}
+
+// ── The batched prune of older crawls' rows (`codoseo_store::prune`) ────────────────────────
+
+use codoseo_store::prune::{self, Pruned};
+
+/// The per-page tables the prune empties, in its order.
+const PRUNED_TABLES: [&str; 7] = [
+    "pages",
+    "inlinks",
+    "broken_targets",
+    "structured_items",
+    "site_files",
+    "crawl_graphs",
+    "render_pages",
+];
+
+/// A site with an owner (the rendered sample needs one).
+async fn owned_site(pool: &sqlx::PgPool, domain: &str) -> Uuid {
+    let account: Uuid = sqlx::query_scalar("INSERT INTO accounts (email) VALUES ($1) RETURNING id")
+        .bind(format!("owner@{domain}"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO sites (account_id, domain, start_url) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(account)
+    .bind(domain)
+    .bind(format!("https://{domain}/"))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A `done` crawl finished `hours_ago` with `pages` pages, twice as many inlinks, a few broken
+/// targets and structured items, its site files, its graph and a rendered sample of 3 pages.
+async fn done_crawl_with_rows(
+    pool: &sqlx::PgPool,
+    site_id: Uuid,
+    domain: &str,
+    hours_ago: i32,
+    pages: i32,
+) -> Uuid {
+    let crawl_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO crawls (site_id, domain, trigger, priority, status, finished_at) \
+         VALUES ($1, $2, 'manual', 2, 'done', now() - make_interval(hours => $3)) RETURNING id",
+    )
+    .bind(site_id)
+    .bind(domain)
+    .bind(hours_ago)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for sql in [
+        "INSERT INTO pages (crawl_id, site_id, url, url_hash, status, indexability) \
+         SELECT $1, $2, 'https://x.example/p' || g, g, 200, 'indexable' FROM generate_series(1, $3) g",
+        "INSERT INTO inlinks (crawl_id, target_url_hash, from_url) \
+         SELECT $1, g % 5, 'https://x.example/p' || g FROM generate_series(1, $3 * 2) g WHERE $2 IS NOT NULL",
+        "INSERT INTO broken_targets (crawl_id, from_url_hash, kind, status, target_url) \
+         SELECT $1, g, 'link', 404, 'https://gone.example/' || g FROM generate_series(1, 7) g \
+         WHERE $2 IS NOT NULL AND $3 > 0",
+        "INSERT INTO structured_items (crawl_id, from_url_hash, position, format, types, features, \
+           eligible, problems) \
+         SELECT $1, g, 0, 'json_ld', 'Product', 0, 0, '[]' FROM generate_series(1, 6) g \
+         WHERE $2 IS NOT NULL AND $3 > 0",
+        "INSERT INTO site_files (crawl_id, site_id, robots_status) SELECT $1, $2, 200 WHERE $3 > 0",
+        "INSERT INTO crawl_graphs (crawl_id, pages, edges, body) \
+         SELECT $1, 0, 0, '' WHERE $2 IS NOT NULL AND $3 > 0",
+    ] {
+        sqlx::query(sql)
+            .bind(crawl_id)
+            .bind(site_id)
+            .bind(pages)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    let urls: Vec<Url> = (1..=3)
+        .map(|i| Url::parse(&format!("https://{domain}/r{i}")).unwrap())
+        .collect();
+    codoseo_store::render::enqueue(pool, crawl_id, codoseo_store::render::Tier::Standard, &urls)
+        .await
+        .unwrap()
+        .expect("a sample");
+    crawl_id
+}
+
+/// The crawl's rows in each of [`PRUNED_TABLES`].
+async fn rows_of(pool: &sqlx::PgPool, crawl_id: Uuid) -> Vec<i64> {
+    let mut counts = Vec::new();
+    for table in PRUNED_TABLES {
+        let sql = if table == "render_pages" {
+            "SELECT count(*) FROM render_pages p JOIN render_samples r ON r.id = p.sample_id \
+             WHERE r.crawl_id = $1"
+                .to_owned()
+        } else {
+            format!("SELECT count(*) FROM {table} WHERE crawl_id = $1")
+        };
+        counts.push(
+            sqlx::query_scalar(&sql)
+                .bind(crawl_id)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+        );
+    }
+    counts
+}
+
+/// Finalizes a new crawl of the site with one page.
+async fn finalize_new(pool: &sqlx::PgPool, site_id: Uuid, domain: &str) -> Uuid {
+    let crawl_id = make_crawl(pool, site_id, domain).await;
+    let out = empty_output(vec![sample_page(1)], StopReason::Completed);
+    finalize(
+        pool,
+        crawl_id,
+        site_id,
+        WORKER_ID,
+        &out,
+        &empty_report(),
+        &[],
+        None,
+    )
+    .await
+    .expect("finalize");
+    crawl_id
+}
+
+async fn queued_for_pruning(pool: &sqlx::PgPool) -> Vec<Uuid> {
+    let mut ids: Vec<Uuid> = sqlx::query_scalar("SELECT crawl_id FROM crawl_detail_prunes")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn older_crawls_rows_go_after_finalize_in_batches_and_only_theirs() {
+    let db = TestDb::new().await;
+    let pool = &db.pool;
+    let site_id = owned_site(pool, "prune.example").await;
+    let old: Vec<Uuid> = [
+        done_crawl_with_rows(pool, site_id, "prune.example", 30, 12).await,
+        done_crawl_with_rows(pool, site_id, "prune.example", 20, 3).await,
+        done_crawl_with_rows(pool, site_id, "prune.example", 10, 4).await,
+    ]
+    .to_vec();
+    let full_old0 = rows_of(pool, old[0]).await;
+    assert_eq!(full_old0, vec![12, 24, 7, 6, 1, 1, 3]);
+    let kept_before = rows_of(pool, old[2]).await;
+
+    let current = finalize_new(pool, site_id, "prune.example").await;
+    let current_rows = rows_of(pool, current).await;
+    // Finalize deletes nothing itself any more: it queues the crawls past the latest two.
+    assert_eq!(rows_of(pool, old[0]).await, full_old0);
+    let mut expected = vec![old[0], old[1]];
+    expected.sort();
+    assert_eq!(queued_for_pruning(pool).await, expected);
+
+    // Batches of at most 5 rows, one table of one crawl at a time.
+    let steps = prune::prune_all(pool, 5).await.unwrap();
+    let mut pages_batches = Vec::new();
+    for step in &steps {
+        match step {
+            Pruned::Batch {
+                crawl_id,
+                table,
+                rows,
+            } => {
+                assert!(*rows <= 5, "{step:?}");
+                assert!(old[..2].contains(crawl_id), "{step:?}");
+                if *crawl_id == old[0] && *table == "pages" {
+                    pages_batches.push(*rows);
+                }
+            }
+            Pruned::Finished { crawl_id } => assert!(old[..2].contains(crawl_id)),
+            other => panic!("unexpected step {other:?}"),
+        }
+    }
+    assert_eq!(pages_batches, vec![5, 5, 2]);
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|s| matches!(s, Pruned::Finished { .. }))
+            .count(),
+        2
+    );
+    for id in &old[..2] {
+        assert_eq!(rows_of(pool, *id).await, vec![0; 7], "crawl {id}");
+    }
+    // The latest two crawls are untouched, and the older crawls keep their row and sample.
+    assert_eq!(rows_of(pool, old[2]).await, kept_before);
+    assert_eq!(rows_of(pool, current).await, current_rows);
+    let crawls: i64 = sqlx::query_scalar("SELECT count(*) FROM crawls WHERE site_id = $1")
+        .bind(site_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(crawls, 4);
+    let samples: i64 = sqlx::query_scalar("SELECT count(*) FROM render_samples")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(samples, 3);
+
+    // Done: running it again finds nothing and changes nothing.
+    assert!(queued_for_pruning(pool).await.is_empty());
+    assert_eq!(prune::prune_once(pool, 5).await.unwrap(), Pruned::Idle);
+    assert_eq!(rows_of(pool, old[2]).await, kept_before);
+}
+
+#[tokio::test]
+async fn the_prune_never_touches_the_latest_two_or_an_unfinished_crawl() {
+    let db = TestDb::new().await;
+    let pool = &db.pool;
+    let site_id = owned_site(pool, "guard.example").await;
+    let older = done_crawl_with_rows(pool, site_id, "guard.example", 20, 4).await;
+    let newer = done_crawl_with_rows(pool, site_id, "guard.example", 10, 4).await;
+    // A crawl still running (as during its finalize) with rows of its own.
+    let running = make_crawl(pool, site_id, "guard.example").await;
+    sqlx::query(
+        "INSERT INTO pages (crawl_id, site_id, url, url_hash, status, indexability) \
+         VALUES ($1, $2, 'https://guard.example/', 1, 200, 'indexable')",
+    )
+    .bind(running)
+    .bind(site_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    // Queued by mistake, whatever put them there.
+    for id in [older, newer, running] {
+        sqlx::query("INSERT INTO crawl_detail_prunes (crawl_id, site_id) VALUES ($1, $2)")
+            .bind(id)
+            .bind(site_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    let steps = prune::prune_all(pool, 5).await.unwrap();
+    assert_eq!(steps.len(), 3);
+    assert!(steps.iter().all(|s| matches!(s, Pruned::Skipped { .. })));
+    assert_eq!(rows_of(pool, older).await, vec![4, 8, 7, 6, 1, 1, 3]);
+    assert_eq!(rows_of(pool, newer).await, vec![4, 8, 7, 6, 1, 1, 3]);
+    assert_eq!(rows_of(pool, running).await[0], 1);
+    assert!(queued_for_pruning(pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_prune_cut_off_partway_carries_on_and_a_crawl_is_queued_once() {
+    let db = TestDb::new().await;
+    let pool = &db.pool;
+    let site_id = owned_site(pool, "resume.example").await;
+    let oldest = done_crawl_with_rows(pool, site_id, "resume.example", 30, 12).await;
+    done_crawl_with_rows(pool, site_id, "resume.example", 20, 2).await;
+    finalize_new(pool, site_id, "resume.example").await;
+    assert_eq!(queued_for_pruning(pool).await, vec![oldest]);
+
+    // Two batches, then the worker stops (a deploy).
+    for _ in 0..2 {
+        assert!(matches!(
+            prune::prune_once(pool, 5).await.unwrap(),
+            Pruned::Batch {
+                table: "pages",
+                rows: 5,
+                ..
+            }
+        ));
+    }
+    assert_eq!(rows_of(pool, oldest).await[0], 2);
+
+    // Another crawl finishes meanwhile: the half-pruned crawl stays queued once, and the one
+    // that just dropped out of the latest two joins it.
+    let second_oldest: Uuid = sqlx::query_scalar(
+        "SELECT id FROM crawls WHERE site_id = $1 AND status = 'done' \
+         ORDER BY finished_at DESC, id DESC OFFSET 1 LIMIT 1",
+    )
+    .bind(site_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let latest = finalize_new(pool, site_id, "resume.example").await;
+    let mut expected = vec![oldest, second_oldest];
+    expected.sort();
+    assert_eq!(queued_for_pruning(pool).await, expected);
+
+    // A new worker carries on where the old one stopped.
+    prune::prune_all(pool, 5).await.unwrap();
+    assert_eq!(rows_of(pool, oldest).await, vec![0; 7]);
+    assert_eq!(rows_of(pool, second_oldest).await, vec![0; 7]);
+    assert_eq!(rows_of(pool, latest).await[0], 1);
+    let with_pages: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT crawl_id) FROM pages WHERE site_id = $1")
+            .bind(site_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(with_pages, 2);
+}
+
+#[tokio::test]
+async fn pages_of_a_crawl_queued_for_pruning_are_not_read_as_kept() {
+    let db = TestDb::new().await;
+    let pool = &db.pool;
+    let site_id = owned_site(pool, "gone.example").await;
+    // Page hash 12 is only in the oldest crawl; hash 1 is in every crawl.
+    done_crawl_with_rows(pool, site_id, "gone.example", 30, 12).await;
+    done_crawl_with_rows(pool, site_id, "gone.example", 20, 2).await;
+    sqlx::query("UPDATE sites SET key_pages = ARRAY[1, 12]::bigint[] WHERE id = $1")
+        .bind(site_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        codoseo_store::explorer::page_exists(pool, site_id, 12)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        codoseo_store::sites::starred_urls(pool, site_id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    finalize_new(pool, site_id, "gone.example").await;
+    // Its rows are still there, waiting for the prune, but no longer read as the site's.
+    assert!(
+        !codoseo_store::explorer::page_exists(pool, site_id, 12)
+            .await
+            .unwrap()
+    );
+    assert!(
+        codoseo_store::explorer::page_exists(pool, site_id, 1)
+            .await
+            .unwrap()
+    );
+    let starred = codoseo_store::sites::starred_urls(pool, site_id)
+        .await
+        .unwrap();
+    assert_eq!(starred.len(), 1);
+    // The same once they are gone.
+    prune::prune_all(pool, prune::BATCH).await.unwrap();
+    assert!(
+        !codoseo_store::explorer::page_exists(pool, site_id, 12)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        codoseo_store::sites::starred_urls(pool, site_id)
+            .await
+            .unwrap()
+            .len(),
+        1
     );
 }
