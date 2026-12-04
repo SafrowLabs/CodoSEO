@@ -545,14 +545,37 @@ async fn requests_the_page_gave_up_on_are_no_error() {
     page.requests = vec![
         FakeRequest::new("https://shop.test/app.js", "Script"),
         FakeRequest::new("https://ads.test/x.js", "Script"),
+        // Blocked (images are skipped), but gone before the block: not counted.
+        FakeRequest::new("https://shop.test/hero.jpg", "Image"),
     ];
     page.challenges = vec!["Proxy".into()];
-    page.stale_requests = true;
+    page.refuse_requests = Some("Invalid InterceptionId.".into());
     let (chrome, r) = run(page, |_| {}).await;
     let r = r.expect("rendered");
     assert!(r.html.contains("<h1>Hi</h1>"));
     assert_eq!(decision(&chrome, "r0").0, "Fetch.continueRequest");
+    assert_eq!(decision(&chrome, "r2").0, "Fetch.failRequest");
+    assert_eq!(r.stats.blocked, 0, "{:?}", r.stats);
     assert!(disposed(&chrome));
+}
+
+/// Any other refusal of an answer is still an error: only the two "already gone" ones are let
+/// pass.
+#[tokio::test]
+async fn other_refusals_of_an_answer_are_errors() {
+    let mut page = html_page();
+    page.requests = vec![FakeRequest::new("https://shop.test/app.js", "Script")];
+    page.refuse_requests = Some("Some other refusal.".into());
+    let (_chrome, r) = run(page, |_| {}).await;
+    assert!(
+        matches!(
+            r,
+            Err(RenderError::Cdp(
+                codoseo_render::cdp::CdpError::Protocol { .. }
+            ))
+        ),
+        "{r:?}"
+    );
 }
 
 /// A browser that can't set the render up is told from a page that failed.

@@ -26,6 +26,9 @@
 //!    ends the connection, so a second request never reaches the first one's origin.
 //!    Either way the bytes count against the page's budget, an idle connection ends after
 //!    [`ProxyLimits::idle`], and every connection of the page ends when its credential expires.
+//!
+//! Each refusal and upstream failure after step 4 is counted for the page ([`crate::report`]),
+//! so the worker can tell a page the gateway refused from a gateway that failed.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -45,6 +48,7 @@ use crate::admission::{Admission, PreAuth, Slots};
 use crate::guard::{Guard, Refusal};
 use crate::head::{HeadError, RequestHead, read_head, read_response_head};
 use crate::pipe::{Budget, PipeLimits, pipe};
+use crate::report::{Reports, Seen};
 use crate::token::{Claims, Keys, basic_credentials};
 
 /// Largest response head read from an origin.
@@ -132,7 +136,17 @@ pub struct Proxy<L: Lookup + Clone, C: Connect> {
     limits: ProxyLimits,
     admission: Arc<Admission>,
     pages: Mutex<HashMap<String, PageUse>>,
+    reports: Arc<Reports>,
+    /// Names known to resolve, looked up when a page's name could not be: if any resolves, the
+    /// failure is the page's (its name's servers); only if all fail is the gateway's resolver
+    /// in trouble. Empty: every failed lookup is the gateway's.
+    probe_names: Vec<String>,
+    /// The last probe: when, and whether the resolver answered.
+    probe: Mutex<Option<(std::time::Instant, bool)>>,
 }
+
+/// How long one resolver probe's answer is reused.
+const PROBE_TTL: Duration = Duration::from_secs(10);
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -160,7 +174,46 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             }),
             limits,
             pages: Mutex::new(HashMap::new()),
+            reports: Arc::new(Reports::new()),
+            probe_names: Vec::new(),
+            probe: Mutex::new(None),
         }
+    }
+
+    /// Checks the gateway's own resolver with `names` when a page's name could not be looked up.
+    pub fn with_probe_names(mut self, names: Vec<String>) -> Proxy<L, C> {
+        self.probe_names = names.into_iter().filter(|n| !n.is_empty()).collect();
+        self
+    }
+
+    /// Whether the gateway's resolver works now (its last answer reused for [`PROBE_TTL`]).
+    async fn resolver_works(&self) -> bool {
+        if self.probe_names.is_empty() {
+            return false;
+        }
+        if let Some((at, ok)) = *self.probe.lock().unwrap_or_else(|p| p.into_inner())
+            && at.elapsed() < PROBE_TTL
+        {
+            return ok;
+        }
+        let mut ok = false;
+        for name in &self.probe_names {
+            if self.guard.resolver_answers(name).await {
+                ok = true;
+                break;
+            }
+        }
+        if !ok {
+            tracing::warn!(names = ?self.probe_names, "render proxy: the gateway's resolver did not answer");
+        }
+        *self.probe.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((std::time::Instant::now(), ok));
+        ok
+    }
+
+    /// What the proxy saw of each page, for the relay to hand to the worker.
+    pub fn reports(&self) -> Arc<Reports> {
+        Arc::clone(&self.reports)
     }
 
     /// Accepts connections until `shutdown`.
@@ -253,17 +306,20 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             }
         };
 
+        let page_key = crate::report::key(&claims.page, claims.expires);
+        let seen = |s: Seen| self.reports.record(&page_key, claims.expires, s);
         let Some(_session) = self.admission.authenticate(pre) else {
             tracing::warn!(page = %claims.page, "render proxy: every session slot is taken");
+            seen(Seen::Busy);
             let _ = client
                 .write_all(&status(503, "Service Unavailable", ""))
                 .await;
             return;
         };
 
-        let page_key = format!("{}.{}", claims.page, claims.expires);
         let Some((budget, _open)) = self.open(&claims) else {
             tracing::info!(page = %claims.page, "render proxy: page over its connection caps");
+            seen(Seen::Refused);
             let _ = client
                 .write_all(&status(429, "Too Many Requests", ""))
                 .await;
@@ -289,6 +345,15 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             Ok(a) => a,
             Err(refusal) => {
                 tracing::info!(page = %claims.page, %refusal, "render proxy: refused");
+                // A page's name that could not be looked up is the page's doing (a hostile page
+                // can point at servers that answer SERVFAIL or never answer) unless the
+                // gateway's own resolver fails a known-good name too.
+                seen(match refusal {
+                    // Every lookup slot taken: the gateway's trouble.
+                    Refusal::LookupBusy => Seen::Busy,
+                    Refusal::LookupFailed if !self.resolver_works().await => Seen::LookupFailed,
+                    _ => Seen::Refused,
+                });
                 let _ = client.write_all(&status(403, "Forbidden", "")).await;
                 return;
             }
@@ -298,7 +363,12 @@ impl<L: Lookup + Clone, C: Connect> Proxy<L, C> {
             tokio::time::timeout(self.limits.connect_timeout, self.connector.connect(addr)).await;
         let mut upstream = match upstream {
             Ok(Ok(s)) => s,
-            _ => {
+            other => {
+                seen(if other.is_err() {
+                    Seen::TimedOut
+                } else {
+                    Seen::Unreachable
+                });
                 let _ = client.write_all(&status(502, "Bad Gateway", "")).await;
                 return;
             }

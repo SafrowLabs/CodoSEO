@@ -75,6 +75,10 @@ After each monitored crawl the worker fetches a few important pages as the AI se
 | `SENTRY_DSN` | none | web, worker, all, migrate | Report panics and errors to Sentry. Nothing is sent without it. An invalid DSN is logged and ignored. |
 | `SENTRY_ENVIRONMENT` | the value of `CODOSEO_MODE`, or `selfhost` | same | Environment name attached to Sentry events. |
 
+## Rendered JavaScript sample
+
+Off unless `CODOSEO_RENDER_CDP_URL` is set. `CODOSEO_RENDER_CDP_URL`, `CODOSEO_RENDER_TOKEN` and `CODOSEO_RENDER_PROXY` go on the web app and the worker with the same values; the browser and the render gateway have their own. Every variable, the deploy file and the switch-on checklist are in [rendering.md](rendering.md).
+
 ## Not read by the app
 
 `POSTGRES_PASSWORD`, `CODOSEO_VERSION`, `CODOSEO_PORT` and `CODOSEO_IMAGE` appear in the compose files and `.env.example` only. Compose uses them to build the image name, the port mapping and the database password.

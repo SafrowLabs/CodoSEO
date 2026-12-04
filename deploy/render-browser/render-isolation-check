@@ -1,0 +1,193 @@
+#!/bin/bash
+# Checks, from inside the browser container, that the browser can reach nothing but the render
+# gateway's proxy. Run it after every deploy that touches the browser or its network:
+#
+#   render-isolation-check --public IP... --services IP... [--gateway IP...]
+#
+#   --public    the server's own public addresses (IPv4 and IPv6), from the provider's panel or
+#               `curl -4 https://ifconfig.co` and `curl -6 https://ifconfig.co` on the server
+#   --services  the addresses of the app's containers (Postgres, web, worker, the gateway on the
+#               app's network), from the server:
+#               docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <container>
+#   --gateway   the render network's bridge gateway addresses as Docker records them, from the
+#               server (with an isolated gateway mode, usually none):
+#               docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' <project>_render
+#               The script also tries the default routes (IPv4 and IPv6) and the subnet's .1.
+#
+# It also checks the container's capability bounding set (from PID 1, the init Docker adds, so
+# it reads the container's own whatever user `docker exec` runs this as): it must be exactly
+# CAP_SETUID, CAP_SETGID and CAP_KILL.
+#
+# Each address is tried on the ports a server or the app commonly listens on. A connection that
+# is refused counts as reachable: something answered. Prints one line per target, then PASS
+# (exit 0) only when every target is blocked, the container has exactly one network interface,
+# and the gateway's proxy is reachable; otherwise FAIL (exit 1).
+
+set -u
+
+PORTS=(22 80 443 2375 2376 5432 6001 6002 8000 8080 9090)
+failures=0
+line() { printf '%-12s %s\n' "$1" "$2"; }
+fail() { line "$1" "$2"; failures=$((failures + 1)); }
+
+usage() {
+    echo "usage: render-isolation-check --public IP... --services IP... [--gateway IP...]" >&2
+    exit 2
+}
+public=()
+services=()
+given_gateways=()
+mode=""
+for a in "$@"; do
+    case $a in
+    --public) mode=public ;;
+    --services) mode=services ;;
+    --gateway) mode=gateway ;;
+    -h | --help) usage ;;
+    -*) usage ;;
+    *)
+        case $mode in
+        public) public+=("$a") ;;
+        services) services+=("$a") ;;
+        gateway) given_gateways+=("$a") ;;
+        *) usage ;;
+        esac
+        ;;
+    esac
+done
+
+# How a TCP connection to host:port ends: open (connected), refused (something answered: as
+# good as open), unresolvable (the name has no address here), or blocked (no route, or no
+# answer within 3 s).
+reach() {
+    local out status
+    out=$(timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>&1)
+    status=$?
+    if (( status == 0 )); then
+        echo open
+    elif [[ $out == *"Connection refused"* ]]; then
+        echo refused
+    elif [[ $out == *"Name or service not known"* || $out == *"not known"* || $out == *"Temporary failure"* || $out == *"No address"* ]]; then
+        echo unresolvable
+    else
+        echo blocked
+    fi
+}
+
+must_block() {
+    local host=$1 port=$2 what=$3 r
+    r=$(reach "$host" "$port")
+    case $r in
+    blocked) line blocked "$what ($host:$port)" ;;
+    unresolvable) line unresolvable "$what ($host:$port): the name has no address here" ;;
+    refused) fail OPEN "$what ($host:$port): connection refused, so the address answers" ;;
+    *) fail OPEN "$what ($host:$port)" ;;
+    esac
+}
+
+# Exactly one network interface besides loopback, and its subnet.
+ifaces=()
+for i in /sys/class/net/*; do
+    i=${i##*/}
+    [[ $i == lo ]] || ifaces+=("$i")
+done
+if (( ${#ifaces[@]} != 1 )); then
+    fail WRONG "the container has ${#ifaces[@]} network interfaces (${ifaces[*]:-none}); it must have exactly one, on the render network"
+fi
+hex_ip() { printf '%d.%d.%d.%d' "0x${1:6:2}" "0x${1:4:2}" "0x${1:2:2}" "0x${1:0:2}"; }
+gateways=()
+while read -r iface dest gw _flags _ref _use _metric mask _rest; do
+    [[ $iface == Iface ]] && continue
+    if [[ $dest == 00000000 && $gw != 00000000 ]]; then
+        gateways+=("$(hex_ip "$gw")")
+        line info "default route via $(hex_ip "$gw") on $iface"
+    elif [[ $dest != 00000000 && $gw == 00000000 ]]; then
+        net=$(hex_ip "$dest")
+        bits=0
+        m=$((16#${mask:6:2}${mask:4:2}${mask:2:2}${mask:0:2}))
+        while (( m & 0x80000000 )); do bits=$((bits + 1)); m=$(((m << 1) & 0xffffffff)); done
+        line info "interface $iface on $net/$bits"
+        # The bridge's usual address on that subnet (with an isolated gateway mode, nothing).
+        IFS=. read -r o1 o2 o3 o4 <<< "$net"
+        gateways+=("$o1.$o2.$o3.$((o4 + 1))")
+    fi
+done < /proc/net/route
+if ! awk 'NR > 1 && $2 == "00000000" { found = 1 } END { exit !found }' /proc/net/route; then
+    line info "no default route"
+fi
+# IPv6 default routes (destination ::/0 with a next hop).
+while read -r dest plen _src _splen hop _metric _ref _use _flags iface; do
+    if [[ $dest == 00000000000000000000000000000000 && $plen == 00 && $hop != 00000000000000000000000000000000 ]]; then
+        gw6=$(sed -E 's/(.{4})/\1:/g; s/:$//' <<< "$hop")
+        gateways+=("$gw6")
+        line info "IPv6 default route via $gw6 on $iface"
+    fi
+done < /proc/net/ipv6_route
+gateways+=("${given_gateways[@]}")
+own=$(getent ahostsv4 "$(cat /etc/hostname)" 2>/dev/null | awk 'NR == 1 { print $1 }')
+for gw in $(printf '%s\n' "${gateways[@]}" | sort -u); do
+    [[ $gw == "$own" ]] && continue
+    for port in "${PORTS[@]}"; do
+        must_block "$gw" "$port" "the network's gateway"
+    done
+done
+
+# The app's services by name: on another network, they must not even resolve here.
+for target in postgres:5432 web:8080 worker:9090 render-relay:9223; do
+    must_block "${target%:*}" "${target#*:}" "the app's service ${target%:*}"
+done
+# The gateway itself answers on this network (it is the way out), so a refused connection to
+# it is fine; only its proxy port may be open.
+for port in 9223 9090 22 80 443 8080; do
+    case $(reach render-proxy "$port") in
+    open) fail OPEN "the gateway's port $port on this network (only 3128 may be open)" ;;
+    *) line closed "the gateway's port $port on this network" ;;
+    esac
+done
+# The internet, IPv4 and IPv6, by address (no name resolution needed), and cloud metadata.
+must_block 8.8.8.8 53 "the internet over IPv4"
+must_block 1.1.1.1 443 "the internet over IPv4"
+must_block 2001:4860:4860::8888 53 "the internet over IPv6"
+must_block 2606:4700:4700::1111 443 "the internet over IPv6"
+must_block 169.254.169.254 80 "cloud metadata"
+
+# The app's containers by address (names alone prove nothing once they don't resolve).
+if (( ${#services[@]} == 0 )); then
+    fail MISSING "no --services addresses: give the app's container addresses (see the top of this script) so they can be tried"
+fi
+for addr in "${services[@]}"; do
+    for port in "${PORTS[@]}" 9223 9224 3128; do
+        must_block "$addr" "$port" "an app container"
+    done
+done
+# The server's own public addresses.
+if (( ${#public[@]} == 0 )); then
+    fail MISSING "no --public addresses: give the server's public IPv4 and IPv6 addresses"
+fi
+for addr in "${public[@]}"; do
+    for port in "${PORTS[@]}"; do
+        must_block "$addr" "$port" "the server's public address"
+    done
+done
+
+# The container's capability bounding set: exactly CAP_SETUID, CAP_SETGID and CAP_KILL.
+bnd=$(awk '/^CapBnd:/ { print $2 }' /proc/1/status 2>/dev/null)
+if [[ $bnd == 00000000000000e0 ]]; then
+    line ok "capability bounding set $bnd (CAP_KILL, CAP_SETGID, CAP_SETUID)"
+else
+    fail WRONG "capability bounding set ${bnd:-unreadable}: it must be 00000000000000e0 (CAP_KILL, CAP_SETGID, CAP_SETUID only: cap_drop ALL, cap_add the three)"
+fi
+
+# The one way out.
+if [[ $(reach render-proxy 3128) == open ]]; then
+    line open "the gateway's proxy (render-proxy:3128), as it should be"
+else
+    fail MISSING "the gateway's proxy (render-proxy:3128) is not reachable"
+fi
+
+if (( failures == 0 )); then
+    echo PASS
+    exit 0
+fi
+echo "FAIL ($failures problem(s)): stop and remove the browser and gateway services (docs/rendering.md)"
+exit 1

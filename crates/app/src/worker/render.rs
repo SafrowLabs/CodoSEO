@@ -63,6 +63,8 @@ pub const BREAKER_LOCKUPS: i16 = 3;
 /// The most one page may take, from its fetch as served to its comparison. Past it the page
 /// fails and counts toward the breaker.
 pub const PAGE_DEADLINE: Duration = Duration::from_secs(90);
+/// How long the worker waits for a fresh browser (the watchdog gives one 60 s to answer).
+pub const RECYCLE_TIMEOUT: Duration = Duration::from_secs(70);
 /// Per request of the raw fetch, and the redirects it follows.
 const RAW_TIMEOUT: Duration = Duration::from_secs(15);
 const RAW_REDIRECTS: u8 = 3;
@@ -214,6 +216,9 @@ pub async fn enqueue_sample(
     )
     .await;
     match queued {
+        Ok(Ok(Some(id))) if urls.is_empty() => {
+            tracing::info!(sample = %id, "rendered sample: no page to render");
+        }
         Ok(Ok(Some(id))) => {
             tracing::info!(sample = %id, pages = urls.len(), "rendered sample queued");
         }
@@ -241,6 +246,12 @@ struct PageEnd {
     /// The renderer itself was unavailable (the browser or its proxy): no fault of the page,
     /// which goes back to the queue.
     unavailable: bool,
+    /// The gateway confirmed its own resolver failing (its known-good names too) while this
+    /// page's names were looked up: no fault of the page, which goes back (its give-back cap
+    /// still bounds it) without counting toward its sample's breaker, and the queue pauses
+    /// briefly instead of backing off more and more. A page's own unresolvable names are a page
+    /// failure, told apart by the gateway.
+    explained: bool,
 }
 
 fn failed(reason: impl Into<String>) -> PageEnd {
@@ -250,6 +261,7 @@ fn failed(reason: impl Into<String>) -> PageEnd {
         },
         lockup: false,
         unavailable: false,
+        explained: false,
     }
 }
 
@@ -368,7 +380,13 @@ pub enum Step {
     Unavailable,
     /// The page was no longer this worker's, or the worker is shutting down.
     Dropped,
+    /// The gateway's resolver is in trouble (confirmed by its own probes): the page went back
+    /// and the queue pauses for [`RESOLVER_PAUSE`], without the growing backoff.
+    Paused,
 }
+
+/// How long the loop pauses when the gateway reports its resolver in trouble.
+pub const RESOLVER_PAUSE: Duration = Duration::from_secs(15);
 
 /// What the loop keeps from one page to the next: only a cache. Anything that must hold across
 /// workers and restarts (the breaker, a page's unavailable count) is kept in the database.
@@ -421,6 +439,35 @@ pub async fn render_once(
         store::stop_at(pool, page.sample_id, page.n, worker_id, store::PLAN_REASON).await?;
         return Ok(Step::Rendered);
     }
+    // A fresh browser (a new process, an empty profile) before every page: the browser is shared
+    // by every worker, so no worker knows what the last page in it was, and nothing one page
+    // (or account) left in it may meet the next. No fresh browser, no render.
+    {
+        let asked = Instant::now();
+        let recycled = tokio::select! {
+            r = codoseo_render::cdp::recycle(&settings.cdp, &settings.relay_token, RECYCLE_TIMEOUT) => r,
+            () = heartbeat(pool, &page, worker_id) => return Ok(Step::Dropped),
+            () = shutdown.cancelled() => {
+                let _ = store::unclaim(pool, page.sample_id, page.n, worker_id).await;
+                return Ok(Step::Dropped);
+            }
+        };
+        match recycled {
+            Ok(()) => {
+                tracing::info!(
+                    ms = asked.elapsed().as_millis() as u64,
+                    "render: fresh browser"
+                );
+            }
+            Err(e) => {
+                // No fresh browser: the page goes back unchanged and uncounted while the loop
+                // backs off, as when the browser doesn't answer.
+                tracing::warn!(error = %e, "render: the browser could not be recycled");
+                store::unclaim(pool, page.sample_id, page.n, worker_id).await?;
+                return Ok(Step::Unavailable);
+            }
+        }
+    }
     let cdp = match connect(settings).await {
         Ok(c) => c,
         Err(e) => {
@@ -436,13 +483,7 @@ pub async fn render_once(
     // extractor or the comparison panic, ends as a failed page and the loop goes on.
     let work = async {
         let run = std::panic::AssertUnwindSafe(render_one(
-            pool,
-            settings,
-            &cdp,
-            &page,
-            &mut state.access,
-            access_key,
-            policy,
+            pool, settings, &cdp, &page, state, access_key, policy,
         ));
         match tokio::time::timeout(
             settings.page_deadline,
@@ -458,18 +499,10 @@ pub async fn render_once(
             Err(_) => lockup("The page took too long to fetch and render"),
         }
     };
-    let beat = async {
-        loop {
-            tokio::time::sleep(HEARTBEAT).await;
-            if let Ok(false) = store::heartbeat(pool, page.sample_id, page.n, worker_id).await {
-                return;
-            }
-        }
-    };
     let end = tokio::select! {
         end = work => end,
         // The page is no longer ours (queued again after a stale heartbeat).
-        () = beat => return Ok(Step::Dropped),
+        () = heartbeat(pool, &page, worker_id) => return Ok(Step::Dropped),
         () = shutdown.cancelled() => {
             // Back to the queue as it was, for the next worker.
             let _ = store::unclaim(pool, page.sample_id, page.n, worker_id).await;
@@ -477,14 +510,19 @@ pub async fn render_once(
         }
     };
     if end.unavailable {
-        return Ok(
-            match store::give_back(pool, page.sample_id, page.n, worker_id).await? {
-                // Back in the queue: the loop backs off before the browser is tried again.
-                store::GiveBack::Queued => Step::Unavailable,
-                // Failed for good, or no longer ours: no reason to wait longer next time.
+        let given = store::give_back(pool, page.sample_id, page.n, worker_id).await?;
+        if end.explained {
+            return Ok(match given {
+                store::GiveBack::Queued => Step::Paused,
                 store::GiveBack::Failed | store::GiveBack::Gone => Step::Rendered,
-            },
-        );
+            });
+        }
+        return Ok(match given {
+            // Back in the queue: the loop backs off before the browser is tried again.
+            store::GiveBack::Queued => Step::Unavailable,
+            // Failed for good, or no longer ours: no reason to wait longer next time.
+            store::GiveBack::Failed | store::GiveBack::Gone => Step::Rendered,
+        });
     }
     tracing::info!(
         sample = %page.sample_id,
@@ -508,6 +546,17 @@ pub async fn render_once(
         return Ok(Step::Unavailable);
     }
     Ok(Step::Rendered)
+}
+
+/// Keeps the claimed page's heartbeat going; returns once the page is no longer this worker's
+/// (queued again after a stale heartbeat, or finished).
+async fn heartbeat(pool: &PgPool, page: &ClaimedPage, worker_id: &str) {
+    loop {
+        tokio::time::sleep(HEARTBEAT).await;
+        if let Ok(false) = store::heartbeat(pool, page.sample_id, page.n, worker_id).await {
+            return;
+        }
+    }
 }
 
 /// Renders queued pages until `shutdown`: the sibling of the crawl loop, started only when the
@@ -543,6 +592,10 @@ pub async fn render_loop(
             }
             Ok(Step::Dropped) => continue,
             Ok(Step::Idle) => IDLE_POLL,
+            Ok(Step::Paused) => {
+                tracing::warn!(pause = ?RESOLVER_PAUSE, "render: the gateway's resolver is in trouble; pausing");
+                RESOLVER_PAUSE
+            }
             Ok(Step::Unavailable) => {
                 let pause = backoff;
                 backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -574,7 +627,7 @@ async fn render_one(
     settings: &RenderSettings,
     cdp: &Cdp,
     page: &ClaimedPage,
-    access: &mut AccessCache,
+    state: &mut RenderState,
     access_key: Option<&AccessKey>,
     policy: AddressPolicy,
 ) -> PageEnd {
@@ -596,7 +649,10 @@ async fn render_one(
     let Ok(start) = Url::parse(&start) else {
         return failed("The site's address could not be read");
     };
-    let site_access = access.get(pool, access_key, page, &start, policy).await;
+    let site_access = state
+        .access
+        .get(pool, access_key, page, &start, policy)
+        .await;
     let scope = AccessScope::new(
         &start,
         crate::worker::run::site_settings(&crawl_settings).subdomains,
@@ -682,6 +738,21 @@ async fn render_one(
         Ok(r) => r,
         Err(e) => {
             tracing::info!(error = %e, "render: the render failed");
+            if at_the_proxy(&e) {
+                // The browser can't say why (every refused CONNECT reads the same): the gateway
+                // can.
+                let key = codoseo_render::report::key(&claims.page, claims.expires);
+                return proxy_outcome(
+                    codoseo_render::cdp::page_report(
+                        &settings.cdp,
+                        &settings.relay_token,
+                        &key,
+                        PROBE_TIMEOUT,
+                    )
+                    .await,
+                    &e,
+                );
+            }
             if infrastructure(&e) {
                 return unavailable(e);
             }
@@ -711,24 +782,51 @@ async fn render_one(
         },
         lockup: false,
         unavailable: false,
+        explained: false,
     }
 }
 
-/// Whether a render failed because the renderer itself (the browser, the gateway's proxy) was
-/// unavailable, not because of the page: only a render the browser could not set up before the
-/// page was asked for, and the proxy's own errors. Once the page is asked for, the connection
-/// closing or the browser failing may be the page's doing (it can crash the browser on
-/// purpose), so that counts against the page and its sample instead ([`locked_up`]).
+/// Whether a render failed because the renderer itself was unavailable, not because of the
+/// page: only a render the browser could not set up before the page was asked for. Once the
+/// page is asked for, the connection closing or the browser failing may be the page's doing (it
+/// can crash the browser on purpose), so that counts against the page and its sample instead
+/// ([`locked_up`]); a navigation that failed at the proxy is told apart by the gateway
+/// ([`proxy_outcome`]).
 fn infrastructure(e: &RenderError) -> bool {
-    match e {
-        RenderError::Setup(_) => true,
-        RenderError::Navigation(text) => {
-            text.contains("ERR_PROXY")
-                || text.contains("ERR_TUNNEL_CONNECTION_FAILED")
-                || text.contains("ERR_NO_SUPPORTED_PROXIES")
-                || text.contains("ERR_MANDATORY_PROXY_CONFIGURATION_FAILED")
-        }
-        _ => false,
+    matches!(e, RenderError::Setup(_))
+}
+
+/// Whether the page's navigation failed at the gateway's proxy. Chromium reports every non-2xx
+/// answer to a `CONNECT` as `ERR_TUNNEL_CONNECTION_FAILED`: the gateway refusing a private
+/// address (a hostile page can redirect its navigation to one), the page's server being dead,
+/// and the gateway failing all look the same from here.
+fn at_the_proxy(e: &RenderError) -> bool {
+    matches!(e, RenderError::Navigation(text)
+        if text.contains("ERR_PROXY")
+            || text.contains("ERR_TUNNEL_CONNECTION_FAILED")
+            || text.contains("ERR_NO_SUPPORTED_PROXIES")
+            || text.contains("ERR_MANDATORY_PROXY_CONFIGURATION_FAILED"))
+}
+
+/// How a navigation that failed at the proxy ends, from what the gateway saw of the page: its
+/// server dead or silent is a lockup (it held the slot), a refusal of the gateway's rules is
+/// the page's failure (a name that does not exist included), and anything else (nothing seen,
+/// the gateway out of slots, its resolver failing, or the gateway not answering) is the
+/// renderer being unavailable.
+fn proxy_outcome(
+    report: Result<codoseo_render::report::PageReport, codoseo_render::cdp::CdpError>,
+    e: &RenderError,
+) -> PageEnd {
+    match report {
+        Err(why) => unavailable(format!("{e}; the gateway could not say why: {why}")),
+        Ok(r) if r.timed_out > 0 => lockup("The page's server did not answer in time"),
+        Ok(r) if r.unreachable > 0 => lockup("The page's server could not be reached"),
+        Ok(r) if r.refused > 0 => failed("The page leads to an address the renderer doesn't reach"),
+        Ok(r) if r.lookup_failed > 0 => PageEnd {
+            explained: true,
+            ..unavailable(format!("{e}; the gateway's resolver failed"))
+        },
+        Ok(_) => unavailable(e),
     }
 }
 
@@ -823,8 +921,6 @@ mod tests {
                 method: "Target.createBrowserContext".into(),
                 message: "x".into(),
             }),
-            RenderError::Navigation("net::ERR_PROXY_CONNECTION_FAILED".into()),
-            RenderError::Navigation("net::ERR_TUNNEL_CONNECTION_FAILED".into()),
         ] {
             assert!(infrastructure(&e), "{e}");
             assert!(!locked_up(&e), "{e}");
@@ -852,6 +948,58 @@ mod tests {
             assert!(!infrastructure(&e), "{e}");
             assert!(!locked_up(&e), "{e}");
         }
+    }
+
+    #[test]
+    fn a_navigation_failed_at_the_proxy_is_explained_by_the_gateway() {
+        use codoseo_render::cdp::CdpError;
+        use codoseo_render::report::PageReport;
+        let e = RenderError::Navigation("net::ERR_TUNNEL_CONNECTION_FAILED".into());
+        assert!(at_the_proxy(&e));
+        assert!(at_the_proxy(&RenderError::Navigation(
+            "net::ERR_PROXY_CONNECTION_FAILED".into()
+        )));
+        assert!(!at_the_proxy(&RenderError::Navigation(
+            "net::ERR_NAME_NOT_RESOLVED".into()
+        )));
+        let end = |r: PageReport| proxy_outcome(Ok(r), &e);
+        let refused = end(PageReport {
+            refused: 1,
+            ..PageReport::default()
+        });
+        assert!(!refused.unavailable && !refused.lockup);
+        for r in [
+            PageReport {
+                timed_out: 1,
+                ..PageReport::default()
+            },
+            PageReport {
+                unreachable: 2,
+                refused: 1,
+                ..PageReport::default()
+            },
+        ] {
+            let x = end(r);
+            assert!(x.lockup && !x.unavailable, "{r:?}");
+        }
+        for r in [
+            PageReport::default(),
+            PageReport {
+                busy: 1,
+                ..PageReport::default()
+            },
+        ] {
+            assert!(end(r).unavailable, "{r:?}");
+            assert!(!end(r).explained, "{r:?}");
+        }
+        assert!(proxy_outcome(Err(CdpError::Connect("refused".into())), &e).unavailable);
+        // The gateway's resolver failing (its known-good names too): given back, explained, so a
+        // short pause instead of the growing backoff, and not counted toward the breaker.
+        let x = end(PageReport {
+            lookup_failed: 2,
+            ..PageReport::default()
+        });
+        assert!(x.unavailable && x.explained);
     }
 
     #[test]

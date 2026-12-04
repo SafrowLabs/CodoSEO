@@ -18,6 +18,10 @@ pub struct HealthcheckArgs {
     /// Seconds to wait for an answer
     #[arg(long, default_value_t = 3)]
     pub timeout: u64,
+    /// Instead of an HTTP GET, only open a TCP connection to this host:port (for roles that
+    /// serve no HTTP of their own, such as the render gateway's relay)
+    #[arg(long, conflicts_with = "url")]
+    pub tcp: Option<String>,
 }
 
 /// `/readyz` on loopback at the port of `CODOSEO_BIND` (default 8080). A bind that does not
@@ -32,6 +36,24 @@ pub fn default_url(bind: Option<&str>) -> String {
 }
 
 pub async fn run(args: HealthcheckArgs) -> Outcome {
+    if let Some(addr) = &args.tcp {
+        let wait = Duration::from_secs(args.timeout);
+        return match tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr.as_str())).await
+        {
+            Ok(Ok(_)) => Ok(EXIT_OK),
+            Ok(Err(e)) => {
+                eprintln!("unhealthy: could not connect to {addr}: {e}");
+                Ok(EXIT_UNHEALTHY)
+            }
+            Err(_) => {
+                eprintln!(
+                    "unhealthy: no connection to {addr} within {}s",
+                    args.timeout
+                );
+                Ok(EXIT_UNHEALTHY)
+            }
+        };
+    }
     let url = args
         .url
         .unwrap_or_else(|| default_url(std::env::var("CODOSEO_BIND").ok().as_deref()));

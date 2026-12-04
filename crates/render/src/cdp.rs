@@ -170,9 +170,25 @@ fn session_key(session: Option<&str>) -> String {
     session.unwrap_or("").to_owned()
 }
 
-/// The browser's websocket path from its `/json/version`, read through the relay at `base`
-/// (`ws://host:port`) with the relay `token`.
-pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<String, CdpError> {
+/// `GET path` on the relay at `base` (`ws://host:port`) with the relay `token`: the JSON body of
+/// a 200 answer, at most `MAX_VERSION_BYTES`.
+async fn relay_get(
+    base: &Url,
+    token: &str,
+    path: &str,
+    timeout: Duration,
+) -> Result<Value, CdpError> {
+    relay_request(base, token, "GET", path, timeout).await
+}
+
+/// `method path` on the relay (see [`relay_get`]).
+async fn relay_request(
+    base: &Url,
+    token: &str,
+    method: &str,
+    path: &str,
+    timeout: Duration,
+) -> Result<Value, CdpError> {
     let host = base.host_str().ok_or(CdpError::Connect("no host".into()))?;
     let port = base.port_or_known_default().unwrap_or(80);
     let run = async {
@@ -180,7 +196,7 @@ pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<
             .await
             .map_err(|e| CdpError::Connect(e.to_string()))?;
         let req = format!(
-            "GET /json/version HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         s.write_all(req.as_bytes())
             .await
@@ -204,7 +220,7 @@ pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<
                 }
             }
             if buf.len() >= MAX_VERSION_BYTES {
-                return Err(CdpError::Connect("/json/version answer too large".into()));
+                return Err(CdpError::Connect(format!("{path}: answer too large")));
             }
             let n = s
                 .read(&mut chunk)
@@ -219,7 +235,7 @@ pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<
     };
     let buf = tokio::time::timeout(timeout, run)
         .await
-        .map_err(|_| CdpError::Timeout("/json/version".into()))??;
+        .map_err(|_| CdpError::Timeout(path.chars().take(40).collect()))??;
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text
         .split_once("\r\n\r\n")
@@ -234,8 +250,14 @@ pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<
                 .collect(),
         ));
     }
-    let v: Value = serde_json::from_str(body.trim())
-        .map_err(|_| CdpError::Connect("unreadable /json/version".into()))?;
+    serde_json::from_str(body.trim())
+        .map_err(|_| CdpError::Connect(format!("{path}: unreadable answer")))
+}
+
+/// The browser's websocket path from its `/json/version`, read through the relay at `base`
+/// (`ws://host:port`) with the relay `token`.
+pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<String, CdpError> {
+    let v = relay_get(base, token, "/json/version", timeout).await?;
     let ws = v["webSocketDebuggerUrl"]
         .as_str()
         .ok_or(CdpError::Connect("no webSocketDebuggerUrl".into()))?;
@@ -247,6 +269,32 @@ pub async fn browser_path(base: &Url, token: &str, timeout: Duration) -> Result<
         return Err(CdpError::Connect("unexpected webSocketDebuggerUrl".into()));
     }
     Ok(path)
+}
+
+/// Asks the gateway for a fresh browser (a new process, an empty profile) and waits until it
+/// answers. An error means there is no fresh browser.
+pub async fn recycle(base: &Url, token: &str, timeout: Duration) -> Result<(), CdpError> {
+    let v = relay_request(base, token, "POST", "/render/recycle", timeout).await?;
+    if v["ok"] == Value::Bool(true) {
+        Ok(())
+    } else {
+        Err(CdpError::Connect("the browser was not recycled".into()))
+    }
+}
+
+/// What the gateway's proxy saw of the page credential `key` ([`crate::report::key`]), through
+/// the relay at `base`. An error means the gateway could not say.
+pub async fn page_report(
+    base: &Url,
+    token: &str,
+    key: &str,
+    timeout: Duration,
+) -> Result<crate::report::PageReport, CdpError> {
+    if !crate::report::valid_key(key) {
+        return Err(CdpError::Connect("not a page key".into()));
+    }
+    let v = relay_get(base, token, &format!("/render/pages/{key}"), timeout).await?;
+    serde_json::from_value(v).map_err(|_| CdpError::Connect("unreadable page report".into()))
 }
 
 impl Cdp {

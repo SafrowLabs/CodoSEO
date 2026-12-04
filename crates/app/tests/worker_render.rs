@@ -418,7 +418,7 @@ async fn requests_the_page_gave_up_on_still_render() {
             FakeRequest::new("http://example.test/app.js", "Script"),
             FakeRequest::new("http://elsewhere.test/x.js", "Script"),
         ],
-        stale_requests: true,
+        refuse_requests: Some("Invalid InterceptionId.".into()),
         ..FakePage::default()
     })
     .await;
@@ -572,4 +572,170 @@ async fn a_shutdown_mid_render_gives_the_page_back() {
             .all(|p| p.status == PageStatus::Queued && p.attempt == 0),
         "{pages:?}"
     );
+}
+
+/// A navigation the gateway's proxy failed: Chromium says `ERR_TUNNEL_CONNECTION_FAILED` for
+/// all of them, so the worker asks the gateway what it saw of the page.
+async fn tunnel_failed(report: Option<serde_json::Value>) -> (TestDb, Uuid, Step) {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        nav_error: Some("net::ERR_TUNNEL_CONNECTION_FAILED".into()),
+        report,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let step = turn(
+        &mut RenderState::default(),
+        &db,
+        &s,
+        &CancellationToken::new(),
+    )
+    .await;
+    // Every report question names this page's credential.
+    let asked: Vec<String> = chrome
+        .heads()
+        .into_iter()
+        .filter(|h| h.starts_with("GET /render/pages/"))
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .all(|h| h.contains(&format!("/render/pages/{}-1-0.", sample.id.simple()))),
+        "{asked:?}"
+    );
+    (db, sample.id, step)
+}
+
+#[tokio::test]
+async fn a_navigation_the_gateway_refused_is_the_pages_failure() {
+    let (db, sample, step) = tunnel_failed(Some(
+        serde_json::json!({ "refused": 1, "unreachable": 0, "timed_out": 0, "busy": 0 }),
+    ))
+    .await;
+    assert_eq!(step, Step::Rendered);
+    let pages = store::pages(&db.pool, sample).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(
+        pages[0].error.as_deref(),
+        Some("The page leads to an address the renderer doesn't reach")
+    );
+    assert_eq!(unavailable_counts(&db, sample).await[0], 0);
+    assert_eq!(lockups(&db, sample).await, 0);
+}
+
+#[tokio::test]
+async fn a_dead_server_behind_the_gateway_is_a_lockup() {
+    let (db, sample, _) = tunnel_failed(Some(
+        serde_json::json!({ "refused": 0, "unreachable": 0, "timed_out": 1, "busy": 0 }),
+    ))
+    .await;
+    let pages = store::pages(&db.pool, sample).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Failed);
+    assert_eq!(
+        pages[0].error.as_deref(),
+        Some("The page's server did not answer in time")
+    );
+    assert_eq!(lockups(&db, sample).await, 1);
+}
+
+#[tokio::test]
+async fn a_tunnel_failure_the_gateway_cant_explain_gives_the_page_back() {
+    // Nothing seen for the page, and a gateway that can't answer at all.
+    for report in [
+        Some(serde_json::json!({ "refused": 0, "unreachable": 0, "timed_out": 0, "busy": 1 })),
+        None,
+    ] {
+        let (db, sample, step) = tunnel_failed(report).await;
+        assert_eq!(step, Step::Unavailable);
+        let pages = store::pages(&db.pool, sample).await.unwrap();
+        assert_eq!(pages[0].status, PageStatus::Queued);
+        assert_eq!(unavailable_counts(&db, sample).await[0], 1);
+    }
+}
+
+fn recycles(chrome: &FakeChrome) -> usize {
+    chrome
+        .heads()
+        .iter()
+        .filter(|h| h.starts_with("POST /render/recycle "))
+        .count()
+}
+
+/// The worker asks for a fresh browser before every page: the browser is shared by every
+/// worker, so none of them knows what the last page in it was.
+#[tokio::test]
+async fn the_browser_is_recycled_before_every_page() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage::default()).await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let stop = CancellationToken::new();
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let mut state = RenderState::default();
+    let mut rendered = 0;
+    while turn(&mut state, &db, &s, &stop).await == Step::Rendered {
+        rendered += 1;
+        assert_eq!(recycles(&chrome), rendered);
+    }
+    assert_eq!(rendered, 10);
+    // A second worker (its own state) still asks before its page.
+    crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    assert_eq!(
+        turn(&mut RenderState::default(), &db, &s, &stop).await,
+        Step::Rendered
+    );
+    assert_eq!(recycles(&chrome), 11);
+}
+
+#[tokio::test]
+async fn no_fresh_browser_gives_the_page_back_uncounted() {
+    let db = TestDb::new().await;
+    let chrome = FakeChrome::start(FakePage {
+        refuse_recycle: true,
+        ..FakePage::default()
+    })
+    .await;
+    let s = settings_for(&format!("ws://{}", chrome.addr));
+    let (_, crawl) = crawled(&db, "pro", Some(s.clone()), CrawlTrigger::Manual).await;
+    let sample = store::for_crawl(&db.pool, crawl.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        turn(
+            &mut RenderState::default(),
+            &db,
+            &s,
+            &CancellationToken::new()
+        )
+        .await,
+        Step::Unavailable
+    );
+    let pages = store::pages(&db.pool, sample.id).await.unwrap();
+    assert!(pages.iter().all(|p| p.status == PageStatus::Queued));
+    assert_eq!(unavailable_counts(&db, sample.id).await[0], 0);
+    // Nothing was rendered in the browser that could not be made fresh.
+    assert!(chrome.calls_to("Target.createBrowserContext").is_empty());
+}
+
+/// The gateway's resolver failing (its known-good names too) while the page's names were looked
+/// up: the page goes back (its give-back count still caps it), the queue pauses briefly instead
+/// of backing off more and more, and nothing counts toward the sample's breaker.
+#[tokio::test]
+async fn a_resolver_failure_the_gateway_confirms_pauses_briefly() {
+    let (db, sample, step) = tunnel_failed(Some(
+        serde_json::json!({ "refused": 0, "unreachable": 0, "timed_out": 0, "busy": 0, "lookup_failed": 1 }),
+    ))
+    .await;
+    assert_eq!(step, Step::Paused);
+    let pages = store::pages(&db.pool, sample).await.unwrap();
+    assert_eq!(pages[0].status, PageStatus::Queued);
+    assert_eq!(unavailable_counts(&db, sample).await[0], 1);
+    assert_eq!(lockups(&db, sample).await, 0);
 }

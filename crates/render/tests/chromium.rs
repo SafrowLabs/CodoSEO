@@ -367,6 +367,12 @@ async fn site(secret: u16) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
                         "text/plain",
                         String::new(),
                     ),
+                    "/redir-https-internal" => (
+                        "302 Found",
+                        "Location: https://10.0.0.1/\r\n".to_owned(),
+                        "text/plain",
+                        String::new(),
+                    ),
                     "/redir-internal" | "/doc-internal" => (
                         "302 Found",
                         format!("Location: http://127.0.0.1:{secret}/hit\r\n"),
@@ -509,6 +515,8 @@ async fn rig() -> Option<Rig> {
         m.insert("site.test".into(), vec![public]);
         m.insert("www.site.test".into(), vec![public]);
         m.insert("evil.test".into(), vec![EVIL.parse().unwrap()]);
+        // A public address nothing answers at (the connector refuses it): a dead server.
+        m.insert("dead.test".into(), vec!["93.184.215.16".parse().unwrap()]);
         m.insert("rebind.test".into(), vec!["127.0.0.1".parse().unwrap()]);
         m.insert(
             "metadata.test".into(),
@@ -538,17 +546,21 @@ async fn rig() -> Option<Rig> {
     let stop = CancellationToken::new();
     let pl = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = pl.local_addr().unwrap();
+    let reports = proxy.reports();
     tokio::spawn(proxy.serve(pl, stop.clone()));
     let b = browser(proxy_addr).await?;
-    let relay = Arc::new(Relay::new(
-        keys.clone(),
-        format!("127.0.0.1:{}", b.port),
-        RelayLimits {
-            // Two, for the test that runs two connections to one browser.
-            max_cdp_sessions: 2,
-            ..RelayLimits::default()
-        },
-    ));
+    let relay = Arc::new(
+        Relay::new(
+            keys.clone(),
+            format!("127.0.0.1:{}", b.port),
+            RelayLimits {
+                // Two, for the test that runs two connections to one browser.
+                max_cdp_sessions: 2,
+                ..RelayLimits::default()
+            },
+        )
+        .with_reports(reports),
+    );
     let rl = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay_addr = rl.local_addr().unwrap();
     tokio::spawn(relay.serve(rl, stop.clone()));
@@ -572,6 +584,11 @@ async fn rig() -> Option<Rig> {
 
 impl Rig {
     fn options(&self, url: &str, page: &str) -> RenderOptions {
+        self.options_keyed(url, page).0
+    }
+
+    /// The options and the key the gateway counts the page under.
+    fn options_keyed(&self, url: &str, page: &str) -> (RenderOptions, String) {
         let claims = Claims {
             page: page.to_owned(),
             expires: SystemTime::now()
@@ -584,11 +601,15 @@ impl Rig {
             port: None,
         };
         let (u, p) = self.keys.sign(&claims);
-        RenderOptions::new(
-            Url::parse(url).unwrap(),
-            format!("http://{}", self.proxy),
-            u,
-            p,
+        let key = codoseo_render::report::key(&claims.page, claims.expires);
+        (
+            RenderOptions::new(
+                Url::parse(url).unwrap(),
+                format!("http://{}", self.proxy),
+                u,
+                p,
+            ),
+            key,
         )
     }
 
@@ -1178,4 +1199,80 @@ async fn a_page_giving_up_on_its_requests_still_renders() {
         let r = r.expect("rendered");
         assert!(r.html.contains("Gave up"));
     }
+}
+
+/// Chromium reports every refused CONNECT the same way (`ERR_TUNNEL_CONNECTION_FAILED`): a
+/// navigation redirected to a private https address, one straight to an address that resolves to
+/// loopback, and one to a dead server. The gateway's page report, read through the relay as the
+/// worker reads it, tells them apart.
+#[tokio::test]
+#[ignore = "needs Chromium: set CODOSEO_TEST_CHROMIUM"]
+async fn the_gateway_says_why_a_tunnel_failed() {
+    let Some(rig) = rig().await else { return };
+    let token = rig.keys.relay_token();
+    for (url, page, want) in [
+        (
+            "http://site.test/redir-https-internal",
+            "t-redirect",
+            "refused",
+        ),
+        ("https://rebind.test/", "t-rebind", "refused"),
+        ("https://dead.test/", "t-dead", "unreachable"),
+    ] {
+        let (opts, key) = rig.options_keyed(url, page);
+        let r = render(&rig.cdp, &opts).await;
+        let report =
+            codoseo_render::cdp::page_report(&rig.base, &token, &key, Duration::from_secs(3))
+                .await
+                .expect("the relay answers the report");
+        eprintln!(
+            "{url}: {:?}; gateway saw {report:?}",
+            r.as_ref().map(|r| r.stats)
+        );
+        match r {
+            Err(RenderError::Navigation(text)) => {
+                assert!(
+                    text.contains("ERR_TUNNEL_CONNECTION_FAILED"),
+                    "{url}: {text}"
+                )
+            }
+            other => panic!("{url}: {other:?}"),
+        }
+        let n = match want {
+            "refused" => report.refused,
+            _ => report.unreachable + report.timed_out,
+        };
+        assert!(n >= 1, "{url}: {report:?}");
+        assert_eq!(report.busy, 0);
+    }
+    // A page nothing happened to reads as all zero; a forged key is refused.
+    let none = codoseo_render::cdp::page_report(
+        &rig.base,
+        &token,
+        "nothing-1-0.1",
+        Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
+    assert_eq!(none, codoseo_render::report::PageReport::default());
+    assert!(
+        codoseo_render::cdp::page_report(
+            &rig.base,
+            "wrong",
+            "nothing-1-0.1",
+            Duration::from_secs(3)
+        )
+        .await
+        .is_err()
+    );
+    // Nothing internal was asked for: only public addresses ever reach the connector.
+    let asked = rig.asked.lock().unwrap().clone();
+    assert!(
+        asked.iter().all(|a| match a.ip() {
+            IpAddr::V4(v4) => !v4.is_private() && !v4.is_loopback(),
+            IpAddr::V6(_) => false,
+        }),
+        "{asked:?}"
+    );
+    assert_eq!(*rig.secret_hits.lock().unwrap(), 0);
 }

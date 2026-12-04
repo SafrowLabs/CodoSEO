@@ -70,3 +70,4 @@ package is public; if it ever goes private, log the Coolify server's Docker in t
 - **Metrics.** `CODOSEO_METRICS_BIND` defaults to `0.0.0.0:9090` in this file. Scrape `web:9090` and `worker:9090` from inside the Docker network; do not publish 9090 or route the domain to it.
 - **Logs.** Cloud mode writes JSON lines to stderr; Coolify shows them in the service log.
 - **Scaling.** Run more workers by raising the `worker` replica count (or adding another worker service) against the same database. Run extra web containers with `CODOSEO_SCHEDULER=off`.
+- **Rendered JavaScript sample.** Off by default. It adds a headless browser and a render gateway to this resource; see [rendering.md](rendering.md#coolify-for-the-owner) for the steps and what is not yet verified on Coolify.

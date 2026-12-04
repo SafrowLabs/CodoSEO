@@ -837,10 +837,17 @@ async fn hanging_lookups_are_capped_per_page_and_not_repeated() {
             tokio::spawn(async move { g.admit_for(page, &format!("slow{i}.test:443"), None).await })
         })
         .collect();
+    // Those that got a slot timed out (not known to be the page's doing); the hostile page's
+    // others waited on its own slots (its doing).
     for t in tries {
-        assert_eq!(
-            t.await.unwrap(),
-            Err(codoseo_render::guard::Refusal::Lookup)
+        let r = t.await.unwrap();
+        assert!(
+            matches!(
+                r,
+                Err(codoseo_render::guard::Refusal::LookupFailed
+                    | codoseo_render::guard::Refusal::Lookup)
+            ),
+            "{r:?}"
         );
     }
     // The hostile page started only its own few lookups; the other page still got its two.
@@ -853,7 +860,7 @@ async fn hanging_lookups_are_capped_per_page_and_not_repeated() {
     let started = std::time::Instant::now();
     assert_eq!(
         guard.admit_for("other", "slow10.test:443", None).await,
-        Err(codoseo_render::guard::Refusal::Lookup)
+        Err(codoseo_render::guard::Refusal::LookupFailed)
     );
     assert!(started.elapsed() < Duration::from_millis(100));
     assert_eq!(
@@ -986,7 +993,7 @@ async fn a_page_can_not_make_a_name_fail_for_other_pages() {
     for h in holders {
         assert_eq!(
             h.await.unwrap(),
-            Err(codoseo_render::guard::Refusal::Lookup)
+            Err(codoseo_render::guard::Refusal::LookupFailed)
         );
     }
     // The slow names are remembered for the page that asked, not for others.
@@ -996,11 +1003,91 @@ async fn a_page_can_not_make_a_name_fail_for_other_pages() {
             .admit_for("evil-2", "slow0.test:443", None)
             .await
             .err(),
-        Some(codoseo_render::guard::Refusal::Lookup)
+        Some(codoseo_render::guard::Refusal::LookupFailed)
     );
     assert_eq!(
         lookup.0.lock().unwrap().len(),
         before + 1,
         "looked up anew for another page"
     );
+}
+
+/// `servfail.test` fails the way a resolver answering SERVFAIL does; `probe.test` (the gateway's
+/// first known-good name) resolves unless the resolver is down; `probe2.test` never does (one
+/// known-good name failing alone is not resolver trouble).
+#[derive(Clone)]
+struct ServfailLookup {
+    resolver_down: bool,
+}
+
+impl Lookup for ServfailLookup {
+    fn lookup(
+        &self,
+        host: &str,
+    ) -> impl std::future::Future<Output = io::Result<Vec<IpAddr>>> + Send {
+        let r = if host == "probe.test" && !self.resolver_down {
+            Ok(vec![PUBLIC.parse().unwrap()])
+        } else {
+            Err(io::Error::other(
+                "failed to lookup address information: Temporary failure in name resolution",
+            ))
+        };
+        async move { r }
+    }
+}
+
+/// A page's name that can't be looked up is the page's doing when the gateway's own resolver
+/// answers for a known-good name, and the gateway's trouble only when it doesn't.
+#[tokio::test]
+async fn a_failed_lookup_is_the_pages_unless_the_gateways_resolver_fails_too() {
+    for resolver_down in [false, true] {
+        let (server, _heads) = upstream().await;
+        let keys = Keys::from_secret(SECRET).unwrap();
+        let guard = Guard::new(
+            GuardConfig::new(AddressPolicy::Public, None, Vec::new()),
+            ServfailLookup { resolver_down },
+        );
+        let proxy = Arc::new(
+            Proxy::new(
+                guard,
+                keys.clone(),
+                FakeConnect {
+                    server,
+                    asked: Arc::new(Mutex::new(Vec::new())),
+                },
+                limits(),
+            )
+            .with_probe_names(vec!["probe.test".into(), "probe2.test".into()]),
+        );
+        let reports = proxy.reports();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        tokio::spawn(proxy.serve(listener, stop.clone()));
+        let c = claims("servfail");
+        let (u, p) = keys.sign(&c);
+        let auth = format!(
+            "Proxy-Authorization: Basic {}\r\n",
+            base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                format!("{u}:{p}")
+            )
+        );
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            format!("CONNECT servfail.test:443 HTTP/1.1\r\nHost: servfail.test:443\r\n{auth}\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let answer = read_all(&mut s).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        let r = reports.get(&codoseo_render::report::key(&c.page, c.expires));
+        if resolver_down {
+            assert_eq!((r.lookup_failed, r.refused), (1, 0), "{r:?}");
+        } else {
+            assert_eq!((r.lookup_failed, r.refused), (0, 1), "{r:?}");
+        }
+        stop.cancel();
+    }
 }
