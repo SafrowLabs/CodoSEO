@@ -36,7 +36,7 @@
     <li><strong>Your pages</strong>, starting at the address it was given and following links within your site, up to the page limit of the audit (100 pages for a free audit). It reads HTML up to 5 MB per page and does not download images, scripts or styles. It keeps what an audit needs, such as titles, headings, links and status codes, and does not store your pages' HTML.</li>
     <li><strong>robots.txt</strong>, before anything else, and <strong>your XML sitemaps</strong>, to find pages and compare them with what your links reach.</li>
     <li><strong>A light check of links to other sites</strong>, to report the ones that are broken.</li>
-    <li><strong><code>/llms.txt</code></strong> and a few of the links in it, and your home page once more asking for a Markdown version, after a crawl of a site someone monitors.</li>
+    <li><strong><code>/llms.txt</code></strong>, when robots.txt allows it, and a few of the same-site links in it that the crawl did not already fetch (at most 5 on a free account, 20 otherwise), and your home page once more asking for a Markdown version. Only after a crawl of a site someone monitors, never for instant audits, and never part of a score.</li>
     <li><strong>An ownership check</strong>: when an account adds your site and wants to prove it is theirs, CodoSEO fetches the verification file or meta tag they put on it.</li>
     <li><strong>A rendered sample</strong>, only for monitored sites where it is switched on: a few key pages fetched once more and then opened in a headless Chrome browser to see what JavaScript changes.</li>
   </ul>

@@ -618,7 +618,7 @@ mod tests {
             let msg = got.to_string();
             assert!(!msg.contains(secretish) && !msg.contains("MC4C"), "{msg}");
         }
-        let five = vec![RFC_KEY; 5].join(",");
+        let five = [RFC_KEY; 5].join(",");
         assert_eq!(parse_keys(&five).err(), Some(KeyError::TooMany(5)));
     }
 
