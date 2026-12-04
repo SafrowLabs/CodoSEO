@@ -941,7 +941,12 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
     let res = app.get("/bot", None).await;
     assert_eq!(res.status, StatusCode::OK);
     for needle in [
-        "CodoSEObot/0.1",
+        "Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)",
+        "older lines in your logs may show <code>CodoSEObot/0.1</code>",
+        "Crawl-delay: 5",
+        "contact@codoseo.com",
+        "CodoSEObot's requests are not signed.",
+        "match on <code>CodoSEObot</code> in the user agent",
         "robots.txt",
         "203.0.113.7",
         "5 requests per second",
@@ -953,27 +958,31 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
     ] {
         assert!(res.body.contains(needle), "{needle}: {}", res.body);
     }
-    // The synthetic AI fetch checks: what they send, how many pages, and how to stop them.
+    // The AI access check: what it sends, how many pages, and how to stop it.
     for needle in [
-        "Synthetic AI fetch checks",
+        "The AI access check",
         "up to 5 of the pages",
         "<code>From: hello@codoseo.com</code>",
         "OAI-SearchBot, ChatGPT-User",
-        "follows robots.txt for the bot token it uses",
-        "switch the check off under AI access",
-        "block <code>CodoSEObot</code> in robots.txt",
-        "llms.txt and its links",
+        "follows robots.txt for each bot it imitates",
+        "<strong>Run fetch checks</strong> in the <strong>Fetch checks</strong> section of the <strong>Site policy</strong> page",
+        "blocking <code>CodoSEObot</code> in robots.txt",
+        "<code>/llms.txt</code>",
         "at most 5 on a free account, 20 otherwise",
     ] {
         assert!(res.body.contains(needle), "{needle}: {}", res.body);
     }
+    // Only the AI check's own list of bots: the search engine look-alike presets are listed
+    // elsewhere on the page.
+    let ai = &res.body[res.body.find("id=\"ai-check\"").unwrap()..];
+    let ai = &ai[..ai.find("id=\"contact\"").unwrap()];
     for token in ["Googlebot", "Claude-User", "GPTBot"] {
-        assert!(
-            !res.body.contains(token),
-            "{token} is never probed: {}",
-            res.body
-        );
+        assert!(!ai.contains(token), "{token} is never probed: {ai}");
     }
+    // The preset user agents an owner can pick, each ending in the bot token.
+    assert!(res.body.contains(
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) CodoSEObot/1.0 (+https://codoseo.com/bot)"
+    ));
 
     let res = app.get("/robots.txt", None).await;
     assert_eq!(res.status, StatusCode::OK);

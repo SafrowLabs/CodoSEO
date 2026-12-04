@@ -30,7 +30,8 @@ pub const MAX_DECLARED_PAIRS: usize = 20;
 /// hostile file can't make a stored report large whatever its line count.
 const MAX_DECLARED_BYTES: usize = 8 * 1024;
 
-/// `CodoSEObot/0.1 (+https://…)` → `codoseobot`; `*` stays `*`.
+/// A `User-agent:` line's value as a product token: `CodoSEObot/1.0` → `codoseobot`; `*` stays
+/// `*`. Not for a whole `User-Agent` header (`Mozilla/5.0 (compatible; …)` gives `mozilla`).
 pub fn product_token(value: &str) -> String {
     let value = value.trim();
     if value.starts_with('*') {

@@ -17,7 +17,7 @@ use crate::fetch::{FetchError, Fetcher};
 pub use codoseo_geo::robots::{MAX_PATTERN_LEN, MAX_RULES};
 
 /// The product token sites use to address us in robots.txt.
-pub const ROBOTS_AGENT: &str = "CodoSEObot";
+pub const ROBOTS_AGENT: &str = codoseo_core::crawl::BOT_NAME;
 
 enum Kind {
     AllowAll,

@@ -28,8 +28,12 @@ httpdate.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
+# Ed25519 for Web Bot Auth request signatures; already built for the web crate and TLS.
+ring = "0.17"
 
 [dev-dependencies]
+# Turns on the test-only signer for this crate's own integration tests.
+codoseo-crawler = { path = ".", features = ["test-util"] }
 codoseo-testkit.workspace = true
 insta.workspace = true
 proptest.workspace = true
@@ -37,6 +41,10 @@ peak_alloc.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 axum.workspace = true
 flate2.workspace = true
+
+[features]
+# Test helpers that must never be reachable from a production build.
+test-util = []
 
 [lints]
 workspace = true

@@ -98,6 +98,14 @@ After each monitored crawl the worker fetches a few important pages as the AI se
 | `SENTRY_DSN` | none | web, worker, all, migrate | Report panics and errors to Sentry. Nothing is sent without it. An invalid DSN is logged and ignored. |
 | `SENTRY_ENVIRONMENT` | the value of `CODOSEO_MODE`, or `selfhost` | same | Environment name attached to Sentry events. |
 
+## Web Bot Auth (signed crawler requests)
+
+Off unless `CODOSEO_BOT_SIGNING_KEY` is set. Set it on the web app and the worker with the same value. How to make a key, rotate it and test it is in [web-bot-auth.md](web-bot-auth.md).
+
+| Variable | Default | Roles | Meaning |
+|---|---|---|---|
+| `CODOSEO_BOT_SIGNING_KEY` | none | web, worker | One or more Ed25519 private keys (PKCS#8, base64 DER or PEM), comma separated, at most 4. The first signs every request sent as CodoSEObot; all are published at `/.well-known/http-message-signatures-directory`. Needs a public https `BASE_URL` without a username or password (self-hosted, localhost is accepted for a trial). Only https requests are signed. Empty means off. A malformed value (or a `BASE_URL` keys can't be published under) does not stop the app: signing stays off and the container logs an error line saying why. Check a key first with `codoseo bot-key check`, and after deploying confirm the `Web Bot Auth: signing is on` log line or that the directory URL answers 200. Keep it secret. |
+
 ## Rendered JavaScript sample
 
 Off unless `CODOSEO_RENDER_CDP_URL` is set. `CODOSEO_RENDER_CDP_URL`, `CODOSEO_RENDER_TOKEN` and `CODOSEO_RENDER_PROXY` go on the web app and the worker with the same values; the browser and the render gateway have their own. Every variable, the deploy file and the switch-on checklist are in [rendering.md](rendering.md).

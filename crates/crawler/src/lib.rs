@@ -2,6 +2,7 @@
 
 pub use codoseo_core::output::*;
 
+pub mod botauth;
 pub mod crawl;
 pub mod extract;
 pub mod fetch;

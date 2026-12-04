@@ -493,7 +493,7 @@ pub fn plan_probes(
         return None;
     }
     let (bots, skipped_bots) = candidates();
-    let baseline = product_token(codoseo_core::crawl::USER_AGENT);
+    let baseline = product_token(codoseo_core::crawl::BOT_NAME);
     let crawl_delay = robots.and_then(|robots| {
         std::iter::once(baseline.as_str())
             .chain(bots.iter().map(|b| b.token.as_str()))

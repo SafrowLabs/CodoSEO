@@ -747,3 +747,31 @@ async fn extra_seeds_are_fetched_within_the_page_cap_even_unlinked() {
     assert_eq!(depth_of(&out, "/linked"), Some(1), "a link found it first");
     assert_eq!(out.stop, StopReason::PageLimit);
 }
+
+/// With no signing key installed (this test binary never installs one) nothing is signed: the
+/// requests are exactly what they were before Web Bot Auth.
+#[tokio::test]
+async fn without_a_signing_key_no_request_is_signed() {
+    assert!(codoseo_crawler::botauth::installed().is_none());
+    assert!(
+        codoseo_crawler::fetch::FetcherConfig::new(AddressPolicy::AllowPrivate)
+            .bot_auth
+            .is_none()
+    );
+    let site = SiteBuilder::new()
+        .robots(200, "User-agent: *\nAllow: /\n")
+        .sitemap(&["/", "/a"])
+        .html("/", "Home", &["/a"])
+        .html("/a", "A", &[])
+        .start()
+        .await;
+    crawl(cfg(site.url("/")), |_| {}).await.unwrap();
+    let logged = site.logged();
+    assert!(logged.len() >= 4);
+    for r in &logged {
+        for h in ["signature", "signature-input", "signature-agent"] {
+            assert!(r.header(h).is_none(), "{} carried {h}", r.path);
+        }
+        assert_eq!(r.header("user-agent"), Some(USER_AGENT));
+    }
+}

@@ -86,6 +86,7 @@ pub fn router() -> Router<AppState> {
         .merge(ses_hook::routes())
         .merge(interest::routes())
         .route("/bot", get(bot::page))
+        .route(bot::DIRECTORY_PATH, get(bot::directory))
         .route("/stats/pages-crawled", get(landing::pages_crawled))
         .route("/robots.txt", get(seo::robots))
         .route("/llms.txt", get(seo::llms))

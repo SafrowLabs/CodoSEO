@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::error::Error as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use bytes::Bytes;
@@ -17,6 +17,7 @@ use reqwest::header::{
 use reqwest::redirect::Policy;
 use url::Url;
 
+use crate::botauth::{self, BotAuth};
 use crate::guard::{GuardError, GuardedResolver, SystemLookup, check_url};
 
 #[derive(Debug, Clone)]
@@ -33,6 +34,11 @@ pub struct FetcherConfig {
     /// The longest address a redirect may lead to, in bytes; a longer one ends the chain with
     /// [`FetchError::RedirectTooLong`]. `None` (crawls, the default) follows any length.
     pub max_url_len: Option<usize>,
+    /// Signs every request that goes out as CodoSEObot (see [`botauth::signs_user_agent`]), each
+    /// redirect hop for its own host. [`FetcherConfig::new`] takes the signer the process
+    /// installed at startup ([`botauth::install`]), so no caller has to remember it; `None`
+    /// (no key configured, or a caller that must not sign) sends requests exactly as before.
+    pub bot_auth: Option<Arc<BotAuth>>,
 }
 
 /// A site's access settings ready to send: the basic auth and custom headers, and the user agent
@@ -115,6 +121,7 @@ impl FetcherConfig {
             max_body_bytes: limits.max_page_bytes,
             access: None,
             max_url_len: None,
+            bot_auth: botauth::installed(),
         }
     }
 }
@@ -302,18 +309,39 @@ impl Fetcher {
 
             let sent = Instant::now();
             let mut req = self.client.get(current.clone());
+            // The user agent this hop goes out with, last setting wins as on the wire.
+            let mut user_agent = self.cfg.user_agent.as_bytes();
+            // Signature headers someone else already set on this request.
+            let mut preset_signature = false;
             // Judged on every hop, so a redirect to another host, or down to plain http, never
             // carries them.
             if let Some(access) = &self.cfg.access
                 && access.applies(&current)
             {
                 req = req.headers(access.headers.clone());
+                preset_signature |= has_signature_headers(&access.headers);
                 if let Some(ua) = &access.user_agent {
                     req = req.header(USER_AGENT_HEADER, ua.clone());
+                    user_agent = ua.as_bytes();
                 }
             }
             if let Some(headers) = headers {
                 req = req.headers(headers.clone());
+                preset_signature |= has_signature_headers(headers);
+                if let Some(ua) = headers.get(USER_AGENT_HEADER) {
+                    user_agent = ua.as_bytes();
+                }
+            }
+            // Signed for this hop's own host, made just before it is sent.
+            if let Some(auth) = &self.cfg.bot_auth
+                && !preset_signature
+                && botauth::signs_user_agent(user_agent)
+                && let Some(signed) = auth.sign_request(&current, SystemTime::now())
+            {
+                req = req
+                    .header(SIGNATURE_AGENT, signed.signature_agent)
+                    .header(SIGNATURE_INPUT, signed.signature_input)
+                    .header(SIGNATURE, signed.signature);
             }
             self.sent.fetch_add(1, Ordering::Relaxed);
             let resp = req.send().await.map_err(map_err)?;
@@ -426,6 +454,19 @@ impl Fetcher {
             truncated,
         })
     }
+}
+
+/// The request headers of a Web Bot Auth signature.
+pub const SIGNATURE_AGENT: &str = "signature-agent";
+pub const SIGNATURE_INPUT: &str = "signature-input";
+pub const SIGNATURE: &str = "signature";
+
+/// Whether `headers` already hold any of the signature headers (a site's custom header, say):
+/// the request is then sent as configured, unsigned by us, rather than with two signatures.
+fn has_signature_headers(headers: &HeaderMap) -> bool {
+    [SIGNATURE_AGENT, SIGNATURE_INPUT, SIGNATURE]
+        .iter()
+        .any(|name| headers.contains_key(*name))
 }
 
 pub(crate) fn is_html(content_type: Option<&str>) -> bool {

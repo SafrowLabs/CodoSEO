@@ -34,5 +34,8 @@ fn politeness_defaults_to_the_global_constraints() {
 
 #[test]
 fn user_agent_names_the_bot_page() {
-    assert_eq!(USER_AGENT, "CodoSEObot/0.1 (+https://codoseo.com/bot)");
+    assert_eq!(
+        USER_AGENT,
+        "Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)"
+    );
 }

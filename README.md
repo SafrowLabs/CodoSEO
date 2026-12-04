@@ -120,6 +120,7 @@ codoseo diff baseline.json audit.json
 | `codoseo check <URL>` | Inspect one page: fields, raw HTML content, redirect chain, page-level issues |
 | `codoseo robots <URL>` | Show the site's `robots.txt`, test whether CodoSEObot may fetch a path and what it says to each AI bot |
 | `codoseo bots` | List the AI crawlers, fetchers and control tokens CodoSEO knows (`--format json` prints the public registry file) |
+| `codoseo bot-key check` | Check a Web Bot Auth signing key before setting `CODOSEO_BOT_SIGNING_KEY`: prints its key id and public JWK, never the private key ([docs/web-bot-auth.md](docs/web-bot-auth.md)) |
 | `codoseo probe <URL>` | Synthetic check: fetch one page as each AI search and user-triggered bot with its documented user agent and compare with CodoSEObot (`--bots` for a subset; `crawl --probes` does it for up to 5 pages) |
 | `codoseo llms-txt <URL>` | Fetch the site's `/llms.txt` and check it against the llmstxt.org format and Lighthouse's audit (`--format table\|json\|markdown`). Informational, never scored; exits 2 if robots.txt disallows it |
 | `codoseo redirects <URL>` | Follow a URL's redirect chain hop by hop |
@@ -512,7 +513,7 @@ The score is 0–100 and reads only the SEO checks: the 114 standard ones and th
 
 ## Crawler behaviour
 
-CodoSEO identifies itself as `CodoSEObot/0.1 (+https://codoseo.com/bot)`. It:
+CodoSEO identifies itself as `Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)` (before December 2026 it sent `CodoSEObot/0.1 (+https://codoseo.com/bot)`; robots.txt groups and rules that match on `CodoSEObot` cover both). It:
 
 - Fetches and obeys `robots.txt` before starting the crawl (unless you pass `--ignore-robots` for a site you own; the hosted app offers the same only on a site you have verified)
 - Respects the `Crawl-delay` directive
@@ -520,6 +521,8 @@ CodoSEO identifies itself as `CodoSEObot/0.1 (+https://codoseo.com/bot)`. It:
 - Refuses to crawl private/internal IP ranges (SSRF protection)
 - Caps HTML bodies at 5 MB and does not download non-HTML resources
 - Writes crawl progress to stderr, only when stderr is a terminal
+
+The hosted service also signs its requests with [Web Bot Auth](docs/web-bot-auth.md) so sites can verify them; the CLI never signs, and a self-hosted install signs only with a key its operator sets up.
 
 ---
 
@@ -625,6 +628,7 @@ DATABASE_URL=postgres://localhost/codoseo codoseo all
 - [docs/mcp.md](docs/mcp.md) and [docs/api.md](docs/api.md): agent access, and the [deploy webhook](docs/api.md#deploy-webhook) that rechecks a monitored site after each deploy
 - [docs/structured-data.md](docs/structured-data.md): structured data (JSON-LD, Microdata, RDFa), the Schema.org checks and the Google rich result rules, with their sources
 - [docs/ai-access.md](docs/ai-access.md): AI access monitoring, the synthetic fetch checks, content in raw HTML, llms.txt, fixing and rechecking incidents, the intent model and the public AI bot registry
+- [docs/web-bot-auth.md](docs/web-bot-auth.md): signed crawler requests (Web Bot Auth): the key variable, making and rotating a key, the key directory, testing
 - [RELEASING.md](RELEASING.md): how releases are cut
 
 Keyboard: <kbd>⌘K</kbd> command palette and URL search, <kbd>G</kbd> then <kbd>E</kbd>/<kbd>A</kbd>/<kbd>C</kbd>/<kbd>H</kbd>/<kbd>I</kbd> to switch screens, <kbd>J</kbd>/<kbd>K</kbd> to move through rows, <kbd>/</kbd> to filter, <kbd>[</kbd> to collapse the sidebar, <kbd>?</kbd> for the full list.

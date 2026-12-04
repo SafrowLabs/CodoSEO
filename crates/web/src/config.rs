@@ -1,8 +1,10 @@
 //! Web configuration, read from the environment (spec section 11).
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use codoseo_core::plan::Plan;
+use codoseo_crawler::botauth::{self, BotAuth};
 use url::Url;
 
 /// `CODOSEO_MODE`: self-hosted (the default) or the codoseo.com cloud.
@@ -185,6 +187,15 @@ pub struct Config {
     /// The rendered JavaScript sample is on (`CODOSEO_RENDER_CDP_URL` is set, as the worker
     /// reads it). Off, the audit shows nothing of it and reads none of its tables.
     pub render: bool,
+    /// Web Bot Auth: the keys in `CODOSEO_BOT_SIGNING_KEY` that sign CodoSEObot's requests and
+    /// are published at `/.well-known/http-message-signatures-directory`. `None` (unset, or a
+    /// value that can't be used) signs nothing and the directory answers 404.
+    pub bot_auth: Option<Arc<BotAuth>>,
+    /// Why `CODOSEO_BOT_SIGNING_KEY` is set but signing is off: a malformed key, or a
+    /// `BASE_URL` keys can't be published under. Never holds any of the value. The process
+    /// still starts (a bad secret must not take the site down); the server roles log this as
+    /// an error, and `codoseo bot-key check` fails on the same input.
+    pub bot_auth_error: Option<String>,
 }
 
 /// The most pages `CODOSEO_PROBE_URLS` may ask for (the worker clamps to it too).
@@ -241,6 +252,8 @@ impl std::fmt::Debug for Config {
             .field("mcp", &self.mcp)
             .field("probe_urls", &self.probe_urls)
             .field("render", &self.render)
+            .field("bot_auth", &self.bot_auth)
+            .field("bot_auth_error", &self.bot_auth_error)
             .finish()
     }
 }
@@ -392,6 +405,11 @@ impl Config {
                 .collect(),
         };
 
+        // Read through the raw lookup: a PEM key spans lines, and only its own parser decides
+        // what blank means.
+        let (bot_auth, bot_auth_error) =
+            bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, mode);
+
         Ok(Config {
             mode,
             base_url,
@@ -415,6 +433,8 @@ impl Config {
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .map(|n| n.min(u32::from(MAX_PROBE_URLS)) as u8),
             render: get("CODOSEO_RENDER_CDP_URL").is_some_and(|v| !v.trim().is_empty()),
+            bot_auth,
+            bot_auth_error,
         })
     }
 
@@ -437,9 +457,32 @@ impl Config {
         self.base_url.origin().ascii_serialization()
     }
 
+    /// Points the app at `base_url` (the `--bind` address when `BASE_URL` is unset), rebuilding
+    /// the Web Bot Auth keys from `CODOSEO_BOT_SIGNING_KEY` so their directory URL follows.
+    pub fn rebase(&mut self, base_url: Url, lookup: impl Fn(&str) -> Option<String>) {
+        (self.bot_auth, self.bot_auth_error) =
+            bot_auth_from(lookup(botauth::ENV_VAR).as_deref(), &base_url, self.mode);
+        self.base_url = base_url;
+    }
+
     /// A config for tests and local tools: self-hosted, `http://localhost:8080`.
     pub fn for_tests() -> Config {
         Config::from_lookup(|_| None).expect("defaults are valid")
+    }
+}
+
+/// The Web Bot Auth keys in `value` (`CODOSEO_BOT_SIGNING_KEY`), published under `base_url`,
+/// or why there are none. Unset or blank is off, with no error. In the cloud the address must
+/// be public https; self-hosted, a localhost address is accepted for a local trial. A value that
+/// can't be used turns signing off with the reason, rather than stopping the process.
+fn bot_auth_from(
+    value: Option<&str>,
+    base_url: &Url,
+    mode: Mode,
+) -> (Option<Arc<BotAuth>>, Option<String>) {
+    match BotAuth::from_env_value(value, base_url, mode != Mode::Cloud) {
+        Ok(auth) => (auth.map(Arc::new), None),
+        Err(e) => (None, Some(e.to_string())),
     }
 }
 

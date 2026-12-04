@@ -7,7 +7,7 @@ use codoseo_testkit::{Page, SeenRequest, SiteBuilder, TestSite};
 
 const OAI: &str = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-SearchBot/1.3; +https://openai.com/searchbot";
 const CLAUDE: &str = "Claude-User/1.0 (+Claude-User@anthropic.com)";
-const OURS: &str = "CodoSEObot/0.1 (+https://codoseo.com/bot)";
+const OURS: &str = "Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)";
 
 async fn get(site: &TestSite, path: &str, ua: Option<&str>) -> reqwest::Response {
     let client = reqwest::Client::new();

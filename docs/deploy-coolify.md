@@ -31,7 +31,7 @@ Both `web` and `worker` depend on `migrate` completing successfully, so one depl
 2. Create a Docker Compose resource in Coolify from `deploy/compose.cloud.yml`.
 3. Set the environment variables:
    - Required: `DATABASE_URL` (as the `codoseo` role), `BASE_URL` (the public `https://` address), `SECRET_KEY` (`openssl rand -hex 32`), `SMTP_URL`.
-   - Recommended: `DATABASE_URL_WEB` (as `codoseo_web`; the web container falls back to `DATABASE_URL` when it is unset), `MAIL_FROM`, `ADMIN_EMAILS`, `CLIENT_IP_HEADER` if your proxy uses something other than `CF-Connecting-IP`, `CODOSEO_BOT_IP`.
+   - Recommended: `DATABASE_URL_WEB` (as `codoseo_web`; the web container falls back to `DATABASE_URL` when it is unset), `MAIL_FROM`, `ADMIN_EMAILS`, `CLIENT_IP_HEADER` if your proxy uses something other than `CF-Connecting-IP`, `CODOSEO_BOT_IP`, and `CODOSEO_BOT_SIGNING_KEY` (the same value on both containers) to sign crawler requests ([web-bot-auth.md](web-bot-auth.md)).
    - Optional: the Turnstile, MCP limit, Dodo billing, Sentry and logging variables. [configuration.md](configuration.md) lists them all.
 4. Attach your domain to the `web` service on port 8080. The compose file declares `expose` for 8080 and 9090 and publishes no host ports; Coolify's proxy reaches the container over the Docker network.
 5. Deploy. `docker compose up -d` and a Coolify redeploy both run `migrate` first.
