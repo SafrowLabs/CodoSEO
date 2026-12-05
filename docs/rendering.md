@@ -237,7 +237,7 @@ CODOSEO_RENDER_DENY=203.0.113.10,2001:db8:1234::/64
 ```
 
 Take them from the hosting provider's panel for the server, or ask an IP echo service from the
-server itself: `curl -4 https://ifconfig.co` and `curl -6 https://ifconfig.co`. Don't use
+server itself: `curl -4 https://icanhazip.com` and `curl -6 https://icanhazip.com`. Don't use
 `ip addr`: behind the provider's NAT it shows private addresses, not the public ones. The
 addresses above are documentation examples, not ours. A denied IPv4 address is denied in its
 IPv6 spellings too.
@@ -422,8 +422,8 @@ adds two services to that same resource: `browser` and `gateway`.
 4. **Set the variables** on the resource:
    - `CODOSEO_RENDER_TOKEN`: a new random value (`openssl rand -hex 32`). Keep it secret.
    - `CODOSEO_RENDER_DENY`: the server's public IPv4 and IPv6 addresses, comma-separated. Take
-     them from the hosting provider's panel, or run `curl -4 https://ifconfig.co` and
-     `curl -6 https://ifconfig.co` in the server's terminal.
+     them from the hosting provider's panel, or run `curl -4 https://icanhazip.com` and
+     `curl -6 https://icanhazip.com` in the server's terminal.
    - Leave `CODOSEO_RENDER_CDP_URL` unset. The compose file fills in `ws://render-relay:9223`.
 5. **Deploy** the resource.
 6. **Check the network.** In the server's terminal, run `docker network ls`, find the network
