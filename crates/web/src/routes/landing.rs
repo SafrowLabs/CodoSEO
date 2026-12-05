@@ -26,6 +26,8 @@ pub struct Landing {
     pub url: String,
     pub error: Option<String>,
     pub checks: usize,
+    /// The AI visibility checks, added to `checks` for the hero's total.
+    pub geo_checks: usize,
     pub base: String,
     /// The origin without its scheme (`codoseo.com`), where the page names the hosted service.
     pub host: String,
@@ -525,6 +527,7 @@ fn view(state: &AppState, url: &str, error: Option<String>, pages: Option<i64>) 
         url: url.to_owned(),
         error,
         checks: BASE_CHECKS,
+        geo_checks: codoseo_geo::score::GeoCheck::ALL.len(),
         host: base
             .split_once("://")
             .map_or(base.as_str(), |(_, host)| host)
