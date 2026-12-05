@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vote on what we build next
+    url: https://github.com/SafrowLabs/CodoSEO/issues/120
+    about: The features we are considering. Add a thumbs-up to the ones you want.
+  - name: Report a security problem
+    url: https://github.com/SafrowLabs/CodoSEO/security/advisories/new
+    about: Please report vulnerabilities privately, not as a public issue.
+  - name: Your site was crawled by CodoSEObot
+    url: https://codoseo.com/bot
+    about: What the crawler does, and how to slow it down or block it.
+  - name: Ask for a feature in private
+    url: https://codoseo.com/interest
+    about: Tell us what you need without posting in public.

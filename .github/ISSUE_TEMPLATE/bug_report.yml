@@ -1,0 +1,58 @@
+name: Bug report
+description: Something does not work the way it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Please do not include passwords, API keys or other private details.
+        For a security problem, use "Report a security problem" on the previous page instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest way to see the problem. A public URL that shows it helps a lot.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: false
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Hosted service (codoseo.com)
+        - Self-hosted
+        - Command line tool
+        - GitHub Action
+        - MCP server
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: For self-hosted, the command line tool or the Action, the output of `codoseo --version` or the image tag.
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Logs, screenshots, or other details. Remove anything private first.
+    validations:
+      required: false
