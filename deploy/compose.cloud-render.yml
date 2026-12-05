@@ -1,0 +1,225 @@
+# CodoSEO's cloud stack with the rendered JavaScript sample, in ONE file: compose.cloud.yml plus
+# compose.render.yml, merged. For platforms that take a single compose file (Coolify builds a
+# resource from one "Docker compose location"); with plain Docker Compose, layering the two
+# files gives the same stack:
+#
+#   docker compose -f deploy/compose.cloud.yml -f deploy/compose.render.yml up -d
+#
+# Keep this file in step with those two: `deploy/check-compose-merge.sh` fails when it drifts.
+#
+# Paths below (the browser's build context and its seccomp profile) are relative to this
+# file's directory. On Coolify set the resource's Base directory to `/deploy` and its Docker
+# compose location to `/compose.cloud-render.yml`, so they resolve the same way whichever
+# directory the platform runs Compose from. If the platform does not keep the repository next to
+# the compose file when it starts the containers, copy `render-browser/chrome-sandbox.json` to
+# the server once and set RENDER_SECCOMP_PROFILE to its absolute path.
+#
+# Read docs/rendering.md before switching this on. To switch the feature off without removing
+# the services, set CODOSEO_RENDER_CDP_URL to an empty value.
+
+name: codoseo-cloud
+
+# `pull_policy: always` on each service: a deploy fetches the tag even when it is mutable (`:main`,
+# `:latest`), so a redeploy never restarts a stale local copy.
+x-image: &image ${CODOSEO_IMAGE:-ghcr.io/safrowlabs/codoseo}:${CODOSEO_VERSION:-latest}
+
+# Settings every long-running role reads. Empty values are treated as unset by the app.
+x-app-env: &app-env
+  CODOSEO_MODE: cloud
+  BASE_URL: ${BASE_URL:?set BASE_URL (the public https URL)}
+  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY (openssl rand -hex 32)}
+  SMTP_URL: ${SMTP_URL:?set SMTP_URL}
+  MAIL_FROM: ${MAIL_FROM:-}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+  TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
+  SES_SNS_TOPIC_ARN: ${SES_SNS_TOPIC_ARN:-}
+  UMAMI_SCRIPT_URL: ${UMAMI_SCRIPT_URL:-}
+  UMAMI_WEBSITE_ID: ${UMAMI_WEBSITE_ID:-}
+  ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+  RANKORG_URL: ${RANKORG_URL:-}
+  CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
+  CODOSEO_BOT_IP: ${CODOSEO_BOT_IP:-}
+  MCP_SHARED_CLIENTS: ${MCP_SHARED_CLIENTS:-}
+  MCP_ANON_DAILY_AUDITS: ${MCP_ANON_DAILY_AUDITS:-}
+  MCP_ANON_DAILY_EMAILS: ${MCP_ANON_DAILY_EMAILS:-}
+  DODO_ENV: ${DODO_ENV:-}
+  DODO_API_KEY: ${DODO_API_KEY:-}
+  DODO_API_URL: ${DODO_API_URL:-}
+  DODO_WEBHOOK_SECRET: ${DODO_WEBHOOK_SECRET:-}
+  DODO_PRODUCT_LITE: ${DODO_PRODUCT_LITE:-}
+  DODO_PRODUCT_PRO: ${DODO_PRODUCT_PRO:-}
+  # Retired: passed through only so the app can warn when it is still set.
+  DODO_PRODUCT_AGENCY: ${DODO_PRODUCT_AGENCY:-}
+  SCHEDULER_HEARTBEAT_URL: ${SCHEDULER_HEARTBEAT_URL:-}
+  CODOSEO_SCHEDULER: ${CODOSEO_SCHEDULER:-}
+  # Logs are JSON lines on stderr in the cloud. Prometheus metrics are served on an internal
+  # port only (never on 8080): scrape web:9090 and worker:9090 from inside the Docker network.
+  CODOSEO_METRICS_BIND: ${CODOSEO_METRICS_BIND:-0.0.0.0:9090}
+  CODOSEO_LOG_FORMAT: ${CODOSEO_LOG_FORMAT:-}
+  RUST_LOG: ${RUST_LOG:-}
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
+
+x-render-app-env: &render-app-env
+  CODOSEO_RENDER_CDP_URL: ${CODOSEO_RENDER_CDP_URL-ws://render-relay:9223}
+  CODOSEO_RENDER_TOKEN: ${CODOSEO_RENDER_TOKEN:?set CODOSEO_RENDER_TOKEN (openssl rand -hex 32)}
+  CODOSEO_RENDER_PROXY: http://render-proxy:3128
+
+services:
+  migrate:
+    image: *image
+    pull_policy: always
+    command: ["migrate"]
+    restart: "no"
+    environment:
+      # Migrations create objects, so they run as the owning role (codoseo).
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL (postgres://codoseo:...@host:5432/codoseo)}
+    healthcheck:
+      disable: true
+
+  web:
+    image: *image
+    pull_policy: always
+    command: ["web"]
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.5
+    # No `ports:`; the reverse proxy (Coolify's Traefik) reaches the container on 8080.
+    expose:
+      - "8080"
+      - "9090"
+    environment:
+      <<: [*app-env, *render-app-env]
+      # The web role may use a separate, tighter login role (codoseo_web, statement_timeout 5s).
+      DATABASE_URL: ${DATABASE_URL_WEB:-${DATABASE_URL}}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/codoseo", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker:
+    image: *image
+    pull_policy: always
+    command: ["worker"]
+    restart: unless-stopped
+    # The worker budgets crawl memory as 70% of this limit, so keep it honest.
+    mem_limit: 1536m
+    cpus: 1.5
+    # Time from `docker stop` to the kill. CODOSEO_STOP_BUDGET_SECS tells the worker how much of
+    # it to use: a crawl still fetching pages is handed back to the queue within seconds, one
+    # that is finalizing may finish. Keep the two in step (the budget a few seconds under).
+    stop_grace_period: 75s
+    expose:
+      - "9090"
+    environment:
+      <<: [*app-env, *render-app-env]
+      DATABASE_URL: ${DATABASE_URL}
+      CODOSEO_STOP_BUDGET_SECS: "70"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+
+  browser:
+    build:
+      context: ./render-browser
+    image: codoseo-render-browser:local
+    restart: unless-stopped
+    environment:
+      RENDER_PROXY: http://render-proxy:3128
+      # on: Chromium's sandbox (needs the seccomp profile below). off: --no-sandbox. With it off
+      # there is no isolation between accounts if a page exploits the browser: not for a
+      # hosted multi-customer deployment (docs/rendering.md).
+      RENDER_SANDBOX: ${RENDER_SANDBOX:-on}
+    # Reaps the browser's orphans; the watchdog kills every process but itself on a restart.
+    init: true
+    # One browser, one render at a time (CODOSEO_RENDER_CDP_SESSIONS=1 on the gateway).
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 512
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    shm_size: 64m
+    # Starts as root with only these three capabilities: the entrypoint drops at once to the
+    # supervisor's user (10001, keeping them to start, watch and kill the browser) and runs
+    # the browser as another user (10002) with none, so escaped code can't touch the
+    # supervisor or its listeners.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+      # Docker's default profile (moby/profiles) plus clone, unshare, setns and chroot, which
+      # Chromium's sandbox needs to put each renderer in its own namespaces.
+      - seccomp=${RENDER_SECCOMP_PROFILE:-./render-browser/chrome-sandbox.json}
+    networks:
+      - render
+    # The watchdog (the image's healthcheck probes the same endpoint) restarts the browser
+    # itself; `restart` covers the watchdog script dying.
+    stop_grace_period: 10s
+
+  gateway:
+    image: ${CODOSEO_IMAGE:-ghcr.io/safrowlabs/codoseo}:${CODOSEO_VERSION:-latest}
+    pull_policy: always
+    command: ["render-gateway"]
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 256
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      CODOSEO_MODE: cloud
+      BASE_URL: ${BASE_URL:?set BASE_URL (the public https URL)}
+      CODOSEO_RENDER_TOKEN: ${CODOSEO_RENDER_TOKEN}
+      CODOSEO_RENDER_CHROME: browser:9222
+      # Each listener resolves its own alias, which exists on one network only.
+      CODOSEO_RENDER_PROXY_BIND: render-proxy:3128
+      CODOSEO_RENDER_RELAY_BIND: render-relay:9223
+      CODOSEO_RENDER_CDP_SESSIONS: "1"
+      # The origin server's own public addresses (IPv4 and IPv6, ranges allowed), so a page
+      # can't reach this machine's other services through its public address.
+      # Required: the gateway refuses to start in the cloud policy without it (`none` only if
+      # the server has no public address of its own).
+      CODOSEO_RENDER_DENY: ${CODOSEO_RENDER_DENY:?set CODOSEO_RENDER_DENY (this server's public IPv4 and IPv6 addresses)}
+      RUST_LOG: ${RUST_LOG:-}
+      CODOSEO_LOG_FORMAT: ${CODOSEO_LOG_FORMAT:-}
+    networks:
+      render:
+        aliases: [render-proxy]
+      default:
+        aliases: [render-relay]
+    depends_on:
+      - browser
+    # The image's own healthcheck probes the web port, which this role doesn't serve: a TCP
+    # probe of the relay instead (the image is distroless, so the app binary does it).
+    healthcheck:
+      test: ["CMD", "/codoseo", "healthcheck", "--tcp", "render-relay:9223"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+networks:
+  # No route out and none to the app's network (internal), and no address of the host's on it
+  # either (gateway mode isolated, Docker 28 or newer): otherwise the host's bridge address
+  # would answer the browser on every port the host listens on all interfaces.
+  render:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated

@@ -237,7 +237,7 @@ CODOSEO_RENDER_DENY=203.0.113.10,2001:db8:1234::/64
 ```
 
 Take them from the hosting provider's panel for the server, or ask an IP echo service from the
-server itself: `curl -4 https://ifconfig.co` and `curl -6 https://ifconfig.co`. Don't use
+server itself: `curl -4 https://icanhazip.com` and `curl -6 https://icanhazip.com`. Don't use
 `ip addr`: behind the provider's NAT it shows private addresses, not the public ones. The
 addresses above are documentation examples, not ours. A denied IPv4 address is denied in its
 IPv6 spellings too.
@@ -396,12 +396,18 @@ adds two services to that same resource: `browser` and `gateway`.
 1. **Check Docker.** In the server's terminal (Coolify, Servers, your server, Terminal), run
    `docker version`. The Server version must be 28 or newer. If it is older, stop here: update
    Docker first.
-2. **Add the services.** Open the CodoSEO resource and edit its compose file.
-   - Copy in the `browser` and `gateway` services and the `networks:` block from
-     `deploy/compose.render.yml`.
-   - Add the three render variables to the `web` and `worker` services' environment.
-   - Coolify takes one compose file, so the add-on file can't be layered on top as with plain
-     Docker Compose.
+2. **Add the services.** The resource reads its compose file from the repository, so nothing
+   is edited by hand: point the resource at the combined file.
+   - On the resource's configuration page, set **Base directory** to `/deploy` and **Docker
+     compose location** to `/compose.cloud-render.yml`. That one file is `compose.cloud.yml`
+     plus `compose.render.yml`, merged (Coolify takes one compose file, so the two can't be
+     layered as with plain Docker Compose). The base directory makes the file's relative
+     paths, the browser's build folder and its seccomp profile, resolve next to it.
+   - To go back, set them to `/` and `/deploy/compose.cloud.yml` again and redeploy.
+   - If the deploy fails on the seccomp profile's path (the platform started the containers
+     without the repository beside the compose file), copy
+     `deploy/render-browser/chrome-sandbox.json` to the server once, for example to
+     `/etc/codoseo/chrome-sandbox.json`, and set `RENDER_SECCOMP_PROFILE` to that path.
    - *Unverified:* that Coolify keeps the `render` network internal and isolated, leaves the
      gateway's two network aliases in place, and applies the seccomp profile, `init: true`,
      `user: "0:0"` and `cap_add`. Steps 6 and 7 check the first two. For the sandbox, the
@@ -416,8 +422,8 @@ adds two services to that same resource: `browser` and `gateway`.
 4. **Set the variables** on the resource:
    - `CODOSEO_RENDER_TOKEN`: a new random value (`openssl rand -hex 32`). Keep it secret.
    - `CODOSEO_RENDER_DENY`: the server's public IPv4 and IPv6 addresses, comma-separated. Take
-     them from the hosting provider's panel, or run `curl -4 https://ifconfig.co` and
-     `curl -6 https://ifconfig.co` in the server's terminal.
+     them from the hosting provider's panel, or run `curl -4 https://icanhazip.com` and
+     `curl -6 https://icanhazip.com` in the server's terminal.
    - Leave `CODOSEO_RENDER_CDP_URL` unset. The compose file fills in `ws://render-relay:9223`.
 5. **Deploy** the resource.
 6. **Check the network.** In the server's terminal, run `docker network ls`, find the network

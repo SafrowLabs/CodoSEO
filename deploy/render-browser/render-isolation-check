@@ -5,7 +5,7 @@
 #   render-isolation-check --public IP... --services IP... [--gateway IP...]
 #
 #   --public    the server's own public addresses (IPv4 and IPv6), from the provider's panel or
-#               `curl -4 https://ifconfig.co` and `curl -6 https://ifconfig.co` on the server
+#               `curl -4 https://icanhazip.com` and `curl -6 https://icanhazip.com` on the server
 #   --services  the addresses of the app's containers (Postgres, web, worker, the gateway on the
 #               app's network), from the server:
 #               docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <container>
