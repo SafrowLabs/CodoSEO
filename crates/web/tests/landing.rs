@@ -17,9 +17,21 @@ async fn the_cloud_landing_renders_the_plans_from_the_code() {
 
     // The hero, the free audit box and its size.
     assert!(
-        body.contains("Open-source SEO and GEO monitoring"),
+        body.contains(
+            r#"<h1>Open-source Cloud <span class="ai">SEO and GEO</span> monitoring.</h1>"#
+        ),
         "{body}"
     );
+    // The total of SEO and AI visibility checks comes from the registries.
+    let total = codoseo_checks::BASE_CHECKS + codoseo_geo::score::GeoCheck::ALL.len();
+    assert!(
+        body.contains(&format!("<b>{total}</b><span>SEO &amp; GEO checks</span>")),
+        "{body}"
+    );
+    // The blog is in the header and the footer, and in the sitemap.
+    assert!(body.contains(r#"<a href="/blog">Blog</a>"#), "{body}");
+    let sitemap = app.get("/sitemap.xml", None).await.body;
+    assert!(sitemap.contains("/blog</loc>"), "{sitemap}");
     assert!(
         body.contains(r#"<form class="audit-form" method="post" action="/audit">"#),
         "{body}"
