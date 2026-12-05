@@ -1,0 +1,41 @@
+name: Feature request
+description: Ask for something CodoSEO does not do yet.
+labels: ["feature request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check [the features already listed](https://github.com/SafrowLabs/CodoSEO/issues/120) first. If yours is there, add a thumbs-up to it so votes stay in one place.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: What you are trying to do, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you get this done now, if at all.
+    validations:
+      required: false
+  - type: textarea
+    id: site
+    attributes:
+      label: About your site
+      description: Anything that helps us size it, such as the kind of site and roughly how many pages. Leave out private details.
+    validations:
+      required: false
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where you use CodoSEO
+      options:
+        - Hosted service (codoseo.com)
+        - Self-hosted
+        - Command line tool
+        - GitHub Action
+        - MCP server
+    validations:
+      required: true
