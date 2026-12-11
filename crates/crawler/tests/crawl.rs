@@ -573,6 +573,23 @@ async fn ten_blocked_responses_stop_the_crawl() {
 }
 
 #[tokio::test]
+async fn a_lower_blocked_limit_stops_the_crawl_sooner() {
+    let links: Vec<String> = (0..30).map(|i| format!("/p/{i}")).collect();
+    let site = SiteBuilder::new()
+        .html("/", "Home", &refs(&links))
+        .every_path(Page::status(403, ""))
+        .start()
+        .await;
+    let mut c = cfg(site.url("/"));
+    c.politeness.max_blocked_responses = 4;
+    c.politeness.per_site_connections = 1;
+    let out = crawl(c, |_| {}).await.unwrap();
+    assert_eq!(out.stop, StopReason::Blocked(BLOCKED_MSG.into()));
+    let refused = out.pages.iter().filter(|p| p.status == 403).count();
+    assert!(refused <= 5, "{refused} refused pages recorded");
+}
+
+#[tokio::test]
 async fn a_503_with_retry_after_is_retried_once() {
     let site = SiteBuilder::new()
         .html("/", "Home", &["/busy"])

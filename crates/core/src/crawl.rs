@@ -101,7 +101,15 @@ pub struct Politeness {
     pub per_site_connections: u32,
     pub max_crawl_delay: Duration,
     pub max_in_flight: u32,
+    /// Errors in a row (no response, or a 5xx) that stop a crawl as unreachable.
     pub max_consecutive_failures: u32,
+    /// 401, 403 or 429 responses in a row that stop a crawl as blocked.
+    #[serde(default = "default_max_blocked_responses")]
+    pub max_blocked_responses: u32,
+}
+
+fn default_max_blocked_responses() -> u32 {
+    10
 }
 
 impl Default for Politeness {
@@ -112,6 +120,25 @@ impl Default for Politeness {
             max_crawl_delay: Duration::from_secs(10),
             max_in_flight: 64,
             max_consecutive_failures: 20,
+            max_blocked_responses: default_max_blocked_responses(),
+        }
+    }
+}
+
+impl Politeness {
+    /// The pace for a site nobody has proved they run: a no-signup audit, which anyone can start
+    /// for any domain, and, on the cloud, an account's site that isn't verified. It fetches more
+    /// gently than a verified site's crawl (2 requests a second over one connection: about a
+    /// minute for a free audit's 100 pages) and gives up sooner on a site that is down or
+    /// turning us away (5 errors or 4 refusals in a row). A robots.txt `Crawl-delay` still
+    /// slows it further.
+    pub fn unproven() -> Politeness {
+        Politeness {
+            requests_per_sec: 2.0,
+            per_site_connections: 1,
+            max_consecutive_failures: 5,
+            max_blocked_responses: 4,
+            ..Politeness::default()
         }
     }
 }

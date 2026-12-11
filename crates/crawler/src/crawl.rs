@@ -45,8 +45,6 @@ use crate::record::{self, Built};
 use crate::robots::{RobotsRules, fetch_robots};
 use crate::scope::SiteScope;
 
-/// This many 401/403/429 responses in a row stop the crawl as `Blocked`.
-const MAX_BLOCKED_STREAK: u32 = 10;
 /// What one entry of a hash set or map of the crawl costs beyond its own data, near enough.
 const HASH_ENTRY: usize = 16;
 
@@ -437,6 +435,9 @@ struct Run {
     connections: usize,
     fetch_timeout: Duration,
     max_failures: u32,
+    /// `Politeness::max_blocked_responses`: this many 401/403/429 responses in a row stop the
+    /// crawl as `Blocked`.
+    max_blocked: u32,
     consecutive_failures: u32,
     failures: u32,
     last_error: String,
@@ -499,6 +500,7 @@ impl Run {
             connections: cfg.politeness.per_site_connections.max(1) as usize,
             fetch_timeout: cfg.limits.request_timeout.saturating_mul(2),
             max_failures: cfg.politeness.max_consecutive_failures.max(1),
+            max_blocked: cfg.politeness.max_blocked_responses.max(1),
             consecutive_failures: 0,
             failures: 0,
             last_error: String::new(),
@@ -609,7 +611,7 @@ impl Run {
         res: Result<FetchResult, FetchError>,
     ) -> bool {
         if let Ok(r) = &res {
-            // Counted before the retry, so a blocking site stops us after 10 responses.
+            // Counted before the retry, so a blocking site stops us after `max_blocked` responses.
             if matches!(r.status, 401 | 403 | 429) {
                 self.blocked_streak += 1;
                 self.blocked_status = r.status;
@@ -840,7 +842,7 @@ impl Run {
         }
         if self.consecutive_failures >= self.max_failures {
             self.stop = Some(StopReason::Unreachable(self.last_error.clone()));
-        } else if self.blocked_streak >= MAX_BLOCKED_STREAK {
+        } else if self.blocked_streak >= self.max_blocked {
             let msg = if self.blocked_status == 401 && self.basic_auth {
                 AUTH_REJECTED_MSG
             } else if self.blocked_status == 401 {

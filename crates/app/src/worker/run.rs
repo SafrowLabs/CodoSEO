@@ -339,6 +339,33 @@ async fn handle_outcome(
     }
 }
 
+/// The pace a crawl or list check of `site_id` starts from, before the site's own settings
+/// slow it: [`Politeness::unproven`] on the cloud for a no-signup audit (`quick`) or a site its
+/// account hasn't verified, so a site nobody has shown they run is fetched gently; the default
+/// pace for a verified site, and always self-hosted. When verification can't be read, the
+/// gentle pace.
+pub async fn base_pace(
+    pool: &PgPool,
+    site_id: uuid::Uuid,
+    policy: AddressPolicy,
+    quick: bool,
+) -> Politeness {
+    if policy != AddressPolicy::Public {
+        return Politeness::default();
+    }
+    if quick {
+        return Politeness::unproven();
+    }
+    match codoseo_store::site_access::is_verified(pool, site_id).await {
+        Ok(true) => Politeness::default(),
+        Ok(false) => Politeness::unproven(),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read whether the site is verified; crawling at the gentle pace");
+            Politeness::unproven()
+        }
+    }
+}
+
 /// The address policy for a `CODOSEO_MODE` value: the cloud (`cloud`) refuses private and
 /// internal addresses, everything else (self-hosted, unset) allows them.
 pub fn address_policy_for_mode(mode: Option<&str>) -> AddressPolicy {
@@ -448,6 +475,7 @@ async fn run_one_crawl(
     }
 
     let start_url = Url::parse(&claimed.start_url).map_err(|e| format!("bad start URL: {e}"))?;
+    let quick = claimed.trigger == CrawlTrigger::Quick;
     // The site policy, and the pages it says must always work. A no-signup audit is judged under
     // the default policy, which declares no SEO rules: nothing changes for it.
     let site_policy = if claimed.trigger == CrawlTrigger::Quick {
@@ -492,7 +520,8 @@ async fn run_one_crawl(
             ..CrawlLimits::default()
         },
         // The settings may slow the crawl down, never speed it up.
-        politeness: crawl_settings.politeness(Politeness::default()),
+        politeness: crawl_settings
+            .politeness(base_pace(pool, claimed.site_id, policy, quick).await),
         // The cloud refuses private and internal addresses; self-hosted behaves like the CLI.
         address_policy: policy,
         user_agent: USER_AGENT.to_owned(),
@@ -647,7 +676,6 @@ async fn run_one_crawl(
     // A no-signup audit has no site owner to tell: it gets a GEO score, but its AI access state
     // starts with the first full crawl. The findings are drawn in `finalize`, under the intent
     // the site has then.
-    let quick = claimed.trigger == CrawlTrigger::Quick;
     // The pages the user starred: key pages for the diff, important pages for AI access. Loaded
     // once, and only when either needs them.
     let starred = &site_policy.starred;

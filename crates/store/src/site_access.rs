@@ -163,6 +163,15 @@ pub async fn for_crawl(
     Ok(row.map(|r| from_row(key, site_id, r)).unwrap_or_default())
 }
 
+/// Whether `site_id` is verified, as last recorded (no check is made).
+pub async fn is_verified(pool: &PgPool, site_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT verified_at IS NOT NULL FROM sites WHERE id = $1")
+        .bind(site_id)
+        .fetch_optional(pool)
+        .await
+        .map(|v| v.unwrap_or(false))
+}
+
 /// Saves one of the account's sites' access settings, sealing `credentials` to the site. The
 /// caller validates first. False when the site doesn't exist or belongs to someone else.
 pub async fn save(

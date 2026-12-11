@@ -19,7 +19,7 @@
       <a class="aia-tab" href="{{ base }}/crawl-settings" aria-current="page">Crawl settings</a>
     </nav>
     <span class="grow"></span>
-    <span class="pol-compared">{% if custom %}Your settings apply to every crawl of this site{% else %}Using the defaults: the whole site, 5 pages a second{% endif %}</span>
+    <span class="pol-compared">{% if custom %}Your settings apply to every crawl of this site{% else %}Using the defaults: the whole site, {% if access.cloud && !access.verified %}2{% else %}5{% endif %} pages a second{% endif %}</span>
   </div>
 
   {% if !valid %}
@@ -104,6 +104,7 @@
               <div class="aia-purpose-text">
                 <h2 class="card-title" id="h-cs-speed">Crawl speed</h2>
                 <p>Slow us down if your server struggles while we crawl. We never go faster than 5 pages a second. A slower crawl of a large site may reach the time limit before every page is checked.</p>
+                {% if access.cloud && !access.verified %}<p class="muted">Until you <a href="#h-cs-verify">prove the site is yours</a>, we crawl it at 2 pages a second at most, whatever you choose here.</p>{% endif %}
               </div>
               <label class="pol-field" for="cs-speed"><span>Speed</span><select class="select" id="cs-speed" name="speed"{% if !form.speed_errors.is_empty() %} aria-invalid="true" aria-describedby="cs-speed-err"{% endif %}>{% for o in form.speeds %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
             </div>
