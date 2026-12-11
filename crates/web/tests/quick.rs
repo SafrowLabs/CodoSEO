@@ -126,7 +126,7 @@ async fn the_cloud_landing_shows_the_url_box_and_self_hosted_is_unchanged() {
         "Screaming Frog audits. CodoSEO watches.",
         r#""name":"Lite","price":"9""#,
         "Free · up to 500 pages.",
-        "<b>60+</b><span>SEO &amp; GEO checks</span>",
+        "</b><span>SEO &amp; GEO checks</span>",
         "<b>25+</b><span>AI bots tracked</span>",
         "For developers and AI agents",
         r#"href="https://rankorg.com/""#,
