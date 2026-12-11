@@ -44,8 +44,6 @@ pub use codoseo_core::url::MAX_URL_LEN;
 pub const MAX_REJECTED_KEPT: usize = 1000;
 /// Shown text of a rejected line, in characters.
 const MAX_SHOWN: usize = 200;
-/// This many 401/403/429 answers in a row stop the check, as they stop a crawl.
-const MAX_BLOCKED_STREAK: u32 = 10;
 
 /// How the input is laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,6 +451,7 @@ async fn run_list(
         blocked_streak: 0,
         consecutive_failures: 0,
         max_failures: cfg.politeness.max_consecutive_failures.max(1),
+        max_blocked: cfg.politeness.max_blocked_responses.max(1),
         stopped: None,
     };
     let cancelled = || hooks.cancel.is_some_and(|c| c.load(Ordering::Relaxed));
@@ -574,6 +573,9 @@ struct ListState {
     blocked_streak: u32,
     consecutive_failures: u32,
     max_failures: u32,
+    /// `Politeness::max_blocked_responses`: this many 401/403/429 responses in a row stop the
+    /// check.
+    max_blocked: u32,
     stopped: Option<&'static str>,
 }
 
@@ -678,7 +680,7 @@ impl ListState {
         if self.stopped.is_some() {
             return;
         }
-        if self.blocked_streak >= MAX_BLOCKED_STREAK {
+        if self.blocked_streak >= self.max_blocked {
             self.stopped = Some(BLOCKED_NOTE);
         } else if self.consecutive_failures >= self.max_failures {
             self.stopped = Some(UNREACHABLE_NOTE);

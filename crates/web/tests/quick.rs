@@ -950,6 +950,8 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
         "robots.txt",
         "203.0.113.7",
         "5 requests per second",
+        "at most 2 requests per second over 1 connection",
+        "after 5 failed requests or 4 refusals in a row",
         "User-agent: CodoSEObot",
         r#"<link rel="canonical" href="https://codoseo.com/bot">"#,
         r#"<meta name="robots" content="index, follow, max-image-preview:large">"#,

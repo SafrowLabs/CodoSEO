@@ -82,8 +82,8 @@ Signature: sig1=:…:</pre>
   <h2 id="robots">Slow it down or block it</h2>
   <ul>
     <li>CodoSEObot obeys robots.txt. It reads the group for <code>CodoSEObot</code>, or the <code>*</code> group when there is none, and never fetches a disallowed page. A site whose robots.txt blocks every crawler is left alone. The one exception: a site's owner who has proved they own the site can tell CodoSEO to ignore robots.txt on that site only, for example a staging site that blocks every crawler.</li>
-    <li>It honours <code>Crawl-delay</code> (up to 10 seconds between requests). Without one, it sends at most 5 requests per second and opens at most 2 connections at a time to your site.</li>
-    <li>On a <code>429</code> or <code>503</code> it waits for <code>Retry-After</code> and halves its speed. After 20 failed requests in a row it stops.</li>
+    <li>It honours <code>Crawl-delay</code> (up to 10 seconds between requests). Without one, it sends at most 5 requests per second and opens at most 2 connections at a time to your site, and that only once the site's owner has proved to CodoSEO that they run it. A free audit, or a site nobody has verified, gets at most 2 requests per second over 1 connection.</li>
+    <li>On a <code>429</code> or <code>503</code> it waits for <code>Retry-After</code> and halves its speed. It stops after 20 failed requests in a row, or 10 refusals (<code>401</code>, <code>403</code> or <code>429</code>) in a row. For a free audit or a site nobody has verified, it stops sooner: after 5 failed requests or 4 refusals in a row.</li>
   </ul>
   <p>To slow it down, add this to your robots.txt:</p>
   <div class="bot-snip">

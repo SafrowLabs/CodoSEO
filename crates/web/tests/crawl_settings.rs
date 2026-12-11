@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use codoseo_core::crawl_settings::{CrawlSettings, QueryParams};
 use codoseo_core::pattern::PathPattern;
 use codoseo_store::sites::Site;
-use support::{TestApp, page};
+use support::{TestApp, cloud_config, page};
 
 const DOMAIN: &str = "shop.example.com";
 
@@ -240,4 +240,45 @@ async fn the_latest_crawl_shows_how_many_urls_the_settings_skipped() {
         .get(&format!("/s/{}/audit", site.id), Some(&cookie))
         .await;
     assert!(audit.body.contains("1,204 skipped by your crawl settings"));
+}
+
+#[tokio::test]
+async fn an_unverified_cloud_site_is_told_its_crawls_go_at_two_pages_a_second() {
+    let app = TestApp::with_config(cloud_config()).await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let site = app.site(&account, DOMAIN).await;
+    let path = format!("/s/{}/crawl-settings", site.id);
+
+    let res = app.get(&path, Some(&cookie)).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(
+        res.body
+            .contains("Using the defaults: the whole site, 2 pages a second")
+    );
+    assert!(res.body.contains("we crawl it at 2 pages a second at most"));
+
+    sqlx::query("UPDATE sites SET verified_at = now(), verify_method = 'file' WHERE id = $1")
+        .bind(site.id)
+        .execute(app.pool())
+        .await
+        .unwrap();
+    let res = app.get(&path, Some(&cookie)).await;
+    assert!(
+        res.body
+            .contains("Using the defaults: the whole site, 5 pages a second")
+    );
+    assert!(!res.body.contains("we crawl it at 2 pages a second at most"));
+}
+
+#[tokio::test]
+async fn self_hosted_never_mentions_the_unverified_pace() {
+    let (app, site, cookie, _) = setup().await;
+    let res = app
+        .get(&format!("/s/{}/crawl-settings", site.id), Some(&cookie))
+        .await;
+    assert!(
+        res.body
+            .contains("Using the defaults: the whole site, 5 pages a second")
+    );
+    assert!(!res.body.contains("we crawl it at 2 pages a second at most"));
 }

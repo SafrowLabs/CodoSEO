@@ -30,20 +30,27 @@ fn politeness_defaults_to_the_global_constraints() {
     assert_eq!(p.max_crawl_delay, Duration::from_secs(10));
     assert_eq!(p.max_in_flight, 64);
     assert_eq!(p.max_consecutive_failures, 20);
+    assert_eq!(p.max_blocked_responses, 10);
 }
 
 #[test]
-fn a_no_signup_audit_fetches_slower_than_an_account_crawl() {
-    let quick = Politeness::quick_audit();
+fn old_politeness_json_gets_the_blocked_default() {
+    let mut v = serde_json::to_value(Politeness::default()).unwrap();
+    v.as_object_mut().unwrap().remove("max_blocked_responses");
+    let p: Politeness = serde_json::from_value(v).unwrap();
+    assert_eq!(p.max_blocked_responses, 10);
+}
+
+#[test]
+fn an_unproven_site_is_fetched_slower_and_given_up_on_sooner() {
+    let p = Politeness::unproven();
     let default = Politeness::default();
-    assert_eq!(quick.requests_per_sec, 2.0);
-    assert_eq!(quick.per_site_connections, 1);
-    assert!(quick.requests_per_sec < default.requests_per_sec);
-    assert_eq!(quick.max_crawl_delay, default.max_crawl_delay);
-    assert_eq!(
-        quick.max_consecutive_failures,
-        default.max_consecutive_failures
-    );
+    assert_eq!(p.requests_per_sec, 2.0);
+    assert_eq!(p.per_site_connections, 1);
+    assert_eq!(p.max_consecutive_failures, 5);
+    assert_eq!(p.max_blocked_responses, 4);
+    assert!(p.requests_per_sec < default.requests_per_sec);
+    assert_eq!(p.max_crawl_delay, default.max_crawl_delay);
 }
 
 #[test]
