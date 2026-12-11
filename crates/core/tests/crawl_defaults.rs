@@ -33,6 +33,20 @@ fn politeness_defaults_to_the_global_constraints() {
 }
 
 #[test]
+fn a_no_signup_audit_fetches_slower_than_an_account_crawl() {
+    let quick = Politeness::quick_audit();
+    let default = Politeness::default();
+    assert_eq!(quick.requests_per_sec, 2.0);
+    assert_eq!(quick.per_site_connections, 1);
+    assert!(quick.requests_per_sec < default.requests_per_sec);
+    assert_eq!(quick.max_crawl_delay, default.max_crawl_delay);
+    assert_eq!(
+        quick.max_consecutive_failures,
+        default.max_consecutive_failures
+    );
+}
+
+#[test]
 fn user_agent_names_the_bot_page() {
     assert_eq!(
         USER_AGENT,

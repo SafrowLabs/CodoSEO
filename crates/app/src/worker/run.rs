@@ -491,8 +491,13 @@ async fn run_one_crawl(
             max_bytes: Some(crate::worker::budget::crawl_allowance(max_pages, budget)),
             ..CrawlLimits::default()
         },
-        // The settings may slow the crawl down, never speed it up.
-        politeness: crawl_settings.politeness(Politeness::default()),
+        politeness: if claimed.trigger == CrawlTrigger::Quick {
+            // Anyone can audit any domain without proving they own it: the gentler pace.
+            Politeness::quick_audit()
+        } else {
+            // The settings may slow the crawl down, never speed it up.
+            crawl_settings.politeness(Politeness::default())
+        },
         // The cloud refuses private and internal addresses; self-hosted behaves like the CLI.
         address_policy: policy,
         user_agent: USER_AGENT.to_owned(),

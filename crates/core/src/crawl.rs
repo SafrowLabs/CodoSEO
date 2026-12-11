@@ -116,6 +116,20 @@ impl Default for Politeness {
     }
 }
 
+impl Politeness {
+    /// The pace of a no-signup audit: anyone can start one for any domain, without proving they
+    /// own it, so it fetches more gently than a crawl of a site in an account (2 requests a
+    /// second over one connection, about a minute for its 100 pages). A robots.txt
+    /// `Crawl-delay` still slows it further.
+    pub fn quick_audit() -> Politeness {
+        Politeness {
+            requests_per_sec: 2.0,
+            per_site_connections: 1,
+            ..Politeness::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrawlConfig {
     pub start_url: Url,
