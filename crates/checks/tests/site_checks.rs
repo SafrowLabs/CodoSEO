@@ -393,8 +393,8 @@ fn counts_are_in_check_id_order_and_checks_passed_follows() {
     let ids: Vec<u8> = r.counts.iter().map(|(c, _)| c.bit()).collect();
     assert!(ids.windows(2).all(|w| w[0] < w[1]));
     assert!(r.counts.iter().all(|(_, n)| *n > 0));
-    assert_eq!(r.checks_total, 114);
-    assert_eq!(usize::from(r.checks_passed), 114 - r.counts.len());
+    assert_eq!(r.checks_total, 115);
+    assert_eq!(usize::from(r.checks_passed), 115 - r.counts.len());
 }
 
 #[test]

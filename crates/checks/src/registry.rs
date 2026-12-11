@@ -65,7 +65,7 @@ use Scope::{Page, Site, SiteWide};
 use Severity::{Critical as C, Notice as N, Warning as W};
 
 /// Every check, in `CheckId` order.
-pub static CHECKS: [CheckDef; 127] = [
+pub static CHECKS: [CheckDef; 128] = [
     d(
         CheckId::Http4xx,
         C,
@@ -931,6 +931,13 @@ pub static CHECKS: [CheckDef; 127] = [
         Page,
         "robots.txt blocks scripts or styles the page needs",
     ),
+    d(
+        CheckId::NearDuplicate,
+        N,
+        Content,
+        Site,
+        "Page content is nearly the same as another page",
+    ),
 ];
 
 /// Checks every crawl runs: all but the [`Category::Policy`] ones, which count only when the
@@ -963,8 +970,8 @@ mod tests {
             assert_eq!(def(id).severity, Severity::Notice, "{id:?}");
             assert_eq!(def(id).scope, Scope::Page, "{id:?}");
         }
-        // The count every page states (114 SEO checks) leaves them out.
-        assert_eq!(BASE_CHECKS, 114);
+        // The count every page states (115 SEO checks) leaves them out.
+        assert_eq!(BASE_CHECKS, 115);
     }
 
     #[test]

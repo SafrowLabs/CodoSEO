@@ -785,6 +785,7 @@ pub fn page(domain: &str, path: &str) -> PageRecord {
             h2: vec![format!("Section of {path}")],
             word_count: 640,
             content_hash: 0,
+            content_simhash: None,
             images_missing_alt: 0,
             og: OgTags::default(),
             jsonld: JsonLdStatus::default(),

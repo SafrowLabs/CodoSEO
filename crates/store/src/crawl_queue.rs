@@ -484,7 +484,7 @@ impl CrawlQueue {
                     title, meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
                     word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
                     inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, ai_meta, \
-                    page_flags, structured, rich_found, rich_eligible \
+                    page_flags, structured, rich_found, rich_eligible, content_simhash \
              FROM pages WHERE crawl_id = $1",
             crate::issues::columns(""),
         ))
@@ -567,6 +567,7 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
     let key_hash: Option<i64> = row.get("key_hash");
     let url_hash: i64 = row.get("url_hash");
     let content_hash: Option<i64> = row.get("content_hash");
+    let content_simhash: Option<i64> = row.get("content_simhash");
     let indexability: String = row.get("indexability");
     let indexability = indexability_from_text(&indexability);
 
@@ -593,6 +594,7 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
             h2,
             word_count: row.get::<Option<i32>, _>("word_count").unwrap_or(0) as u32,
             content_hash: content_hash.map(crate::hash::from_db).unwrap_or(0),
+            content_simhash: content_simhash.map(crate::hash::from_db),
             images_missing_alt: row.get::<Option<i32>, _>("images_missing_alt").unwrap_or(0) as u32,
             og,
             jsonld,

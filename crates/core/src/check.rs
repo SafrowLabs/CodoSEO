@@ -190,6 +190,7 @@ check_ids! {
     RenderLinksJsOnly = 124 => "render_links_js_only",
     RenderEmptyShell = 125 => "render_empty_shell",
     RenderResourcesBlocked = 126 => "render_resources_blocked",
+    NearDuplicate = 127 => "near_duplicate",
 }
 
 // IDs are unique, below `IssueBits::BITS` (256: every `u8`, the most `#[repr(u8)]` allows), and

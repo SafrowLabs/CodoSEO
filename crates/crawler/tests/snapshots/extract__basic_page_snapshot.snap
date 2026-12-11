@@ -19,6 +19,7 @@ fields:
     - Family
   word_count: 16
   content_hash: 9655661615115690513
+  content_simhash: ~
   images_missing_alt: 0
   og:
     title: ~

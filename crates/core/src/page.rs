@@ -66,6 +66,11 @@ pub struct PageFields {
     pub h2: Vec<String>,
     pub word_count: u32,
     pub content_hash: u64,
+    /// A [`crate::simhash`] fingerprint of the page's main text (navigation, header, footer and
+    /// aside text left out), to find pages that are nearly the same. `None` for a page with under
+    /// [`crate::simhash::MIN_WORDS`] such words, and for one recorded before it was taken.
+    #[serde(default)]
+    pub content_simhash: Option<u64>,
     pub images_missing_alt: u32,
     pub og: OgTags,
     pub jsonld: JsonLdStatus,

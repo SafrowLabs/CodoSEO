@@ -2,7 +2,7 @@
 
 > Open-source SEO crawler and site monitor built in Rust. Know the moment your SEO breaks.
 
-CodoSEO is a command-line tool, web app and MCP server for technical SEO auditing and monitoring. Current release: 0.1.0-rc.1. It crawls a website, runs 114 SEO checks across 9 categories, scores the site 0–100, and can diff two audits to catch regressions in CI. Built by SafrowLabs (the team behind RankOrg) and licensed AGPL-3.0.
+CodoSEO is a command-line tool, web app and MCP server for technical SEO auditing and monitoring. Current release: 0.1.0-rc.1. It crawls a website, runs 115 SEO checks across 9 categories, scores the site 0–100, and can diff two audits to catch regressions in CI. Built by SafrowLabs (the team behind RankOrg) and licensed AGPL-3.0.
 
 ## Install
 
@@ -16,19 +16,19 @@ Prebuilt binaries: https://github.com/SafrowLabs/CodoSEO/releases
 
 ## Commands
 
-- `codoseo crawl <URL>` — crawl a site, run all 114 checks, print a report
+- `codoseo crawl <URL>` — crawl a site, run all 115 checks, print a report
 - `codoseo check <URL>` — inspect a single page: fields, redirect chain, page issues
 - `codoseo robots <URL>` — fetch and display robots.txt, test a path
 - `codoseo redirects <URL>` — follow a URL's redirect chain hop by hop
 - `codoseo diff <BEFORE> <AFTER>` — compare two saved JSON audits
 
-## The 114 SEO checks
+## The 115 SEO checks
 
-Categories: Response (6), Indexability (25), On-Page (23), Content (4), Links (7), Technical (23), Sitemap (5), Social (7), Schema (14).
+Categories: Response (6), Indexability (25), On-Page (23), Content (5), Links (7), Technical (23), Sitemap (5), Social (7), Schema (14).
 
 Severities: Critical (exits 1 with --fail-on critical), Warning, Notice.
 
-Key checks include: 4xx/5xx errors, redirect loops, noindex pages, missing/broken canonicals, robots.txt blocking, duplicate/missing titles and meta descriptions, missing H1s, thin content, duplicate content, broken links, orphan pages, HTTP on HTTPS pages, mixed content, slow responses, sitemap inconsistencies, missing Open Graph tags, invalid JSON-LD, structured data checked against Schema.org and Google's rich result requirements (products, reviews, breadcrumbs, articles, recipes, events, jobs and more), URL hygiene (case, underscores, parameters, internal search, tracking tags), missing security headers (HSTS, CSP, nosniff, X-Frame-Options, Referrer-Policy), insecure forms, title and description pixel widths, heading structure, canonical problems (several or conflicting tags, relative or fragment addresses, the Link header, chains), hreflang x-default and language codes, rel next and prev pagination, Open Graph and X card details, and robots directives (nofollow, noarchive, nosnippet, max-snippet:0, unavailable_after, meta refresh, meta tag against header).
+Key checks include: 4xx/5xx errors, redirect loops, noindex pages, missing/broken canonicals, robots.txt blocking, duplicate/missing titles and meta descriptions, missing H1s, thin content, duplicate and near-duplicate content, broken links, orphan pages, HTTP on HTTPS pages, mixed content, slow responses, sitemap inconsistencies, missing Open Graph tags, invalid JSON-LD, structured data checked against Schema.org and Google's rich result requirements (products, reviews, breadcrumbs, articles, recipes, events, jobs and more), URL hygiene (case, underscores, parameters, internal search, tracking tags), missing security headers (HSTS, CSP, nosniff, X-Frame-Options, Referrer-Policy), insecure forms, title and description pixel widths, heading structure, canonical problems (several or conflicting tags, relative or fragment addresses, the Link header, chains), hreflang x-default and language codes, rel next and prev pagination, Open Graph and X card details, and robots directives (nofollow, noarchive, nosnippet, max-snippet:0, unavailable_after, meta refresh, meta tag against header).
 
 ## Output formats
 

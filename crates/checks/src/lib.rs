@@ -1,6 +1,6 @@
 //! The CodoSEO check registry and the checks themselves.
 //!
-//! [`CHECKS`] describes all 127 checks (severity, category, scope, title): the 114 every crawl runs
+//! [`CHECKS`] describes all 128 checks (severity, category, scope, title): the 115 every crawl runs
 //! ([`BASE_CHECKS`]), the 5 policy checks a site policy's SEO rules turn on (set by
 //! `codoseo-policy` after [`run_checks`]) and the 8 render checks the rendered JavaScript sample
 //! draws (`codoseo-render`), which are never set on a crawl's pages and never counted. Per-page checks
@@ -26,6 +26,7 @@ pub use page::{
 };
 pub use registry::{BASE_CHECKS, CHECKS, Category, CheckDef, Scope, def};
 pub use score::{health_score, page_points, points_regained};
+pub use site::NEAR_DUPLICATE_BITS;
 pub use thresholds::{Thresholds, duration_words, title_for};
 
 /// Runs the page checks only, replacing the page's issue bits. For `codoseo check` and

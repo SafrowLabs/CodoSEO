@@ -103,6 +103,7 @@ const CATEGORIES: [(Category, &str, &[Highlight]); 9] = [
         "Content",
         &[
             h("Duplicate content", "a"),
+            h("Near-duplicate pages", "n0"),
             h("Thin pages under 200 words", "n0"),
             h("Missing image alt text", "n0"),
         ],

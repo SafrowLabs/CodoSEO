@@ -941,3 +941,62 @@ fn meta_refresh_and_robots_placement() {
     ));
     assert_eq!(late, PageFlags::ROBOTS_META_OUTSIDE_HEAD);
 }
+
+/// `n` words of body text that read differently for each `seed`.
+fn body_words(n: usize, seed: &str) -> String {
+    (0..n)
+        .map(|i| format!("{seed}{i}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn the_fingerprint_reads_the_main_text_only() {
+    let body = body_words(150, "tent");
+    let page_with = |menu: &str, footer: &str| {
+        format!(
+            "<html><body><header><nav>{menu}</nav></header><main><p>{body}</p>\
+             <aside>{menu}</aside></main><div role=\"contentinfo\">{footer}</div>\
+             <footer>{footer}</footer><script>var x = '{menu}';</script></body></html>"
+        )
+    };
+    let a = extract_html(&page_with(&body_words(80, "menu"), "Shop terms"));
+    let b = extract_html(&page_with(&body_words(80, "other"), "Other footer words"));
+    let a = a.fields.content_simhash.expect("150 words of main text");
+    let b = b.fields.content_simhash.expect("150 words of main text");
+    assert_eq!(a, b, "menus, side panels and footers are left out");
+
+    let plain = extract_html(&format!("<p>{body}</p>"));
+    assert_eq!(plain.fields.content_simhash, Some(a));
+    // Text across elements reads as separate words, as the word count does.
+    let split = extract_html(&format!("<p>{}</p>", body.replace(' ', "</p><p>")));
+    assert_eq!(split.fields.content_simhash, Some(a));
+    assert_eq!(split.fields.word_count, 150);
+}
+
+#[test]
+fn a_page_with_little_main_text_has_no_fingerprint() {
+    let e = extract_html(&format!(
+        "<html><body><nav>{}</nav><p>{}</p></body></html>",
+        body_words(300, "menu"),
+        body_words(99, "tent")
+    ));
+    assert_eq!(e.fields.word_count, 399);
+    assert_eq!(e.fields.content_simhash, None);
+    assert_eq!(extract_file("basic.html").fields.content_simhash, None);
+}
+
+#[test]
+fn the_fingerprint_is_the_same_however_the_page_arrives() {
+    let html = format!(
+        "<html><body><article><p>{}</p></article></body></html>",
+        body_words(200, "w")
+    );
+    let whole = extract_html(&html).fields.content_simhash;
+    assert!(whole.is_some());
+    let mut e = Extractor::new(&page("https://northwind.test/tents"), Some("text/html"));
+    for chunk in html.as_bytes().chunks(5) {
+        e.write(chunk);
+    }
+    assert_eq!(e.finish().fields.content_simhash, whole);
+}

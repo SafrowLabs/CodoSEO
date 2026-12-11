@@ -780,6 +780,10 @@ pub fn seo_hint(id: CheckId) -> (&'static str, &'static str) {
             "Copies split ranking signals between URLs.",
             "Canonicalise the copies to one URL, or rewrite them so each page is distinct.",
         ),
+        CheckId::NearDuplicate => (
+            "The page says nearly the same as another page of the site, with only a few words changed (a town name, a product size). Search engines tend to show one of them and leave the others out, and the pages compete with each other.",
+            "Merge pages that do the same job into one and redirect the others to it, or point their canonical at the page to keep. If each page should rank on its own, rewrite it so it says something the others don't: local details, prices, examples, answers to its own questions.",
+        ),
         CheckId::ImagesMissingAlt => (
             "Screen readers and image search can't tell what the images show.",
             "Add a short alt text describing each image (alt=\"\" for decoration).",

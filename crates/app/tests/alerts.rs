@@ -480,6 +480,7 @@ fn record(path: &str, status: u16) -> PageRecord {
             h2: Vec::new(),
             word_count: 100,
             content_hash: 1,
+            content_simhash: None,
             images_missing_alt: 0,
             og: OgTags::default(),
             jsonld: JsonLdStatus::default(),

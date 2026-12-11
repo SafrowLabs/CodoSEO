@@ -5,11 +5,11 @@ use codoseo_core::check::{CheckId, IssueBits};
 #[test]
 fn check_ids_are_dense_unique_and_fit_issue_bits() {
     let bits: Vec<u8> = CheckId::ALL.iter().map(|c| c.bit()).collect();
-    assert_eq!(bits, (0..127).collect::<Vec<u8>>());
+    assert_eq!(bits, (0..128).collect::<Vec<u8>>());
     for c in CheckId::ALL {
         assert_eq!(CheckId::from_bit(c.bit()), Some(c));
     }
-    assert_eq!(CheckId::from_bit(127), None);
+    assert_eq!(CheckId::from_bit(128), None);
     assert!(
         CheckId::ALL
             .iter()
@@ -17,7 +17,7 @@ fn check_ids_are_dense_unique_and_fit_issue_bits() {
     );
     const { assert!(IssueBits::BITS >= 256) };
     let slugs: HashSet<_> = CheckId::ALL.iter().map(|c| c.slug()).collect();
-    assert_eq!(slugs.len(), 127);
+    assert_eq!(slugs.len(), 128);
     assert_eq!(
         serde_json::to_string(&CheckId::TitleMissing).unwrap(),
         "\"title_missing\""
@@ -35,7 +35,7 @@ fn slug_matches_serde_name_for_every_check() {
 }
 
 /// The persisted bit of every check. Never edit an existing row; new checks are appended.
-const PINNED: [(&str, u8); 127] = [
+const PINNED: [(&str, u8); 128] = [
     ("http_4xx", 0),
     ("http_5xx", 1),
     ("fetch_failed", 2),
@@ -163,6 +163,7 @@ const PINNED: [(&str, u8); 127] = [
     ("render_links_js_only", 124),
     ("render_empty_shell", 125),
     ("render_resources_blocked", 126),
+    ("near_duplicate", 127),
 ];
 
 #[test]
@@ -190,11 +191,12 @@ fn stable_values_never_move() {
     assert_eq!(CheckId::RobotsConflict as u8, 118);
     assert_eq!(CheckId::RenderTitleChanged as u8, 119);
     assert_eq!(CheckId::RenderResourcesBlocked as u8, 126);
+    assert_eq!(CheckId::NearDuplicate as u8, 127);
 }
 
 #[test]
 fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
-    assert_eq!(CheckId::LAST, CheckId::RobotsConflict);
+    assert_eq!(CheckId::LAST, CheckId::NearDuplicate);
     // Crawls stored before the ID was recorded ran the checks up to `hreflang_no_return`.
     assert!(CheckId::HreflangNoReturn.ran_by(None));
     assert!(!CheckId::UrlUppercase.ran_by(None));
@@ -223,6 +225,9 @@ fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
         assert!(!id.ran_by(before) && !id.ran_by(None), "{id:?}");
         assert!(id.ran_by(Some(CheckId::LAST.bit())));
     }
+    // A crawl that recorded `robots_conflict` (before near duplicates) did not look for them.
+    assert!(!CheckId::NearDuplicate.ran_by(Some(CheckId::RobotsConflict.bit())));
+    assert!(CheckId::NearDuplicate.ran_by(Some(CheckId::LAST.bit())));
 }
 
 #[test]
