@@ -237,7 +237,7 @@ pub fn shape(check: CheckId) -> Shape {
             Depth,
             Inlinks,
         ],
-        C::ContentDuplicate => &[
+        C::ContentDuplicate | C::NearDuplicate => &[
             Address,
             Status,
             Title,

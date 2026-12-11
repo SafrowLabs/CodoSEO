@@ -76,6 +76,7 @@ fn sample_page(idx: u64) -> PageRecord {
             h2: Vec::new(),
             word_count: 42,
             content_hash: idx + 1_000_000,
+            content_simhash: None,
             images_missing_alt: 0,
             og: OgTags::default(),
             jsonld: JsonLdStatus::default(),
@@ -1152,6 +1153,8 @@ async fn finalize_round_trips_page_flags_and_issue_bits_above_63() {
     flagged.fields.flags = PageFlags::NO_HSTS
         .union(PageFlags::HEADINGS_OUT_OF_ORDER)
         .union(PageFlags::INSECURE_FORM);
+    // A fingerprint with the top bit set: stored as a negative BIGINT, read back the same.
+    flagged.fields.content_simhash = Some(u64::MAX - 5);
     flagged.issues = IssueBits::from_checks(&[
         CheckId::TitleTooLong,
         CheckId::UrlInternalSearch,
@@ -1207,6 +1210,7 @@ async fn finalize_round_trips_page_flags_and_issue_bits_above_63() {
         .find(|p| p.url == flagged.url)
         .unwrap();
     assert_eq!(back.fields.flags, flagged.fields.flags);
+    assert_eq!(back.fields.content_simhash, Some(u64::MAX - 5));
     assert_eq!(back.issues, flagged.issues);
     let other = snapshot
         .pages
@@ -1214,6 +1218,7 @@ async fn finalize_round_trips_page_flags_and_issue_bits_above_63() {
         .find(|p| p.url != flagged.url)
         .unwrap();
     assert!(other.fields.flags.is_empty());
+    assert_eq!(other.fields.content_simhash, None);
 }
 
 #[tokio::test]
@@ -1259,6 +1264,10 @@ async fn a_page_stored_before_page_flags_reads_as_nothing_found() {
         .find(|p| p.url.as_str() == "https://example.com/old")
         .unwrap();
     assert!(old.fields.flags.is_empty());
+    assert_eq!(
+        old.fields.content_simhash, None,
+        "no fingerprint, so never a near duplicate"
+    );
     // Its stored issues are what it shows, and none of the checks that read the flags would
     // fire on it even if it were judged again.
     assert!(old.issues.is_empty());

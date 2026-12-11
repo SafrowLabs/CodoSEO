@@ -22,6 +22,7 @@ use codoseo_core::output::OutboundKind;
 use codoseo_core::page::{
     AiMeta, JsonLdStatus, MountPoint, OgTags, PageFields, PageFlags, Pagination, RawSignals,
 };
+use codoseo_core::simhash::SimHasher;
 use codoseo_core::structured::ItemReport;
 use codoseo_core::url::{MAX_URL_LEN, normalize, too_long, url_hash};
 use encoding_rs::{Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
@@ -273,6 +274,7 @@ fn build_rewriter(
     adjust_on_meta: bool,
 ) -> Rewriter {
     let s = |state: &Rc<RefCell<State>>| Rc::clone(state);
+    let s_boiler = s(state);
     let (
         s_any,
         s_svg,
@@ -322,6 +324,7 @@ fn build_rewriter(
         .append_element_content_handler(element!("*", move |el| {
             let mut st = s_any.borrow_mut();
             st.words.break_word();
+            st.simhash.break_word();
             st.nosnippet.in_word = false;
             st.main_words.in_word = false;
             // Runs before the mount handler, so the mount element doesn't fill itself.
@@ -538,6 +541,14 @@ fn build_rewriter(
                 st.main_words.in_word = false;
             })
         }))
+        .append_element_content_handler(element!(BOILERPLATE_SELECTOR, move |el| {
+            s_boiler.borrow_mut().boiler_depth += 1;
+            let st = Rc::clone(&s_boiler);
+            on_end(el, move || {
+                let mut st = st.borrow_mut();
+                st.boiler_depth = st.boiler_depth.saturating_sub(1);
+            })
+        }))
         .append_element_content_handler(element!("style, template", move |el| {
             s_skip.borrow_mut().skip_depth += 1;
             let st = Rc::clone(&s_skip);
@@ -643,6 +654,12 @@ impl SnippetWords {
         }
     }
 }
+
+/// Site-wide blocks a template repeats on every page: menus, the page header and footer, side
+/// panels. Their text is left out of the near-duplicate fingerprint so that it compares what the
+/// pages themselves say.
+const BOILERPLATE_SELECTOR: &str = "nav, header, footer, aside, [role=navigation], [role=banner], \
+     [role=contentinfo], [role=complementary]";
 
 /// Elements an app mounts into: HTML containers that can hold content. A mount id on anything
 /// else (a `<link>`, an `<img>`, an SVG `<symbol>`) is not an app's mount point.
@@ -774,6 +791,11 @@ struct State {
     /// Open `main`, `article` and `[role=main]` elements; their text is counted once however deep.
     main_depth: u32,
     main_words: SnippetWords,
+    /// Open navigation, header, footer and aside elements: their text is left out of the
+    /// near-duplicate fingerprint, since a template repeats it on every page.
+    boiler_depth: u32,
+    /// The near-duplicate fingerprint of the text outside them.
+    simhash: SimHasher,
     /// Inside a `<script>` without `src` that isn't JSON-LD.
     inline_script: bool,
     script_bytes: u32,
@@ -867,6 +889,8 @@ impl State {
             mount_filled: false,
             main_depth: 0,
             main_words: SnippetWords::default(),
+            boiler_depth: 0,
+            simhash: SimHasher::new(),
             inline_script: false,
             script_bytes: 0,
             scripts_external: 0,
@@ -935,6 +959,9 @@ impl State {
             push_capped(&mut link.anchor, raw, MAX_ANCHOR_CHARS * 4);
         }
         self.words.feed(raw);
+        if self.boiler_depth == 0 {
+            self.simhash.feed(raw);
+        }
         if self.nosnippet_depth > 0 {
             self.nosnippet.feed(raw);
         }
@@ -1426,6 +1453,7 @@ impl State {
             h2: std::mem::take(&mut self.h2),
             word_count: self.words.count,
             content_hash: self.words.hasher.digest(),
+            content_simhash: std::mem::take(&mut self.simhash).finish(),
             images_missing_alt: self.images_missing_alt,
             og: std::mem::take(&mut self.og),
             jsonld,

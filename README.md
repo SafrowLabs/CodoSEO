@@ -7,7 +7,7 @@
 [![License: AGPL-3.0](https://img.shields.io/crates/l/codoseo)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![CI](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml/badge.svg)](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml)
 
-CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **119 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, structured data and rich results, and more (85 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (99 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
+CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **120 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, structured data and rich results, and more (115 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (129 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
 
 - **A CLI** for one-off audits and CI gates (`codoseo crawl`, `codoseo diff`).
 - **A local MCP server** (`codoseo mcp`) so an AI agent such as Claude Code can audit sites from your machine.
@@ -85,7 +85,7 @@ codoseo diff baseline.json audit.json
 # CodoSEO report for https://example.com/
 
 - **Health score:** 84 / 100
-- **Checks:** 105 of 114 checks passed
+- **Checks:** 106 of 115 checks passed
 - **Stop reason:** Completed
 
 ## Critical (1)
@@ -116,7 +116,7 @@ codoseo diff baseline.json audit.json
 
 | Command | Description |
 |---|---|
-| `codoseo crawl <URL>` | Crawl a site, run the 114 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
+| `codoseo crawl <URL>` | Crawl a site, run the 115 standard SEO checks (plus the 5 site policy checks a policy turns on) and the 9 AI & GEO checks, print a report |
 | `codoseo check <URL>` | Inspect one page: fields, raw HTML content, redirect chain, page-level issues |
 | `codoseo robots <URL>` | Show the site's `robots.txt`, test whether CodoSEObot may fetch a path and what it says to each AI bot |
 | `codoseo bots` | List the AI crawlers, fetchers and control tokens CodoSEO knows (`--format json` prints the public registry file) |
@@ -218,9 +218,9 @@ Run `codoseo <command> --help` for the full flag list.
 
 ---
 
-## The 119 SEO checks
+## The 120 SEO checks
 
-Every crawl runs the 114 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
+Every crawl runs the 115 standard checks below; the 5 [site policy checks](#site-policy) run when the site policy declares their rule. Every crawled page is evaluated against these checks. Severity: **C** = Critical · **W** = Warning · **N** = Notice.
 
 ### Response
 
@@ -296,6 +296,7 @@ Every crawl runs the 114 standard checks below; the 5 [site policy checks](#site
 | Check | Severity | Slug |
 |---|---|---|
 | Page content duplicates another page | W | `content_duplicate` |
+| Page content is nearly the same as another page | N | `near_duplicate` |
 | Page has under 200 words | N | `thin_content` |
 | Page has a broken image | W | `broken_images` |
 | Images are missing alt text | N | `images_missing_alt` |
@@ -409,6 +410,10 @@ These 29 checks are all Notices. They read the raw HTML and the response headers
 
 `home_variant_broken` looks at the other three addresses of the home page (`http` and `https`, with and without `www.`), one request each per crawl. An address that answers should end, after its redirects, on the address the site uses. One that answers with an error, or serves its own copy without redirecting, fails the check. An address that does not answer at all (no DNS record for `www.`, say) is not reported.
 
+### Near-duplicate pages
+
+`near_duplicate` finds pages that say nearly the same thing with a few words changed, such as town or product pages copied from one another. While a page streams in, its main text (menus, the page header and footer and side panels left out) is read as runs of three words, and each run is hashed into a 64-bit fingerprint (SimHash); the text itself is never stored. Two pages count as near duplicates when their fingerprints differ in 6 bits or fewer, which is where pages sharing about nine in ten of their three-word runs land. Only live, indexable HTML pages with at least 100 words of main text take part. A pair is left out when the two are exact copies (that is `content_duplicate`), when one names the other as its canonical or both name the same one, and when one lists the other as an hreflang alternate. It is a Notice. A crawl stored before this check existed has no fingerprints, so it shows none.
+
 ### Site policy
 
 The [site policy](docs/policy.md) can also change the standard checks: its **check thresholds** set the limits (title and description length, the word count of a thin page, the slow page time, redirect hops, whether missing alt text is checked), and its **exceptions** take a check off the health score for pages matching a pattern (the issue stays listed, marked as excepted).
@@ -425,7 +430,7 @@ Five more checks run only when the site policy declares the rule behind them; th
 
 ## The 9 AI & GEO checks
 
-Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 119 + 9 = 128 checks in all (123 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
+Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI access](docs/ai-access.md) finding: 120 + 9 = 129 checks in all (124 on a crawl whose site policy turns on no policy check). They are judged against your intent (which bots you want in or out) and are **not part of the health score**, which stays SEO-only. In CI, `--fail-on geo` (or a single kind) can still fail a build on them ([docs/ci.md](docs/ci.md)).
 
 | Check | Slug |
 |---|---|
@@ -507,7 +512,7 @@ The action installs the release binary (checksum verified), annotates the run an
 
 ### Health score
 
-The score is 0–100 and reads only the SEO checks: the 114 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
+The score is 0–100 and reads only the SEO checks: the 115 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
 
 ---
 

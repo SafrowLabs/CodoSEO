@@ -7,6 +7,7 @@ use std::hash::Hash;
 use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::output::{CrawlOutput, OutboundKind, StopReason};
 use codoseo_core::page::{Indexability, PageRecord};
+use codoseo_core::simhash;
 use url::Url;
 
 use crate::{is_broken, is_redirect};
@@ -40,6 +41,7 @@ pub(crate) fn site_issues(out: &CrawlOutput) -> Vec<IssueBits> {
     duplicates(pages, &mut bits, CheckId::ContentDuplicate, |p| {
         Some(p.fields.content_hash)
     });
+    near_duplicates(pages, &mut bits);
 
     for e in &out.links.edges {
         if e.from == e.to {
@@ -223,6 +225,55 @@ pub(crate) fn site_wide_issues(out: &CrawlOutput) -> Vec<CheckId> {
         fired.push(CheckId::HomeVariantBroken);
     }
     fired
+}
+
+/// The most bits two pages' [`simhash`] fingerprints may differ in for the pages to count as
+/// nearly the same. Pages that share about nine in ten of their three-word runs land within it;
+/// pages on one template that say different things land far outside (see the tests).
+pub const NEAR_DUPLICATE_BITS: u32 = 6;
+
+/// Sets `near_duplicate` on every live, indexable HTML page whose main text is nearly the same
+/// as another such page's. A pair is left out when the two are exact copies (that is
+/// `content_duplicate`), when one canonicalises to the other or both name the same canonical,
+/// and when one lists the other as a language alternate.
+///
+/// Every pair is compared: one XOR and a popcount each, about 50 million for 10,000 pages.
+fn near_duplicates(pages: &[PageRecord], bits: &mut [IssueBits]) {
+    let fingerprinted: Vec<(usize, u64)> = pages
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.is_html_ok() && p.indexability == Indexability::Indexable)
+        .filter(|(_, p)| p.fields.word_count >= simhash::MIN_WORDS)
+        .filter_map(|(i, p)| Some((i, p.fields.content_simhash?)))
+        .collect();
+    let mut near = vec![false; fingerprinted.len()];
+    for (x, &(i, a)) in fingerprinted.iter().enumerate() {
+        for (y, &(j, b)) in fingerprinted.iter().enumerate().skip(x + 1) {
+            if (near[x] && near[y]) || simhash::distance(a, b) > NEAR_DUPLICATE_BITS {
+                continue;
+            }
+            if !meant_alike(&pages[i], &pages[j]) {
+                near[x] = true;
+                near[y] = true;
+            }
+        }
+    }
+    for (x, &(i, _)) in fingerprinted.iter().enumerate() {
+        if near[x] {
+            bits[i].insert(CheckId::NearDuplicate);
+        }
+    }
+}
+
+/// Two pages that are alike on purpose, or already reported as exact copies.
+fn meant_alike(a: &PageRecord, b: &PageRecord) -> bool {
+    let (fa, fb) = (&a.fields, &b.fields);
+    fa.content_hash == fb.content_hash
+        || fa.canonical.as_ref() == Some(&b.url)
+        || fb.canonical.as_ref() == Some(&a.url)
+        || fa.canonical.is_some() && fa.canonical == fb.canonical
+        || fa.hreflang.iter().any(|(_, u)| *u == b.url)
+        || fb.hreflang.iter().any(|(_, u)| *u == a.url)
 }
 
 /// Trimmed and lower-cased; `None` when nothing is left.

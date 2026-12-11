@@ -14,6 +14,7 @@ pub mod pattern;
 pub mod plan;
 pub mod report;
 pub mod serp;
+pub mod simhash;
 pub mod sitemap;
 pub mod snapshot;
 pub mod structured;

@@ -22,7 +22,7 @@ fn padded(base: &str, fill: char, len: usize) -> String {
 }
 
 /// A healthy page at `https://e.com{path}`: nothing fires on it, and its title,
-/// description, H1 and content hash are unique to the path.
+/// description, H1, content hash and fingerprint are unique to the path.
 pub fn pg(path: &str) -> PageRecord {
     let url = u(&format!("https://e.com{path}"));
     let mut p = PageRecord {
@@ -46,6 +46,7 @@ pub fn pg(path: &str) -> PageRecord {
             h2: vec![format!("Section {path}")],
             word_count: 400,
             content_hash: xxh(path),
+            content_simhash: Some(spread(xxh(path))),
             og: OgTags {
                 title: Some("Title".into()),
                 description: None,
@@ -72,6 +73,14 @@ fn xxh(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     })
+}
+
+/// `h` with its bits spread out, so fingerprints of similar paths are as far apart as those of
+/// unrelated texts (about 32 bits).
+fn spread(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// The home page: the origin, at depth 0.
