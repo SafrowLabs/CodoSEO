@@ -154,6 +154,24 @@ fn resolves_everything_against_the_first_base_href() {
     assert_eq!(e.links[0].url.as_str(), "https://cdn.test/docs/intro");
 }
 
+#[test]
+fn leaves_out_cloudflare_email_protection_links() {
+    let html = br#"<a href="/cdn-cgi/l/email-protection#e4878b8a90858790a4818a8a8b">Email us</a>
+        <a href="https://e.test/cdn-cgi/l/email-protection">mail</a>
+        <a href="mailto:hi@e.test">mail</a>
+        <a href="/contact">Contact</a>
+        <a href="/docs/cdn-cgi/guide">Guide</a>"#;
+    let e = extract(&page("https://e.test/a"), Some("text/html"), html);
+    let urls: Vec<&str> = e.links.iter().map(|l| l.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://e.test/contact",
+            "https://e.test/docs/cdn-cgi/guide"
+        ]
+    );
+}
+
 // Review focus 1: legacy encodings and broken markup.
 
 #[test]

@@ -1265,6 +1265,9 @@ impl State {
             .drain(..)
             .filter_map(|l| {
                 let url = target(&l.href)?;
+                if is_cloudflare_internal(&url) {
+                    return None;
+                }
                 if l.blank_with_opener && url.origin() != page_url.origin() {
                     flags.insert(PageFlags::UNSAFE_BLANK_LINK);
                 }
@@ -1455,6 +1458,15 @@ impl State {
             head,
         }
     }
+}
+
+/// Whether a link points into `/cdn-cgi/`, the path Cloudflare reserves on every site it fronts.
+/// These are not pages: Email Address Obfuscation rewrites each `mailto:` link to
+/// `/cdn-cgi/l/email-protection#…` (a script turns it back in the browser, and the bare address
+/// answers 404 with `noindex`). They are left out like any other `mailto:` link, so they are
+/// never crawled or reported as broken pages.
+fn is_cloudflare_internal(url: &Url) -> bool {
+    url.path().starts_with("/cdn-cgi/")
 }
 
 /// Whether an address starts with a scheme (`https:`, `mailto:`), so it is not relative.
