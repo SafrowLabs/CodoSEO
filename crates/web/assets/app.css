@@ -1907,8 +1907,7 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 .a11y-num b { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; }
 .a11y-num small { color: var(--muted-2); font-size: 13px; margin-left: 2px; }
 .a11y-wcag { margin-top: 3px; font-size: 12px; color: var(--ink-3); }
-.a11y-urls { flex-direction: column; align-items: flex-start; }
-.a11y-el { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; }
+.a11y-el { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 100%; min-width: 0; }
 .a11y-el code { font: 11.5px var(--mono); background: var(--surface-sunk); border-radius: 4px; padding: 2px 6px; overflow-wrap: anywhere; }
 .a11y-clear { min-height: 140px; }
 .a11y-wait { padding: 16px 18px; }

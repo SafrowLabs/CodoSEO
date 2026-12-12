@@ -96,12 +96,8 @@ pub fn section(input: A11yInput<'_>) -> Option<A11ySection> {
             let n = c.pages;
             let title = title_for(id, &input.thresholds).into_owned();
             let (why, fix) = seo_hint(id);
-            // The alt text check's advice is written for SEO too; the criterion is named here.
-            let why = if id == CheckId::ImagesMissingAlt {
-                format!("{why} WCAG 2.2: {}.", wcag(id))
-            } else {
-                why.to_owned()
-            };
+            // The row names the criterion on a line of its own.
+            let why = why.split(" WCAG 2.2:").next().unwrap_or(why);
             let evidence = format!("On {} of {}. {why}", fmt::thousands(n), fmt::pages(pages));
             let urls: Vec<(String, String)> = input
                 .examples
@@ -123,7 +119,8 @@ pub fn section(input: A11yInput<'_>) -> Option<A11ySection> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let mut prompt = seo_prompt(&title, &evidence, fix, &urls, n);
+            let with_criterion = format!("{evidence} WCAG 2.2: {}.", wcag(id));
+            let mut prompt = seo_prompt(&title, &with_criterion, fix, &urls, n);
             if !elements.is_empty() {
                 prompt.push_str("\nElements found:\n");
                 for (path, html) in &elements {
@@ -281,10 +278,12 @@ mod tests {
             Some("/s/x/explorer?filter=check:a11y_link_unnamed")
         );
         assert!(
-            s.rows[1]
-                .evidence
-                .contains("WCAG 2.2: 1.1.1 Non-text Content.")
+            !s.rows[1].evidence.contains("WCAG"),
+            "{}",
+            s.rows[1].evidence
         );
+        assert_eq!(s.rows[1].wcag, "WCAG 2.2: 1.1.1 Non-text Content");
+        assert!(link.prompt.contains("WCAG 2.2: 2.4.4"));
         assert!(s.passing.contains(&"Zoom is allowed"));
         assert!(!s.passing.contains(&"Links have readable text"));
     }

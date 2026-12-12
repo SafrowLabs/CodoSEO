@@ -154,7 +154,7 @@
           <p class="fx-ev">{{ r.evidence }}</p>
           <p class="a11y-wcag">{{ r.wcag }}</p>
           {% if !r.urls.is_empty() || !r.elements.is_empty() %}
-          <div class="fx-urls a11y-urls" id="{{ r.id }}-urls" hidden>
+          <div class="fx-urls" id="{{ r.id }}-urls" hidden>
             {% for e in r.elements %}<div class="a11y-el"><span class="fx-url mono" title="{{ e.0 }}">{{ e.0 }}</span>{% for h in e.1 %}<code>{{ h }}</code>{% endfor %}</div>{% endfor %}
             {% if r.elements.is_empty() %}{% for u in r.urls %}<span class="fx-url mono" title="{{ u.1 }}">{{ u.0 }}</span>{% endfor %}{% endif %}
             {% if let Some(h) = r.all_href %}<a class="au-link fx-all" href="{{ h }}">All {{ r.pages }} in the URL explorer</a>{% if let Some(e) = r.export %}<span class="fx-dl">Download: <a class="au-link" href="{{ e.0 }}" hx-boost="false">CSV</a><a class="au-link" href="{{ e.1 }}" hx-boost="false">Excel</a></span>{% endif %}{% endif %}
