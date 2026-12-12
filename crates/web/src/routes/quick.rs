@@ -322,17 +322,34 @@ async fn main_view(state: &AppState, audit: &Audit) -> Result<MainView, AppError
     } else {
         Vec::new()
     };
-    let examples = if crawl.status == CrawlStatus::Done {
+    let (examples, elements) = if crawl.status == CrawlStatus::Done {
         let failing: Vec<CheckId> = crawl
             .summary()
             .map(|s| known_counts(&s).into_iter().map(|c| c.0).collect())
             .unwrap_or_default();
-        codoseo_store::explorer::example_urls(&state.pool, crawl.id, &failing, URLS_SHOWN as i64)
+        let examples = codoseo_store::explorer::example_urls(
+            &state.pool,
+            crawl.id,
+            &failing,
+            URLS_SHOWN as i64,
+        )
+        .await?;
+        // The elements behind the failing accessibility checks, as the site audit shows them.
+        let elements = if failing.iter().any(|c| c.is_accessibility()) {
+            codoseo_store::explorer::a11y_examples(
+                &state.pool,
+                crawl.id,
+                crate::routes::audit_a11y::ELEMENT_PAGES,
+            )
             .await?
+        } else {
+            HashMap::new()
+        };
+        (examples, elements)
     } else {
-        HashMap::new()
+        (HashMap::new(), HashMap::new())
     };
-    let mut view = build_main(audit, &rows, &examples);
+    let mut view = build_main(audit, &rows, &examples, &elements);
     view.icon = codoseo_store::sites::icon_version(&state.pool, audit.site_id)
         .await?
         .map(|v| format!("/audit/{}/icon?v={v}", crawl.id));
@@ -361,6 +378,7 @@ fn build_main(
     audit: &Audit,
     rows: &[LiveRow],
     examples: &HashMap<CheckId, Vec<String>>,
+    elements: &crate::routes::audit_a11y::A11yExamples,
 ) -> MainView {
     let crawl = &audit.crawl;
     let mut view = MainView {
@@ -389,6 +407,7 @@ fn build_main(
             origin: &audit.start_url,
             rows,
             examples,
+            elements,
             now: OffsetDateTime::now_utc(),
         })
     };

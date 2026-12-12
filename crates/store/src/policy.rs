@@ -727,8 +727,21 @@ async fn rejudge_latest(
     let excluded = (!scored.excluded.is_empty())
         .then(|| serde_json::to_value(&scored.excluded).expect("counts always serialize"));
     let policy_report = serde_json::to_value(&report).expect("a policy report always serializes");
+    // The accessibility score reads the same counts (a policy can switch the alt text check
+    // off). A crawl from before the score was kept stays without one.
+    let pages: Option<i64> = sqlx::query_scalar(
+        "SELECT (summary->'report_summary'->>'pages')::bigint FROM crawls WHERE id = $1",
+    )
+    .bind(crawl.crawl_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let a11y = crate::crawls::a11y_score(
+        &scored.counts,
+        pages.and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+    );
     sqlx::query(
         "UPDATE crawls SET health_score = $2, checks_passed = $3, checks_total = $4, \
+           a11y_score = CASE WHEN a11y_score IS NULL THEN NULL ELSE $8 END, \
            summary = CASE WHEN $6::jsonb IS NULL THEN coalesce(summary, '{}'::jsonb) - 'excluded' \
                           ELSE jsonb_set(coalesce(summary, '{}'::jsonb), '{excluded}', $6::jsonb) END \
                      || jsonb_build_object('counts', $5::jsonb, 'policy', $7::jsonb) \
@@ -741,6 +754,7 @@ async fn rejudge_latest(
     .bind(counts)
     .bind(excluded)
     .bind(policy_report)
+    .bind(a11y)
     .execute(&mut **tx)
     .await?;
     Ok(Some(crawl.crawl_id))

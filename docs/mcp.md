@@ -105,7 +105,7 @@ A malformed, unknown or revoked key is a `401`, never a silent fall-back to the 
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `list_sites` | none | Your sites: id, domain, monitoring state, schedule, latest health score and crawl time. Start here. |
+| `list_sites` | none | Your sites: id, domain, monitoring state, schedule, latest health score, accessibility score (when the crawl kept one) and crawl time. Start here. |
 | `get_site_health` | `site_id` | Health from the latest finished crawl: score, checks passed, pages, up to 15 failing checks with example URLs, next scheduled crawl, any running crawl, and a link to the full audit. |
 | `get_issue_urls` | `site_id`, `check`, `limit` (50, max 200), `offset` | Pages failing one check in the latest crawl, paginated (`next_offset`). |
 | `get_page` | `site_id`, `url` (absolute or a path such as `/pricing`) | Everything stored about one page: status, redirects, title, description, canonical, headings, word count, links, indexability and failing checks. |

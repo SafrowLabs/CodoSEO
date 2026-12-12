@@ -1027,3 +1027,85 @@ async fn a_crawl_stopped_at_the_size_limit_reads_as_an_early_stop_not_a_failure(
         assert!(!main.contains("size_limit"));
     }
 }
+
+#[tokio::test]
+async fn the_sites_list_and_the_trend_show_the_accessibility_score_once_a_crawl_kept_one() {
+    let app = TestApp::new().await;
+    let (account, cookie) = app.login("ana@example.com").await;
+    let kept = app.site(&account, "kept.example").await;
+    let older = app.site(&account, "older.example").await;
+    let mut no_lang = page(&kept.domain, "/");
+    no_lang.fields.a11y.lang_missing = true;
+
+    // kept.example: a crawl from before the column (cleared to NULL), then one that kept it.
+    let first = app
+        .finished_crawl(&kept, vec![page(&kept.domain, "/")], vec![])
+        .await;
+    sqlx::query("UPDATE crawls SET a11y_score = NULL WHERE id = $1")
+        .bind(first)
+        .execute(app.pool())
+        .await
+        .unwrap();
+    let second = app.finished_crawl(&kept, vec![no_lang], vec![]).await;
+    let score: i16 = sqlx::query_scalar("SELECT a11y_score FROM crawls WHERE id = $1")
+        .bind(second)
+        .fetch_one(app.pool())
+        .await
+        .unwrap();
+    assert_eq!(score, 90, "one of ten checks failing on every page");
+    // older.example: only a crawl from before the column.
+    let only = app
+        .finished_crawl(&older, vec![page(&older.domain, "/")], vec![])
+        .await;
+    sqlx::query("UPDATE crawls SET a11y_score = NULL WHERE id = $1")
+        .bind(only)
+        .execute(app.pool())
+        .await
+        .unwrap();
+
+    let list = app.get("/sites", Some(&cookie)).await.body;
+    let card = |site: &Site| {
+        let at = list
+            .find(&format!(
+                r#"href="/s/{}/audit">{}</a>"#,
+                site.id, site.domain
+            ))
+            .expect("the site's card");
+        let rest = &list[at..];
+        rest[..rest
+            .find("sx-lbl\" title=\"Accessibility\"")
+            .expect("a11y score")]
+            .to_owned()
+    };
+    let kept_card = card(&kept);
+    assert!(
+        kept_card.ends_with(r#"<span class="sx-num c-ok">90</span><span class=""#),
+        "{kept_card}"
+    );
+    let older_card = card(&older);
+    assert!(
+        older_card.ends_with(r#"<span class="sx-num faint">–</span><span class=""#),
+        "{older_card}"
+    );
+
+    // The trend: one accessibility bar, on the crawl that has the score, and in the legend.
+    let audit = app
+        .get(&format!("/s/{}/audit", kept.id), Some(&cookie))
+        .await
+        .body;
+    assert_eq!(
+        audit.matches("class=\"tr-bar tr-a11y").count(),
+        1,
+        "{audit}"
+    );
+    assert!(audit.contains("Accessibility 90</title>"), "{audit}");
+    assert!(
+        audit.contains(r#"<i class="tr-key tr-a11y"></i>Accessibility <b>90</b>"#),
+        "{audit}"
+    );
+    let older_audit = app
+        .get(&format!("/s/{}/audit", older.id), Some(&cookie))
+        .await
+        .body;
+    assert!(!older_audit.contains("tr-a11y"), "{older_audit}");
+}

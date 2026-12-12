@@ -76,6 +76,28 @@ async fn the_cloud_landing_renders_the_plans_from_the_code() {
         "{body}"
     );
     // The comparison and the developer block are present.
+    // The accessibility card lists the score's checks from the code, with their WCAG criteria.
+    let a11y = codoseo_checks::accessibility::SCORE_CHECKS.len();
+    assert!(
+        body.contains(&format!(
+            "{a11y} automated checks of your HTML, each tied to a WCAG 2.2 AA success criterion."
+        )),
+        "{body}"
+    );
+    assert!(body.contains(
+        "<li><span>Images have alt text</span><small class=\"mono\">WCAG 1.1.1</small></li>"
+    ));
+    assert!(body.contains("Does CodoSEO check accessibility?"));
+    assert!(body.contains("still need a manual review"));
+    // Never a promise the checks can't keep.
+    let lower = body.to_lowercase();
+    for claim in [
+        "wcag compliant",
+        "makes your site accessible",
+        "fully accessible",
+    ] {
+        assert!(!lower.contains(claim), "{claim}");
+    }
     assert!(body.contains("Screaming Frog audits. CodoSEO watches."));
     assert!(body.contains("For developers and AI agents"));
 }

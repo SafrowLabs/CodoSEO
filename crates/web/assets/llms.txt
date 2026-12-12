@@ -32,7 +32,7 @@ Key checks include: 4xx/5xx errors, redirect loops, noindex pages, missing/broke
 
 ## Accessibility checks
 
-Every crawl also runs 9 automated accessibility checks on the raw HTML (page language, zoom blocked by the viewport, form fields without labels, links and buttons without readable text, iframes without titles, label and ARIA references to repeated ids, tabindex above 0, invalid ARIA roles), each tied to a WCAG 2.2 AA success criterion. With the image alt text check they make a separate accessibility score; they never change the SEO health score. They find some common problems and are no substitute for a manual review.
+Every crawl also runs 9 automated accessibility checks on the raw HTML (page language, zoom blocked by the viewport, form fields without labels, links and buttons without readable text, iframes without titles, label and ARIA references to repeated ids, tabindex above 0, invalid ARIA roles), each tied to a WCAG 2.2 AA success criterion. With the image alt text check they make a separate accessibility score, shown in the site audit and the free audit and kept for every crawl in the score trend; they never change the SEO health score. They find some common problems and are no substitute for a manual review.
 
 ## Output formats
 

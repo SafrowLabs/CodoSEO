@@ -42,6 +42,8 @@ pub struct SiteCard {
     pub overall: Option<i16>,
     pub seo: Option<i16>,
     pub geo: Option<i16>,
+    /// The accessibility score; `None` before a crawl that kept one.
+    pub a11y: Option<i16>,
     /// `240 pages`, once a crawl finished.
     pub pages: Option<String>,
     /// `6 failing checks`, once a crawl finished.
@@ -134,6 +136,7 @@ async fn render_index(
                 .and_then(|c| c.overall_score.or(c.health_score)),
             seo: latest.as_ref().and_then(|c| c.health_score),
             geo: latest.as_ref().and_then(|c| c.geo_score),
+            a11y: latest.as_ref().and_then(|c| c.a11y_score),
             pages: summary.as_ref().map(|x| {
                 let n = x.report_summary.pages;
                 format!(

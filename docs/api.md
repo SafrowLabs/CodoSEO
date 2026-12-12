@@ -18,7 +18,7 @@ All routes are scoped to the key's account. A site id that is unknown or belongs
 
 | Method and path | Query | Returns |
 |---|---|---|
-| `GET /api/v1/sites` | | A list of sites: `id`, `domain`, `start_url`, `monitoring_active`, `schedule`, `health_score`, `last_crawled_at`. |
+| `GET /api/v1/sites` | | A list of sites: `id`, `domain`, `start_url`, `monitoring_active`, `schedule`, `health_score`, `accessibility_score` (absent before the first crawl that kept one), `last_crawled_at`. |
 | `GET /api/v1/sites/{site}` | | The site's health: `latest_crawl` (score, checks passed and total, pages crawled, stop reason, up to 15 `failing_checks` with examples, and `accessibility`: the accessibility score with its checks passed and total, absent for crawls from before the accessibility checks), `active_crawl`, `next_crawl_at`, `audit_url`. |
 | `GET /api/v1/sites/{site}/issues/{check}` | `limit` (default 50, max 200), `offset` | Pages failing a check (by slug, for example `title_missing` or `url_internal_search`; every slug is in the [README's check tables](../README.md#the-120-seo-checks)) in the latest finished crawl: `total`, `urls`, `next_offset`. |
 | `GET /api/v1/sites/{site}/page` | `url` (required; absolute or a path) | One page's record from the latest finished crawl: status, redirect chain, title, description, canonical, headings, word count, link counts, indexability, `issues`. |

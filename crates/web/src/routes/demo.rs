@@ -100,6 +100,12 @@ fn crawl(
 ) -> Crawl {
     let finished = now - Duration::hours(hours_ago);
     let counts = summary["counts"].as_array().map_or(0, Vec::len);
+    let a11y_score =
+        serde_json::from_value::<codoseo_store::crawls::StoredSummary>(summary.clone())
+            .ok()
+            .as_ref()
+            .and_then(crate::routes::audit_a11y::score_of)
+            .map(|a| i16::from(a.score));
     Crawl {
         id: Uuid::from_u128(0xdec0_0000 + number as u128),
         site_id: Uuid::nil(),
@@ -117,6 +123,7 @@ fn crawl(
         geo_checks_passed: None,
         geo_checks_applicable: None,
         overall_score: None,
+        a11y_score,
         progress: None,
         summary: Some(summary),
         failure_reason: None,

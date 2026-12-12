@@ -959,7 +959,7 @@ body.solo { overflow: auto; }
 .sx-menu .menu { left: auto; right: 0; width: 190px; }
 .menu .sx-danger, .menu .sx-danger .icon { color: var(--err); }
 .menu .sx-danger:hover { background: var(--err-bg); }
-.sx-scores { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; padding: 12px; background: var(--surface-2); border: 1px solid var(--line-faint); border-radius: 10px; }
+.sx-scores { display: grid; grid-template-columns: 1.3fr 1fr 1fr 1fr; gap: 8px; padding: 12px; background: var(--surface-2); border: 1px solid var(--line-faint); border-radius: 10px; }
 .sx-score { display: flex; flex-direction: column; gap: 2px; }
 .sx-score + .sx-score { padding-left: 10px; border-left: 1px solid var(--line-soft); }
 .sx-num { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
@@ -1865,6 +1865,7 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 .tr-bar.tr-overall { fill: var(--ink); }
 .tr-bar.tr-seo { fill: var(--blue); }
 .tr-bar.tr-geo { fill: var(--purple); }
+.tr-bar.tr-a11y { fill: var(--ok-bar); }
 .tr-y { position: absolute; left: 0; transform: translateY(-50%); font-size: 10px; color: var(--faint-2); pointer-events: none; }
 .tr-pin { position: absolute; top: -10px; width: 22px; height: 22px; margin-left: -11px; padding: 0; border-radius: 50%; border: 2px solid var(--surface); background: var(--warn-bar); color: var(--accent-ink); font: 700 11px/1 var(--font); cursor: help; }
 .tr-pin.is-drop { background: var(--err); color: #fff; }
@@ -1880,6 +1881,7 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 .tr-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--ink); }
 .tr-key.tr-seo { background: var(--blue); }
 .tr-key.tr-geo { background: var(--purple); }
+.tr-key.tr-a11y { background: var(--ok-bar); }
 
 /* AI bots table */
 .bt { padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; overflow: hidden; }

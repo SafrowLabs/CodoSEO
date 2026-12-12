@@ -1,0 +1,62 @@
+{#- The Accessibility section: `section` is an `Option<audit_a11y::A11ySection>`, `None` for a
+    crawl from before the checks, which shows `wait` instead. The site audit and the no-signup
+    audit both draw it; the latter has no explorer links or downloads (`all_href` is `None`). -#}
+{% macro section(section, wait) %}
+  <section id="a11y" class="card fx a11y" aria-labelledby="a11y-h">
+    <div class="fx-top">
+      <div class="fx-title-block">
+        <h2 id="a11y-h">Accessibility</h2>
+        <p class="muted">Automated checks of your HTML that find some common problems, each tied to a WCAG 2.2 AA success criterion. Passing them doesn’t make a site accessible: colour contrast, keyboard use and much more need a manual review.</p>
+      </div>
+      {% if let Some(a) = section %}
+      <div class="a11y-score"><span class="a11y-num"><b>{{ a.score }}</b><small>/100</small></span><span class="muted">{{ a.passed }} of {{ a.total }} checks pass</span></div>
+      {% endif %}
+    </div>
+    {% if let Some(a) = section %}
+    {% if a.rows.is_empty() %}
+    <div class="fx-clear a11y-clear">
+      <span class="fx-check" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
+      <b>These checks found nothing · {{ a.passed }} of {{ a.total }}</b>
+      <span class="muted">A manual review can still find problems they can’t see.</span>
+    </div>
+    {% else %}
+    <div class="a11y-rows">
+      {% for r in a.rows %}
+      <div class="fx-row" id="{{ r.id }}" data-kind="a11y">
+        <span class="fx-sev is-notice"><i class="sdot is-notice" aria-hidden="true"></i>Notice</span>
+        <div class="fx-body">
+          <div class="fx-head"><span class="atag t-a11y">Accessibility</span>{% if r.fresh %}<span class="atag t-fresh">New this crawl</span>{% endif %}<span class="fx-name">{{ r.title }}</span></div>
+          <p class="fx-ev">{{ r.evidence }}</p>
+          <p class="a11y-wcag">{{ r.wcag }}</p>
+          {% if !r.urls.is_empty() || !r.elements.is_empty() %}
+          <div class="fx-urls" id="{{ r.id }}-urls" hidden>
+            {% for e in r.elements %}<div class="a11y-el"><span class="fx-url mono" title="{{ e.0 }}">{{ e.0 }}</span>{% for h in e.1 %}<code>{{ h }}</code>{% endfor %}</div>{% endfor %}
+            {% if r.elements.is_empty() %}{% for u in r.urls %}<span class="fx-url mono" title="{{ u.1 }}">{{ u.0 }}</span>{% endfor %}{% endif %}
+            {% if let Some(h) = r.all_href %}<a class="au-link fx-all" href="{{ h }}">All {{ r.pages }} in the URL explorer</a>{% if let Some(e) = r.export %}<span class="fx-dl">Download: <a class="au-link" href="{{ e.0 }}" hx-boost="false">CSV</a><a class="au-link" href="{{ e.1 }}" hx-boost="false">Excel</a></span>{% endif %}{% endif %}
+          </div>
+          {% endif %}
+        </div>
+        <div class="fx-side">
+          <span class="fx-gain mono" title="{{ r.gain_tip }}">{{ r.gain }}</span>
+          <div class="fx-actions">
+            <button type="button" class="q q-lg" popovertarget="{{ r.id }}-fix" aria-label="How to fix: {{ r.title }}">?</button>
+            {% if r.urls.is_empty() && r.elements.is_empty() %}<span class="fx-pages">{{ r.pages }}</span>{% else %}<button type="button" class="btn btn-sm fx-toggle" aria-expanded="false" aria-controls="{{ r.id }}-urls" data-fx-toggle>{{ r.pages }}<svg class="icon"><use href="#i-chev"/></svg></button>{% endif %}
+          </div>
+        </div>
+        <div id="{{ r.id }}-fix" popover class="pop pop-fix">
+          <span class="pop-h">How to fix</span>
+          <pre class="mono">{{ r.fix }}</pre>
+          <button type="button" class="btn btn-sm" data-copy="{{ r.prompt }}"><svg class="icon"><use href="#i-copy"/></svg>Copy fix prompt</button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if !a.passing.is_empty() %}
+    <div class="fx-foot"><span class="fx-foot-line fx-passing">{% for p in a.passing %}<span class="c-ok">✓ {{ p }}</span>{% endfor %}</span></div>
+    {% endif %}
+    {% else %}
+    <p class="au-empty a11y-wait">{{ wait }}</p>
+    {% endif %}
+  </section>
+{% endmacro %}

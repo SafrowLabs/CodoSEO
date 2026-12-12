@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use codoseo_checks::accessibility::{SCORE_CHECKS, label, wcag};
 use codoseo_checks::{BASE_CHECKS, CHECKS, Category};
 use codoseo_core::plan::{ManualAllowance, Plan, PlanLimits, Schedule};
 
@@ -48,6 +49,8 @@ pub struct Landing {
     pub pages_crawled: Option<String>,
     /// The visitor is signed in: "Sign in" links become "Open app".
     pub signed_in: bool,
+    /// The checks behind the accessibility score: `(label, WCAG 2.2 criterion numbers)`.
+    pub a11y_checks: Vec<(&'static str, String)>,
 }
 
 pub struct CategoryView {
@@ -167,6 +170,22 @@ fn categories() -> Vec<CategoryView> {
             name,
             count: CHECKS.iter().filter(|c| c.category == cat).count(),
             highlights,
+        })
+        .collect()
+}
+
+/// The accessibility score's checks in plain words, each with the numbers of the WCAG 2.2
+/// success criteria it relates to (`2.4.4, 4.1.2`).
+fn a11y_checks() -> Vec<(&'static str, String)> {
+    SCORE_CHECKS
+        .iter()
+        .map(|&id| {
+            let numbers: Vec<&str> = wcag(id)
+                .split(", ")
+                .filter(|part| part.starts_with(|c: char| c.is_ascii_digit()))
+                .filter_map(|part| part.split(' ').next())
+                .collect();
+            (label(id), numbers.join(", "))
         })
         .collect()
 }
@@ -546,6 +565,7 @@ fn view(state: &AppState, url: &str, error: Option<String>, pages: Option<i64>) 
         billing: state.config.billing.is_some(),
         pages_crawled: pages.map(fmt::thousands),
         signed_in: false,
+        a11y_checks: a11y_checks(),
     }
 }
 
@@ -605,6 +625,15 @@ mod tests {
             listed, BASE_CHECKS,
             "every check but the policy and render ones"
         );
+    }
+
+    #[test]
+    fn every_accessibility_check_is_listed_with_its_criteria() {
+        let listed = a11y_checks();
+        assert_eq!(listed.len(), SCORE_CHECKS.len());
+        assert!(listed.contains(&("Images have alt text", "1.1.1".to_owned())));
+        assert!(listed.contains(&("Links have readable text", "2.4.4, 4.1.2".to_owned())));
+        assert!(listed.iter().all(|(l, n)| !l.is_empty() && !n.is_empty()));
     }
 
     #[test]

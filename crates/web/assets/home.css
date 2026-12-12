@@ -438,6 +438,12 @@ html { overflow-x: hidden; }
 .geo-list .pt { font: 600 11px var(--mono); color: var(--yellow-ink); background: var(--yellow-bg); border: 1px solid var(--yellow-line); border-radius: 5px; padding: 2px 6px; margin-top: 1px; white-space: nowrap; }
 .geo-list b { color: var(--ink); font-weight: 600; }
 .bots { display: flex; flex-wrap: wrap; gap: 6px; }
+.a11y-card { grid-column: 1 / -1; }
+.a11y-lede { font-size: 14px; color: var(--ink-2); max-width: 70ch; }
+.a11y-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 20px; }
+.a11y-list li { display: flex; flex-direction: column; gap: 1px; font-size: 13.5px; color: var(--ink); padding-left: 14px; position: relative; }
+.a11y-list li::before { content: ""; position: absolute; left: 0; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+.a11y-list small { font-size: 11px; color: var(--ink-3); }
 .bots code { font-size: 11.5px; padding: 3px 7px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--line); }
 .legend { display: flex; gap: 16px; font-size: 12.5px; color: var(--ink-3); flex-wrap: wrap; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }

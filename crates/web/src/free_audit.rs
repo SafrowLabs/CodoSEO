@@ -2,7 +2,9 @@
 //! score large with SEO and GEO under it, every page as it is checked; once done, the site graph's
 //! bubble map and AI reach flow under the scores (`routes::quick::Graphs`), then the signed-in
 //! audit's "Fix these, in order" list for the pages checked: each fix with the pages it is on,
-//! the change and a coding-agent prompt. Signing in carries the audit past the free page cap.
+//! the change and a coding-agent prompt, and the signed-in audit's Accessibility section (an
+//! Accessibility score card beside Pages checked). Signing in carries the audit past the free
+//! page cap. An audit from before the accessibility checks says they are not available for it.
 //!
 //! The running view is the live audit's (`live_audit`): the same steps, rows and issue ranking,
 //! without the in-app chrome.
@@ -24,6 +26,7 @@ use crate::fmt;
 use crate::live_audit::{
     IssueView, PhaseView, RowView, clock, expected_pages, issues, phases, row_view, severity_dot,
 };
+use crate::routes::audit_a11y::{self, A11yExamples, A11yInput, A11ySection};
 use crate::routes::audit_fix::{AiFixInput, FixInput, FixList, fix_list, geo_check_label};
 use crate::score_bars::ScoreBar;
 
@@ -54,6 +57,10 @@ pub struct FreeView {
     pub issues: Vec<IssueView>,
     /// What to fix, once the audit is done.
     pub fixes: Option<FixList>,
+    /// The audit is done, so the Accessibility section shows: [`FreeView::a11y`], or a line
+    /// saying the checks are not available for an audit from before them.
+    pub a11y_shown: bool,
+    pub a11y: Option<A11ySection>,
     pub stop_chip: Option<String>,
     /// The counted link to RankOrg, once the audit is done.
     pub rankorg: String,
@@ -85,8 +92,10 @@ pub struct FreeInput<'a> {
     pub origin: &'a str,
     /// The newest rows, newest first, while it runs.
     pub rows: &'a [LiveRow],
-    /// Example URLs per failing SEO check, once it is done.
+    /// Example URLs per failing check (SEO and accessibility), once it is done.
     pub examples: &'a HashMap<CheckId, Vec<String>>,
+    /// Example elements per failing accessibility check, once it is done.
+    pub elements: &'a A11yExamples,
     pub now: OffsetDateTime,
 }
 
@@ -174,6 +183,25 @@ impl FreeView {
         } else {
             (c.health_score, c.geo_score, c.overall_score)
         };
+        let a11y = if running {
+            None
+        } else {
+            summary.as_ref().and_then(|s| {
+                audit_a11y::section(A11yInput {
+                    base: "",
+                    demo: true,
+                    current: s,
+                    previous: None,
+                    examples: i.examples,
+                    elements: i.elements,
+                    thresholds: Thresholds::DEFAULT,
+                })
+            })
+        };
+        let mut cards = vec![pages_card(running, live.as_ref(), done, total)];
+        if !running {
+            cards.push(a11y_card(a11y.as_ref()));
+        }
         let bars = score_bars(
             running,
             geo.as_ref(),
@@ -205,7 +233,7 @@ impl FreeView {
             steps: phases(phase, files, done, total),
             geo_facts: geo_facts(geo.as_ref(), running),
             bars,
-            cards: vec![pages_card(running, live.as_ref(), done, total)],
+            cards,
             score_note: if running {
                 "Scores so far are estimates. GEO and Overall come when the audit is done."
             } else {
@@ -227,6 +255,8 @@ impl FreeView {
                 Vec::new()
             },
             rankorg: format!("/go/rankorg?src=audit&audit={}", c.id),
+            a11y_shown: !running,
+            a11y,
             fixes: (!running)
                 .then(|| fixes(c, i.origin, i.examples, i.now))
                 .flatten(),
@@ -390,6 +420,40 @@ fn pages_card(running: bool, live: Option<&LiveProgress>, done: u32, total: u32)
     }
 }
 
+/// The finished audit's Accessibility score, beside Pages checked; an audit from before the
+/// checks has none, and says so.
+fn a11y_card(a: Option<&A11ySection>) -> Card {
+    let (value, unit, tags) = match a {
+        Some(a) => {
+            let failing = a.total - a.passed;
+            let tag = if failing == 0 {
+                ("ck-ok", format!("{} of {} checks pass", a.passed, a.total))
+            } else {
+                (
+                    "ck-warn",
+                    format!(
+                        "{failing} check{} to fix",
+                        if failing == 1 { "" } else { "s" }
+                    ),
+                )
+            };
+            (a.score.to_string(), "/100", vec![tag])
+        }
+        None => (
+            "–".to_owned(),
+            "",
+            vec![("ck-note", "Not available for this audit".to_owned())],
+        ),
+    };
+    Card {
+        tag: None,
+        label: "Accessibility",
+        value,
+        unit,
+        tags,
+    }
+}
+
 /// The finished audit's fix list, as the signed-in audit draws it: the failing SEO checks with
 /// `examples` of their pages, and the AI findings of the access report the audit kept, under the
 /// default intent (there is no owner to have another). `None` before the audit has a summary.
@@ -488,6 +552,7 @@ mod tests {
             geo_checks_passed: None,
             geo_checks_applicable: None,
             overall_score: None,
+            a11y_score: None,
             progress: Some(serde_json::to_value(live).unwrap()),
             summary: None,
             failure_reason: None,
@@ -534,6 +599,7 @@ mod tests {
             origin: "https://shop.example.com/",
             rows: &[row],
             examples: &HashMap::new(),
+            elements: &HashMap::new(),
             now: OffsetDateTime::now_utc(),
         });
         assert!(v.running);
@@ -567,6 +633,7 @@ mod tests {
             origin: "https://shop.example.com/",
             rows: &[],
             examples: &HashMap::new(),
+            elements: &HashMap::new(),
             now: OffsetDateTime::now_utc(),
         });
         for text in [

@@ -22,6 +22,10 @@ pub struct SiteInfo {
     pub schedule: Option<String>,
     /// Health score (0 to 100) of the latest finished crawl.
     pub health_score: Option<u8>,
+    /// Accessibility score (0 to 100) of the latest finished crawl, apart from the health
+    /// score; absent for a crawl from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessibility_score: Option<u8>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_crawled_at: Option<OffsetDateTime>,
 }

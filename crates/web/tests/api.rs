@@ -290,8 +290,11 @@ async fn list_sites_lists_only_this_accounts_sites_with_their_latest_score() {
     assert_eq!(main.schedule.as_deref(), Some("weekly"));
     assert!(main.health_score.is_some());
     assert!(main.last_crawled_at.is_some());
+    // Finalize keeps the accessibility score beside the health score.
+    assert!(main.accessibility_score.is_some());
     let fresh_info = list.iter().find(|s| s.id == fresh.id).unwrap();
     assert_eq!(fresh_info.health_score, None);
+    assert_eq!(fresh_info.accessibility_score, None);
     assert_eq!(fresh_info.last_crawled_at, None);
     assert!(list.iter().all(|s| s.domain != "other.example"));
 }
