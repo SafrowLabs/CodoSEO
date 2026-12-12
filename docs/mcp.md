@@ -40,7 +40,7 @@ With npx instead of an installed binary, use `"command": "npx", "args": ["-y", "
 | Tool | Arguments | What it does |
 |---|---|---|
 | `audit_site` | `url`, `max_pages` (default 500) | Crawls a site and runs the checks. Returns the summary if the crawl finishes while it waits (about 50 seconds), otherwise `{"status":"running","audit_id":...}`. |
-| `get_audit` | `audit_id` | An audit's progress, or its summary once finished. |
+| `get_audit` | `audit_id` | An audit's progress, or its summary once finished. The summary's `failing_checks` are SEO checks; `accessibility` holds the separate accessibility score (`score`, `checks_passed`, `checks_total`), and `get_issue_urls` takes the accessibility check slugs (`a11y_*`) too. |
 | `get_issue_urls` | `audit_id`, `check`, `limit` (50), `offset` (0) | The URLs that fail one check (by slug, as listed in the [README](../README.md#the-120-seo-checks)), paginated. |
 | `get_page` | `audit_id`, `url` | One page's full record from a finished audit. |
 | `check_page` | `url` | Fetches and checks one page now, without a full crawl. |

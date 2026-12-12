@@ -47,6 +47,10 @@ pub struct CrawlHealth {
     pub failing_checks: Vec<FailingCheck>,
     /// Failing checks beyond the 15 listed.
     pub more_failing_checks: u16,
+    /// The accessibility score, apart from the health score; absent for a crawl from before the
+    /// accessibility checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessibility: Option<crate::types::AccessibilitySummary>,
 }
 
 /// A crawl that is queued or running.

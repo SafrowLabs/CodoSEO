@@ -326,6 +326,33 @@ fn each_page_check_triggers_on_its_fixture() {
             p.fields.meta_robots = Some("index, follow".into());
             p.fields.x_robots_tag = Some("nofollow".into())
         }),
+        (CheckId::A11yLangMissing, |p| {
+            p.fields.a11y.lang_missing = true
+        }),
+        (CheckId::A11yZoomDisabled, |p| {
+            p.fields.a11y.zoom_disabled = true
+        }),
+        (CheckId::A11yFieldUnlabelled, |p| {
+            p.fields.a11y.unlabelled_fields = 2
+        }),
+        (CheckId::A11yLinkUnnamed, |p| {
+            p.fields.a11y.unnamed_links = 1
+        }),
+        (CheckId::A11yButtonUnnamed, |p| {
+            p.fields.a11y.unnamed_buttons = 1
+        }),
+        (CheckId::A11yIframeUntitled, |p| {
+            p.fields.a11y.untitled_iframes = 1
+        }),
+        (CheckId::A11yDuplicateIdRef, |p| {
+            p.fields.a11y.duplicate_id_refs = 1
+        }),
+        (CheckId::A11yTabindexPositive, |p| {
+            p.fields.a11y.positive_tabindex = 3
+        }),
+        (CheckId::A11yRoleInvalid, |p| {
+            p.fields.a11y.invalid_roles = 1
+        }),
     ];
     for (id, mutate) in &cases {
         let mut p = clean();
@@ -344,6 +371,21 @@ fn each_page_check_triggers_on_its_fixture() {
         tested, page_scope,
         "every page check needs a trigger fixture"
     );
+}
+
+#[test]
+fn accessibility_checks_judge_only_html_pages_that_answered() {
+    let mut p = clean();
+    p.fields.a11y.lang_missing = true;
+    p.fields.a11y.unnamed_links = 4;
+    assert!(has(&p, CheckId::A11yLangMissing) && has(&p, CheckId::A11yLinkUnnamed));
+    let mut pdf = p.clone();
+    pdf.content_type = Some("application/pdf".into());
+    assert!(!has(&pdf, CheckId::A11yLangMissing) && !has(&pdf, CheckId::A11yLinkUnnamed));
+    let mut gone = p;
+    gone.status = 404;
+    gone.indexability = Indexability::ClientError;
+    assert!(!has(&gone, CheckId::A11yLangMissing));
 }
 
 #[test]

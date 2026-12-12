@@ -191,6 +191,15 @@ check_ids! {
     RenderEmptyShell = 125 => "render_empty_shell",
     RenderResourcesBlocked = 126 => "render_resources_blocked",
     NearDuplicate = 127 => "near_duplicate",
+    A11yLangMissing = 128 => "a11y_lang_missing",
+    A11yZoomDisabled = 129 => "a11y_zoom_disabled",
+    A11yFieldUnlabelled = 130 => "a11y_field_unlabelled",
+    A11yLinkUnnamed = 131 => "a11y_link_unnamed",
+    A11yButtonUnnamed = 132 => "a11y_button_unnamed",
+    A11yIframeUntitled = 133 => "a11y_iframe_untitled",
+    A11yDuplicateIdRef = 134 => "a11y_duplicate_id_ref",
+    A11yTabindexPositive = 135 => "a11y_tabindex_positive",
+    A11yRoleInvalid = 136 => "a11y_role_invalid",
 }
 
 // IDs are unique, below `IssueBits::BITS` (256: every `u8`, the most `#[repr(u8)]` allows), and
@@ -246,6 +255,33 @@ impl CheckId {
     /// One of [`CheckId::RENDER`].
     pub fn is_render(self) -> bool {
         CheckId::RENDER.contains(&self)
+    }
+
+    /// The accessibility checks: automated checks of the raw HTML for some common problems
+    /// (`Category::Accessibility` in the registry). Set on pages like any page check, but kept
+    /// out of the health score and the SEO check totals: they make up the accessibility score
+    /// with [`CheckId::ImagesMissingAlt`], which counts in both.
+    pub const ACCESSIBILITY: [CheckId; 9] = [
+        CheckId::A11yLangMissing,
+        CheckId::A11yZoomDisabled,
+        CheckId::A11yFieldUnlabelled,
+        CheckId::A11yLinkUnnamed,
+        CheckId::A11yButtonUnnamed,
+        CheckId::A11yIframeUntitled,
+        CheckId::A11yDuplicateIdRef,
+        CheckId::A11yTabindexPositive,
+        CheckId::A11yRoleInvalid,
+    ];
+
+    /// One of [`CheckId::ACCESSIBILITY`].
+    pub fn is_accessibility(self) -> bool {
+        CheckId::ACCESSIBILITY.contains(&self)
+    }
+
+    /// Counts in the health score and the SEO check totals: not an accessibility check and not
+    /// a render check.
+    pub fn is_seo(self) -> bool {
+        !self.is_accessibility() && !self.is_render()
     }
 
     /// The highest check ID this version runs. A finished crawl records it (`checks_through` in
@@ -508,9 +544,9 @@ mod tests {
         assert!(!b.contains(CheckId::Orphan) && !b.is_empty());
 
         let mut high = IssueBits::EMPTY;
-        high.insert_bit(130);
+        high.insert_bit(230);
         let both = b.union(high);
-        assert_eq!(both.bits().collect::<Vec<_>>(), vec![55, 130]);
+        assert_eq!(both.bits().collect::<Vec<_>>(), vec![55, 230]);
         assert!(both.intersects(high) && !b.intersects(high));
         assert_eq!(both.intersection(high), high);
         assert_eq!(both.difference(high), b);

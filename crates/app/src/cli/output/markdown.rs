@@ -8,9 +8,10 @@ use codoseo_core::change::Change;
 use super::super::llms::LlmsOutput;
 use super::super::probe::ProbeOutput;
 use super::{
-    LLMS_BANNER, PROBE_CAVEAT, ai_access_findings, audit_probes, change_url, clean, count_text,
-    fetch_text, findings, headline, llms_facts, not_probed_lines, one_line, probe_rows,
-    probe_stop_text, probe_summary_line, severity_label, slug, summary,
+    A11Y_CAVEAT, LLMS_BANNER, PROBE_CAVEAT, a11y_findings, accessibility, ai_access_findings,
+    audit_probes, change_url, clean, count_text, fetch_text, findings, headline, llms_facts,
+    not_probed_lines, one_line, probe_rows, probe_stop_text, probe_summary_line, severity_label,
+    slug, summary,
 };
 
 /// Text for a table cell or list item: control characters dropped, and backslashes and pipes
@@ -102,6 +103,30 @@ pub(super) fn crawl(w: &mut impl Write, audit: &Audit) -> std::io::Result<()> {
             if let Some(fix) = &row.fix {
                 writeln!(w, "  - Fix: {}", md_cell(fix))?;
             }
+        }
+    }
+    let a = accessibility(audit);
+    writeln!(w, "\n## Accessibility\n")?;
+    writeln!(
+        w,
+        "**{} / 100**, {} of {} checks passed. {A11Y_CAVEAT}\n",
+        a.score, a.checks_passed, a.checks_total
+    )?;
+    let rows = a11y_findings(audit);
+    if rows.is_empty() {
+        writeln!(w, "These checks found nothing.")?;
+    } else {
+        writeln!(w, "| Check | Pages | WCAG 2.2 |\n|---|---|---|")?;
+        for r in &rows {
+            let f = &r.finding;
+            writeln!(
+                w,
+                "| {} (`{}`) | {} | {} |",
+                md_cell(&f.title),
+                f.def.id.slug(),
+                count_text(f),
+                r.wcag
+            )?;
         }
     }
     writeln!(w, "\n## Summary\n")?;

@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use codoseo_checks::{Scope, def, health_score, threshold_issues, threshold_mask};
+use codoseo_checks::{Scope, def, health_score, seo_failing, threshold_issues, threshold_mask};
 use codoseo_core::check::{CheckId, IssueBits};
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::page::{Indexability, PageRecord};
@@ -136,7 +136,9 @@ pub fn scored_counts(
 pub(crate) fn score_report(policy: &SitePolicy, pages: &[PageRecord], report: &mut CrawlReport) {
     let (scored, total, excluded) = scored_counts(policy, pages, &report.counts);
     report.health_score = health_score(&scored, total);
-    report.checks_passed = report.checks_total.saturating_sub(scored.len() as u16);
+    report.checks_passed = report
+        .checks_total
+        .saturating_sub(seo_failing(&scored) as u16);
     report.excluded = excluded;
 }
 
@@ -233,7 +235,7 @@ pub fn rescore_stored(
     let checks_total = checks_total(policy);
     Rescored {
         health_score: health_score(&scored, total),
-        checks_passed: checks_total.saturating_sub(scored.len() as u16),
+        checks_passed: checks_total.saturating_sub(seo_failing(&scored) as u16),
         checks_total,
         counts,
         excluded,

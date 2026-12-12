@@ -23,10 +23,21 @@ fn cost(id: CheckId, count: u32, pages: u32) -> f64 {
     cap(d.severity) * (0.25 + 0.75 * share)
 }
 
-/// The score before rounding: 100 minus every cost, never below 0.
+/// The score before rounding: 100 minus every cost, never below 0. Only SEO checks cost
+/// anything: the accessibility checks have a score of their own ([`crate::accessibility`]).
 fn raw_score(counts: &[(CheckId, u32)], pages: u32) -> f64 {
-    let penalty: f64 = counts.iter().map(|&(id, n)| cost(id, n, pages)).sum();
+    let penalty: f64 = counts
+        .iter()
+        .filter(|(id, _)| id.is_seo())
+        .map(|&(id, n)| cost(id, n, pages))
+        .sum();
     (100.0 - penalty).max(0.0)
+}
+
+/// The SEO checks among `counts` that fail: what a crawl's "checks passed" leaves out of its
+/// total. The accessibility checks are counted apart.
+pub fn seo_failing(counts: &[(CheckId, u32)]) -> usize {
+    counts.iter().filter(|(id, _)| id.is_seo()).count()
 }
 
 /// 100 minus the cost of every failing check, never below 0. A check costs

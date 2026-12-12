@@ -83,12 +83,42 @@ pub struct AuditSummary {
     pub failing_checks: Vec<FailingCheck>,
     /// Failing checks beyond the [`MAX_FAILING_CHECKS`] cap, not otherwise listed.
     pub more_failing_checks: u16,
+    /// The accessibility score, apart from the health score. Absent from summaries saved before
+    /// it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessibility: Option<AccessibilitySummary>,
 }
 
-/// Failing checks in the order summaries list them: most severe first, then the most affected
-/// pages, then by check id so equal counts always come out the same way.
+/// The accessibility score: automated checks of the raw HTML that find some common problems,
+/// each tied to a WCAG 2.2 AA success criterion. Not part of the health score, and not a
+/// verdict that a site is accessible: a manual review is still needed. Kept to the numbers so
+/// the summary stays agent-sized; the failing checks' pages are one `get_issue_urls` call away
+/// (their ids start with `a11y_`, plus `images_missing_alt`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccessibilitySummary {
+    pub score: u8,
+    pub checks_passed: u16,
+    pub checks_total: u16,
+}
+
+impl AccessibilitySummary {
+    /// From a crawl's failing checks (SEO ones included) over `pages` pages.
+    pub fn from_counts(counts: &[(CheckId, u32)], pages: u32) -> AccessibilitySummary {
+        let s = codoseo_checks::accessibility_score(counts, pages);
+        AccessibilitySummary {
+            score: s.score,
+            checks_passed: s.checks_passed,
+            checks_total: s.checks_total,
+        }
+    }
+}
+
+/// Failing SEO checks in the order summaries list them: most severe first, then the most
+/// affected pages, then by check id so equal counts always come out the same way. The
+/// accessibility checks are left out: they are summarised apart ([`AccessibilitySummary`]).
 pub fn rank_failing(counts: impl IntoIterator<Item = (CheckId, u32)>) -> Vec<(CheckId, u32)> {
-    let mut ranked: Vec<(CheckId, u32)> = counts.into_iter().collect();
+    let mut ranked: Vec<(CheckId, u32)> =
+        counts.into_iter().filter(|(id, _)| id.is_seo()).collect();
     ranked.sort_by_key(|&(check, count)| {
         (
             codoseo_checks::def(check).severity,
@@ -256,6 +286,10 @@ mod tests {
                 example_urls: vec![Url::parse("https://example.com/a").unwrap()],
             }],
             more_failing_checks: 0,
+            accessibility: Some(AccessibilitySummary::from_counts(
+                &[(CheckId::A11yLinkUnnamed, 3)],
+                120,
+            )),
         };
         let json = serde_json::to_string(&summary).unwrap();
         let back: AuditSummary = serde_json::from_str(&json).unwrap();
@@ -315,6 +349,11 @@ mod tests {
             stop_reason: "completed".to_owned(),
             failing_checks,
             more_failing_checks: (all.len() - MAX_FAILING_CHECKS) as u16,
+            // Every accessibility check failing too.
+            accessibility: Some(AccessibilitySummary::from_counts(
+                &codoseo_checks::accessibility::SCORE_CHECKS.map(|c| (c, 500)),
+                500,
+            )),
         };
         let json = serde_json::to_string(&summary).unwrap();
         assert!(

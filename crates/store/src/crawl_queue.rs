@@ -6,7 +6,7 @@ use codoseo_core::check::IssueBits;
 use codoseo_core::crawl::{RobotsFile, SitemapSummary};
 use codoseo_core::output::{LiveProbe, LiveRow, SiteFault, StopReason, robots_failure};
 use codoseo_core::page::{
-    AiMeta, Indexability, JsonLdStatus, OgTags, PageFields, PageFlags, PageRecord,
+    A11yCounts, AiMeta, Indexability, JsonLdStatus, OgTags, PageFields, PageFlags, PageRecord,
 };
 use codoseo_core::snapshot::Snapshot;
 use codoseo_core::structured::StructuredSummary;
@@ -484,7 +484,7 @@ impl CrawlQueue {
                     title, meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
                     word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
                     inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, ai_meta, \
-                    page_flags, structured, rich_found, rich_eligible, content_simhash \
+                    page_flags, structured, rich_found, rich_eligible, content_simhash, a11y \
              FROM pages WHERE crawl_id = $1",
             crate::issues::columns(""),
         ))
@@ -555,6 +555,11 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
     let ai: AiMeta = ai_meta
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
+    let a11y: Option<serde_json::Value> = row.get("a11y");
+    // Nothing found on rows stored before the column, and on pages with no problem.
+    let a11y: A11yCounts = a11y
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     let jsonld_status: Option<String> = row.get("jsonld_status");
     let jsonld: JsonLdStatus = jsonld_status
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -612,6 +617,7 @@ fn page_record_from_row(row: sqlx::postgres::PgRow) -> PageRecord {
             ),
             // Pagination links are only read during the crawl; never stored.
             pagination: None,
+            a11y,
         },
         inlinks: row.get::<i32, _>("inlinks") as u32,
         outlinks_internal: row.get::<i32, _>("outlinks_internal") as u32,

@@ -219,6 +219,7 @@ pub fn demo(now: OffsetDateTime) -> Result<DemoPage, AppError> {
         failed: None,
         // The fixture keeps counts, not pages.
         examples: &HashMap::new(),
+        a11y_elements: &HashMap::new(),
         ai: Some(AiData {
             origin: DEMO_ORIGIN.to_owned(),
             report: report.clone(),

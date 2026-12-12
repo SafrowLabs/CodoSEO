@@ -1,12 +1,15 @@
 //! The CodoSEO check registry and the checks themselves.
 //!
-//! [`CHECKS`] describes all 128 checks (severity, category, scope, title): the 115 every crawl runs
-//! ([`BASE_CHECKS`]), the 5 policy checks a site policy's SEO rules turn on (set by
-//! `codoseo-policy` after [`run_checks`]) and the 8 render checks the rendered JavaScript sample
-//! draws (`codoseo-render`), which are never set on a crawl's pages and never counted. Per-page checks
+//! [`CHECKS`] describes all 137 checks (severity, category, scope, title): the 115 SEO checks
+//! every crawl runs ([`BASE_CHECKS`]), the 5 policy checks a site policy's SEO rules turn on (set
+//! by `codoseo-policy` after [`run_checks`]), the 8 render checks the rendered JavaScript sample
+//! draws (`codoseo-render`), which are never set on a crawl's pages and never counted, and the 9
+//! accessibility checks every crawl runs, which count in the accessibility score
+//! ([`accessibility`]) and not in the health score. Per-page checks
 //! live in [`page`] and are run with [`page_issues`]. [`run_checks`] runs everything over a
 //! finished crawl and returns the report.
 
+pub mod accessibility;
 mod inlinks;
 pub mod page;
 mod registry;
@@ -20,12 +23,13 @@ use codoseo_core::output::CrawlOutput;
 use codoseo_core::page::PageRecord;
 use codoseo_core::report::CrawlReport;
 
+pub use accessibility::{AccessibilityScore, accessibility_score};
 pub use inlinks::MAX_INLINK_SAMPLES;
 pub use page::{
     THRESHOLD_CHECK_IDS, page_issues, page_issues_with, threshold_issues, threshold_mask,
 };
 pub use registry::{BASE_CHECKS, CHECKS, Category, CheckDef, Scope, def};
-pub use score::{health_score, page_points, points_regained};
+pub use score::{health_score, page_points, points_regained, seo_failing};
 pub use site::NEAR_DUPLICATE_BITS;
 pub use thresholds::{Thresholds, duration_words, title_for};
 
@@ -82,7 +86,7 @@ pub fn run_checks_with(out: &mut CrawlOutput, t: &Thresholds) -> CrawlReport {
     out.dropped.inlinks = inlinks_dropped;
     CrawlReport {
         health_score: health_score(&counts, out.pages.len() as u32),
-        checks_passed: (total - counts.len()) as u16,
+        checks_passed: (total - seo_failing(&counts)) as u16,
         checks_total: total as u16,
         inlink_samples,
         summary: summary::summarise(out),

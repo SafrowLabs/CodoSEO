@@ -490,6 +490,7 @@ fn record(path: &str, status: u16) -> PageRecord {
             flags: Default::default(),
             structured: Default::default(),
             pagination: None,
+            a11y: Default::default(),
         },
         inlinks: 1,
         outlinks_internal: 0,

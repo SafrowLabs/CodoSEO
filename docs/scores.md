@@ -1,10 +1,12 @@
 # Scores
 
-Every finished crawl of a monitored site has three scores out of 100:
+Every finished crawl of a monitored site has three scores out of 100, and an accessibility score apart from them:
 
 - **SEO**, the health score: how the site does on the 115 SEO checks, plus the site policy checks its policy turns on.
 - **GEO**: how ready the site is for AI products, from the [AI access](ai-access.md) checks and a few SEO checks that help AI understand pages.
 - **Overall**: the two blended, `round(0.6 × SEO + 0.4 × GEO)`.
+
+The **accessibility** score is apart from all three: automated checks of the HTML for some common problems, never blended into Overall ([details](#accessibility)).
 
 No-signup audits have only the SEO score: they have no AI access evaluation. Crawls finished before GEO and Overall were introduced have no GEO or Overall score, so the trend skips them.
 
@@ -74,6 +76,14 @@ A failing check loses `cap × (0.25 + 0.75 × share)` of its weight, at most all
 ## Overall
 
 `round(0.6 × SEO + 0.4 × GEO)`. Its check count adds the SEO checks and the applicable GEO checks ("39 of 57"). The four SEO checks the Recommended tier reads count in both.
+
+## Accessibility
+
+The accessibility score reads 10 checks: the 9 accessibility checks (`a11y_*`, listed in the [README](../README.md#the-9-accessibility-checks)) and the SEO check `images_missing_alt`, which counts in both scores (as the GEO score reads a few SEO checks). They are automated checks of each page's HTML as served that find some common problems, each tied to a WCAG 2.2 level AA success criterion. A high score does not mean a site is accessible: colour contrast, keyboard use and much more need a manual review.
+
+All 10 are Notices, so each weighs the same, 10 points. A failing check loses `10 × (0.25 + 0.75 × share)`, the SEO score's formula, where the share is the part of the crawled pages it fails on: one failing page costs 2.5 points, every page all 10. The score is 100 minus everything lost, rounded. "7 of 10 checks pass" counts the checks with no failing page.
+
+The accessibility checks never change the SEO score or its check count, and they are not part of Overall. The site audit lists them in their own section, each with the WCAG criterion, the pages, a few of the elements found and the points fixing it gives back. The site policy's thresholds and exceptions do not apply to it (a policy that turns the alt text check off leaves `images_missing_alt` passing). It is drawn from the crawl's stored check counts when the audit is shown; a crawl from before the checks has no accessibility score.
 
 ## When the scores are computed
 

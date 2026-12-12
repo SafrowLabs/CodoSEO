@@ -1,8 +1,8 @@
-//! `/s/{site}/audit`: the site audit, the landing screen for a site. From the top: seven score
-//! cards (Overall, SEO, GEO, indexable share, AI products, response time, open issues), then
-//! side by side the ranked fix list ([`audit_fix`]) and a column with the score trend
-//! ([`audit_trend`]) and the AI bots table ([`audit_ai`]), then response codes, response time,
-//! crawl depth and issues by area. All of it comes from the latest finished crawl, the stored
+//! `/s/{site}/audit`: the site audit, the landing screen for a site. From the top: eight score
+//! cards (Overall, SEO, GEO, indexable share, AI products, response time, open issues,
+//! accessibility), then side by side the ranked fix list ([`audit_fix`]) and a column with the
+//! score trend ([`audit_trend`]) and the AI bots table ([`audit_ai`]), then the accessibility
+//! section ([`audit_a11y`]), then response codes, response time, crawl depth and issues by area. All of it comes from the latest finished crawl, the stored
 //! summaries and change counts of the ones before it, and the latest AI access report with the
 //! open incidents; per page it reads only the response-time buckets and a few example URLs.
 //!
@@ -42,6 +42,7 @@ use crate::layout::{Screen, Shell};
 use crate::live::LiveCrawl;
 use crate::live_audit::{self, LiveAudit, LiveInput};
 use crate::render::{Hx, html};
+use crate::routes::audit_a11y::{self, A11yExamples, A11yInput, A11ySection};
 use crate::routes::audit_ai::{BotsTable, bots_table};
 use crate::routes::audit_fix::{AiFixInput, FixInput, FixList, fix_list, known_counts};
 use crate::routes::audit_trend::{PolicyPin, Trend, TrendPoint, trend};
@@ -115,12 +116,12 @@ impl AuditBody {
     }
 
     /// The score card labels, for the skeleton strip while the first crawl runs.
-    pub fn kpi_labels(&self) -> [&'static str; 7] {
+    pub fn kpi_labels(&self) -> [&'static str; 8] {
         CARD_LABELS
     }
 }
 
-const CARD_LABELS: [&str; 7] = [
+const CARD_LABELS: [&str; 8] = [
     "Overall score",
     "SEO score",
     "GEO score",
@@ -128,6 +129,7 @@ const CARD_LABELS: [&str; 7] = [
     "AI products",
     "Avg response",
     "Open issues",
+    "Accessibility score",
 ];
 
 pub struct DoneAudit {
@@ -161,6 +163,8 @@ pub struct DoneAudit {
     pub rich: Option<RichCard>,
     /// The rendered JavaScript sample; `None` when the install has no browser.
     pub render: Option<crate::routes::rendering::RenderCard>,
+    /// The accessibility section; `None` for a crawl from before the accessibility checks.
+    pub a11y: Option<A11ySection>,
 }
 
 /// The site's structured data at a glance: per Google rich result feature, the pages that have
@@ -202,7 +206,7 @@ fn part(text: impl Into<String>, class: &'static str) -> Part {
 }
 
 pub struct ScoreCard {
-    /// `overall`, `seo`, `geo`, `indexable`, `ai`, `response`, `issues`.
+    /// `overall`, `seo`, `geo`, `indexable`, `ai`, `response`, `issues`, `a11y`.
     pub key: &'static str,
     pub label: &'static str,
     /// A tag before the label: `(class, text)`.
@@ -550,6 +554,11 @@ async fn done_audit(
         .map(|s| known_counts(&s).into_iter().map(|c| c.0).collect())
         .unwrap_or_default();
     let examples = explorer::example_urls(pool, crawl.id, &failing, EXAMPLE_URLS).await?;
+    let a11y_elements = if failing.iter().any(|c| c.is_accessibility()) {
+        explorer::a11y_examples(pool, crawl.id, crate::routes::audit_a11y::ELEMENT_PAGES).await?
+    } else {
+        HashMap::new()
+    };
     let ai = match geo::latest_report(pool, site.id).await? {
         Some(latest) => Some(AiData {
             origin: site.start_url.clone(),
@@ -573,6 +582,7 @@ async fn done_audit(
         next,
         failed,
         examples: &examples,
+        a11y_elements: &a11y_elements,
         ai,
         now: OffsetDateTime::now_utc(),
     }))
@@ -601,6 +611,8 @@ pub(crate) struct DoneInput<'a> {
     pub failed: Option<&'a Crawl>,
     /// Example URLs per failing SEO check.
     pub examples: &'a HashMap<CheckId, Vec<String>>,
+    /// The example elements behind the failing accessibility checks.
+    pub a11y_elements: &'a A11yExamples,
     pub ai: Option<AiData>,
     pub now: OffsetDateTime,
 }
@@ -618,6 +630,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
         next,
         failed,
         examples,
+        a11y_elements,
         ai,
         now,
     } = input;
@@ -716,7 +729,20 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
         scale_bars(&mut areas);
     }
 
-    let cards = cards(CardInput {
+    let a11y = stored.as_ref().and_then(|s| {
+        audit_a11y::section(A11yInput {
+            base: &base,
+            demo,
+            current: s,
+            previous: prev_stored.as_ref(),
+            examples,
+            elements: a11y_elements,
+            thresholds,
+        })
+    });
+    let a11y_prev = prev_stored.as_ref().and_then(audit_a11y::score_of);
+
+    let mut cards = cards(CardInput {
         base: &base,
         demo,
         crawl,
@@ -727,6 +753,10 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
         bots: bots.as_ref(),
         fixes: &fixes,
     });
+    cards.push(a11y_card(
+        a11y.as_ref(),
+        previous.map(|_| a11y_prev.map(|p| p.score)),
+    ));
 
     DoneAudit {
         stop_chip,
@@ -756,7 +786,29 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
             .filter(|s| s.ran(CheckId::SchemaTypeUnknown))
             .map(|_| rich_card(&base, demo, &summary)),
         render: None,
+        a11y,
     }
+}
+
+/// The accessibility score card. `previous` is `None` on the first crawl, `Some(None)` when the
+/// previous crawl has no accessibility score.
+fn a11y_card(a: Option<&A11ySection>, previous: Option<Option<u8>>) -> ScoreCard {
+    let mut card = number_card("a11y", "score", a.map(|a| i16::from(a.score)), "/100");
+    card.tag = Some(("t-a11y", "Accessibility"));
+    card.help = true;
+    let Some(a) = a else {
+        card.change = vec![part("Not checked yet", "")];
+        card.detail = vec![part("Comes with the next crawl", "")];
+        return card;
+    };
+    card.change = match previous {
+        None => vec![part("First crawl", "")],
+        Some(None) => vec![part("No earlier score", "")],
+        Some(Some(p)) => change_parts(i64::from(a.score) - i64::from(p), "", true),
+    };
+    card.detail = checks_line(a.passed, a.total);
+    card.href = Some("#a11y".to_owned());
+    card
 }
 
 fn rich_card(base: &str, demo: bool, s: &CrawlSummary) -> RichCard {
@@ -1108,6 +1160,7 @@ fn category_label(c: Category) -> &'static str {
         Category::Schema => "Schema",
         Category::Policy => "Policy",
         Category::Rendering => "Rendering",
+        Category::Accessibility => "Accessibility",
     }
 }
 
@@ -1123,7 +1176,12 @@ fn weight(id: CheckId, n: u32) -> u32 {
 /// This crawl's failing pages per check category, the largest first.
 fn category_bars(s: &StoredSummary) -> Vec<CategoryBar> {
     let mut by: Vec<(Category, u32)> = Vec::new();
-    for c in CHECKS.iter().map(|d| d.category) {
+    // The accessibility checks have a section of their own.
+    for c in CHECKS
+        .iter()
+        .map(|d| d.category)
+        .filter(|c| *c != Category::Accessibility)
+    {
         if !by.iter().any(|(k, _)| *k == c) {
             by.push((c, 0));
         }
@@ -1279,7 +1337,13 @@ mod tests {
             started_at: Some(finished - Duration::minutes(1)),
             finished_at: Some(finished),
             health_score: Some(80),
-            checks_passed: Some((BASE_CHECKS - s.counts.len()) as i16),
+            checks_passed: Some(
+                (BASE_CHECKS
+                    - s.counts
+                        .iter()
+                        .filter(|(c, _)| CheckId::from_slug(c).is_none_or(|c| c.is_seo()))
+                        .count()) as i16,
+            ),
             checks_total: Some(BASE_CHECKS as i16),
             geo_score: geo,
             geo_checks_passed: geo.map(|_| 9),
@@ -1290,6 +1354,7 @@ mod tests {
                 "stop_reason": s.stop_reason,
                 "report_summary": s.report_summary,
                 "counts": s.counts,
+                "checks_through": s.checks_through,
             })),
             failure_reason: None,
         }
@@ -1309,6 +1374,7 @@ mod tests {
             next: None,
             failed,
             examples: &HashMap::new(),
+            a11y_elements: &HashMap::new(),
             ai: None,
             now,
         })
@@ -1327,7 +1393,7 @@ mod tests {
     }
 
     #[test]
-    fn seven_cards_and_old_crawls_without_geo_read_as_a_dash() {
+    fn eight_cards_and_old_crawls_without_geo_read_as_a_dash() {
         let now = OffsetDateTime::now_utc();
         let s = stored(vec![("http_4xx", 2)], 10);
         let one = [crawl(1, now, &s, None)];
@@ -1342,11 +1408,15 @@ mod tests {
                 "indexable",
                 "ai",
                 "response",
-                "issues"
+                "issues",
+                "a11y"
             ]
         );
         assert_eq!(card(&d, "overall").value, "—");
         assert_eq!(card(&d, "geo").value, "—");
+        // A crawl from before the accessibility checks has no accessibility score or section.
+        assert_eq!(card(&d, "a11y").value, "—");
+        assert!(d.a11y.is_none());
         assert_eq!(text(&card(&d, "seo").change), "First crawl");
         assert_eq!(text(&card(&d, "issues").change), "1 critical");
         assert!(d.trend.waiting.is_some(), "one crawl: no chart");
@@ -1367,6 +1437,35 @@ mod tests {
         );
         assert_eq!(text(&card(&d, "seo").change), "No change");
         assert!(d.trend.waiting.is_none());
+    }
+
+    #[test]
+    fn the_accessibility_card_and_section_leave_the_seo_side_alone() {
+        let now = OffsetDateTime::now_utc();
+        let mut before = stored(vec![("http_4xx", 2), ("a11y_link_unnamed", 10)], 10);
+        before.checks_through = Some(CheckId::LAST.bit());
+        let mut after = stored(
+            vec![
+                ("http_4xx", 2),
+                ("a11y_link_unnamed", 10),
+                ("a11y_lang_missing", 10),
+            ],
+            10,
+        );
+        after.checks_through = Some(CheckId::LAST.bit());
+        let two = [crawl(1, now, &before, None), crawl(2, now, &after, None)];
+        let d = view(&two, None);
+        let a = card(&d, "a11y");
+        assert_eq!(a.value, "80");
+        assert_eq!(text(&a.change), "▼ 10 since last crawl");
+        assert_eq!(text(&a.detail), "8 of 10 checks pass");
+        assert_eq!(a.href.as_deref(), Some("#a11y"));
+        let section = d.a11y.as_ref().unwrap();
+        assert_eq!(section.rows.len(), 2);
+        // The fix list and the issue count are SEO and AI only.
+        assert_eq!(d.fixes.total, 1);
+        assert_eq!(text(&card(&d, "issues").change), "1 critical");
+        assert!(d.areas.iter().all(|b| b.label != "Accessibility"));
     }
 
     #[test]

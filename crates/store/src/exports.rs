@@ -85,6 +85,8 @@ pub struct IssuePage {
     /// The page's stored structured data items as `(types, problems)`, read only for the
     /// structured data checks' downloads; empty otherwise.
     pub structured_items: Vec<(String, Vec<Problem>)>,
+    /// What the accessibility checks found on the page; empty on crawls from before them.
+    pub a11y: codoseo_core::page::A11yCounts,
 }
 
 #[derive(FromRow)]
@@ -121,6 +123,7 @@ struct IssuePageDb {
     rich_found: i32,
     rich_eligible: i32,
     structured_items: Option<serde_json::Value>,
+    a11y: Option<serde_json::Value>,
 }
 
 /// `[{"t": types, "p": problems}, ...]` as the export query aggregates `structured_items`.
@@ -180,6 +183,10 @@ impl From<IssuePageDb> for IssuePage {
             issues: r.issues.into(),
             structured: StructuredSummary::from_packed(r.structured, r.rich_found, r.rich_eligible),
             structured_items: structured_items_of(r.structured_items),
+            a11y: r
+                .a11y
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
         }
     }
 }
@@ -218,7 +225,7 @@ pub async fn issue_pages(
                 p.jsonld_status, \
                 CASE jsonb_typeof(p.hreflang) WHEN 'array' THEN jsonb_array_length(p.hreflang) \
                      ELSE 0 END AS hreflang, {}, p.structured, p.rich_found, p.rich_eligible, \
-                {} AS structured_items \
+                {} AS structured_items, p.a11y \
          FROM pages p \
          WHERE p.crawl_id = $1 AND p.id > $2 AND ({}) AND {} \
          ORDER BY p.id LIMIT $4",

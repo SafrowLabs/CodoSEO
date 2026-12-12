@@ -31,9 +31,9 @@ use url::Url;
 use crate::backend::{Backend, BackendError};
 use crate::cache::{AuditCache, CacheError};
 use crate::types::{
-    AiAccessReport, AiEngine, AiLlmsTxtReport, AiProbeReport, AiRobots, AuditHandle, AuditId,
-    AuditState, AuditStatus, AuditSummary, FailingCheck, MAX_FAILING_CHECKS, RedirectReport,
-    RobotsReport, UrlRow, rank_failing,
+    AccessibilitySummary, AiAccessReport, AiEngine, AiLlmsTxtReport, AiProbeReport, AiRobots,
+    AuditHandle, AuditId, AuditState, AuditStatus, AuditSummary, FailingCheck, MAX_FAILING_CHECKS,
+    RedirectReport, RobotsReport, UrlRow, rank_failing,
 };
 
 pub struct LocalBackend {
@@ -617,6 +617,10 @@ fn build_summary(id: &AuditId, audit: &Audit) -> AuditSummary {
         stop_reason: stop_reason_words(&audit.snapshot.stop),
         failing_checks,
         more_failing_checks: (total.saturating_sub(MAX_FAILING_CHECKS)) as u16,
+        accessibility: Some(AccessibilitySummary::from_counts(
+            &audit.report.counts,
+            audit.snapshot.pages.len() as u32,
+        )),
     }
 }
 

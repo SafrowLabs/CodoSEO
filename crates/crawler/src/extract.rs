@@ -32,6 +32,7 @@ use serde::Serialize;
 use url::Url;
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::a11y::A11yScan;
 use crate::structured::StructuredReader;
 
 pub const MAX_TITLE_CHARS: usize = 1_000;
@@ -275,6 +276,8 @@ fn build_rewriter(
 ) -> Rewriter {
     let s = |state: &Rc<RefCell<State>>| Rc::clone(state);
     let s_boiler = s(state);
+    let (s_a11y, s_label, s_field, s_named, s_iframe) =
+        (s(state), s(state), s(state), s(state), s(state));
     let (
         s_any,
         s_svg,
@@ -354,6 +357,53 @@ fn build_rewriter(
             drop(st);
             let st = Rc::clone(&s_any);
             on_end(el, move || st.borrow_mut().sd.end(seq))
+        }))
+        // The accessibility reading: ids, references, roles, tabindex and hidden subtrees.
+        .append_element_content_handler(element!("*", move |el| {
+            let mut st = s_a11y.borrow_mut();
+            let tag = el.tag_name().to_ascii_lowercase();
+            let skipped = st.skip_depth > 0;
+            if !st.a11y.element(el, &tag, skipped) {
+                return Ok(());
+            }
+            drop(st);
+            let st = Rc::clone(&s_a11y);
+            on_end(el, move || st.borrow_mut().a11y.end_hidden())
+        }))
+        .append_element_content_handler(element!("label", move |el| {
+            let mut st = s_label.borrow_mut();
+            let skipped = st.skip_depth > 0;
+            if !st.a11y.label(el, skipped) {
+                return Ok(());
+            }
+            drop(st);
+            let st = Rc::clone(&s_label);
+            on_end(el, move || st.borrow_mut().a11y.end_label())
+        }))
+        .append_element_content_handler(element!("input, select, textarea", move |el| {
+            let mut st = s_field.borrow_mut();
+            let tag = el.tag_name().to_ascii_lowercase();
+            let skipped = st.skip_depth > 0;
+            st.a11y.field(el, &tag, skipped);
+            Ok(())
+        }))
+        .append_element_content_handler(element!("a[href], button", move |el| {
+            let mut st = s_named.borrow_mut();
+            let tag = el.tag_name().to_ascii_lowercase();
+            let skipped = st.skip_depth > 0;
+            if !st.a11y.named(el, &tag, skipped) {
+                return Ok(());
+            }
+            drop(st);
+            let st = Rc::clone(&s_named);
+            let link = tag == "a";
+            on_end(el, move || st.borrow_mut().a11y.end_named(link))
+        }))
+        .append_element_content_handler(element!("iframe", move |el| {
+            let mut st = s_iframe.borrow_mut();
+            let skipped = st.skip_depth > 0;
+            st.a11y.iframe(el, skipped);
+            Ok(())
         }))
         // Microdata and RDFa: lol_html matches the attributes, so pages without them pay nothing
         // more. Runs after the handler above for the same element.
@@ -836,6 +886,8 @@ struct State {
     twitter_card: Option<String>,
     /// The first `<meta http-equiv="refresh">`: the address it sends to, `None` for a reload.
     refresh: Option<Option<String>>,
+    /// What the accessibility checks read.
+    a11y: A11yScan,
 }
 
 /// Canonical, next and prev links kept per page to compare: a page has one of each.
@@ -912,6 +964,7 @@ impl State {
             og_counts: [0; 4],
             twitter_card: None,
             refresh: None,
+            a11y: A11yScan::default(),
         }
     }
 
@@ -953,6 +1006,7 @@ impl State {
         if let Some((_, buf)) = &mut self.heading {
             push_capped(buf, raw, MAX_HEADING_CHARS * 4);
         }
+        self.a11y.text(raw);
         if self.anchor_open
             && let Some(link) = self.links_raw.last_mut()
         {
@@ -1003,6 +1057,11 @@ impl State {
                     self.meta_description = content()
                 }
                 "referrer" => self.referrer_meta |= content().is_some_and(|c| !c.is_empty()),
+                "viewport" => {
+                    if let Some(c) = el.get_attribute("content") {
+                        self.a11y.viewport(el, &c);
+                    }
+                }
                 "robots" if self.meta_robots.len() < MAX_BOT_META => {
                     self.meta_robots.extend(content())
                 }
@@ -1476,6 +1535,7 @@ impl State {
             flags,
             structured: structured.summary,
             pagination,
+            a11y: self.a11y.finish(),
         };
         Extracted {
             fields,

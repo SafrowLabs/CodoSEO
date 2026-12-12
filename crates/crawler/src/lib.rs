@@ -2,6 +2,7 @@
 
 pub use codoseo_core::output::*;
 
+pub(crate) mod a11y;
 pub mod botauth;
 pub mod crawl;
 pub mod extract;

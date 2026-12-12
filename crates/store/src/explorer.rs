@@ -355,6 +355,51 @@ pub async fn example_urls(
     Ok(out)
 }
 
+/// Pages scanned for [`a11y_examples`]: the first this many with an example, in crawl order.
+pub const A11Y_EXAMPLE_PAGES: i64 = 2_000;
+
+/// The example elements behind each failing accessibility check of a crawl: for each check, the
+/// first `per_check` pages (in crawl order) that kept an example of it, with their examples.
+/// Read from the first [`A11Y_EXAMPLE_PAGES`] pages that kept any.
+pub async fn a11y_examples(
+    pool: &PgPool,
+    crawl_id: Uuid,
+    per_check: usize,
+) -> Result<std::collections::HashMap<CheckId, Vec<(String, Vec<String>)>>, sqlx::Error> {
+    let rows: Vec<(
+        String,
+        sqlx::types::Json<Vec<codoseo_core::page::A11yExample>>,
+    )> = sqlx::query_as(
+        "SELECT url, a11y->'examples' FROM pages \
+             WHERE crawl_id = $1 AND a11y ? 'examples' ORDER BY id LIMIT $2",
+    )
+    .bind(crawl_id)
+    .bind(A11Y_EXAMPLE_PAGES)
+    .fetch_all(pool)
+    .await?;
+    let mut out: std::collections::HashMap<CheckId, Vec<(String, Vec<String>)>> =
+        Default::default();
+    for (url, examples) in rows {
+        let mut by: Vec<(CheckId, Vec<String>)> = Vec::new();
+        for e in examples.0 {
+            let Some(check) = CheckId::from_slug(&e.check) else {
+                continue;
+            };
+            match by.iter_mut().find(|(c, _)| *c == check) {
+                Some((_, v)) => v.push(e.html),
+                None => by.push((check, vec![e.html])),
+            }
+        }
+        for (check, html) in by {
+            let list = out.entry(check).or_default();
+            if list.len() < per_check {
+                list.push((url.clone(), html));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `(matching, total)`: how many of the crawl's pages match `filter` and `q`, and how many
 /// pages the crawl has.
 pub async fn match_count(
