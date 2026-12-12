@@ -334,7 +334,7 @@ async fn copy_pages(
              meta_description, meta_robots, x_robots_tag, canonical, hreflang, h1, h2, \
              word_count, content_hash, images_missing_alt, og, jsonld_status, mixed_content, \
              inlinks, outlinks_internal, outlinks_external, {}, key_hash, redirect_target, \
-             ai_meta, page_flags, structured, rich_found, rich_eligible, content_simhash) \
+             ai_meta, page_flags, structured, rich_found, rich_eligible, content_simhash, a11y) \
              FROM STDIN WITH (FORMAT text)",
             crate::issues::columns(""),
         ))
@@ -547,7 +547,7 @@ async fn copy_structured_items(
 fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecord) {
     let fields = &p.fields;
     let [issues, issues_64, issues_128, issues_192] = crate::issues::to_db(p.issues);
-    let cols: [String; 41] = [
+    let cols: [String; 42] = [
         crawl_id.to_string(),
         site_id.to_string(),
         escape(p.url.as_str()),
@@ -595,6 +595,12 @@ fn write_page_row(buf: &mut String, crawl_id: Uuid, site_id: Uuid, p: &PageRecor
         (fields.structured.features as i32).to_string(),
         (fields.structured.eligible as i32).to_string(),
         field_opt_num(fields.content_simhash.map(hash::to_db)),
+        // NULL for a page with no accessibility problem found, and for non-HTML pages.
+        if fields.a11y.is_empty() {
+            "\\N".to_string()
+        } else {
+            escape_json(&fields.a11y)
+        },
     ];
     buf.push_str(&cols.join("\t"));
     buf.push('\n');

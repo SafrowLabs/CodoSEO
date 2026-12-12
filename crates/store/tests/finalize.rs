@@ -86,6 +86,7 @@ fn sample_page(idx: u64) -> PageRecord {
             flags: PageFlags::EMPTY,
             structured: Default::default(),
             pagination: None,
+            a11y: Default::default(),
         },
         inlinks: 0,
         outlinks_internal: 0,
@@ -1155,10 +1156,22 @@ async fn finalize_round_trips_page_flags_and_issue_bits_above_63() {
         .union(PageFlags::INSECURE_FORM);
     // A fingerprint with the top bit set: stored as a negative BIGINT, read back the same.
     flagged.fields.content_simhash = Some(u64::MAX - 5);
+    // Accessibility counts with an example, and a bit in the third word.
+    flagged.fields.a11y.lang_missing = true;
+    flagged.fields.a11y.unnamed_links = 3;
+    flagged
+        .fields
+        .a11y
+        .examples
+        .push(codoseo_core::page::A11yExample {
+            check: "a11y_link_unnamed".into(),
+            html: "<a href=\"/cart\" class=\"it's \\ \t\">".into(),
+        });
     flagged.issues = IssueBits::from_checks(&[
         CheckId::TitleTooLong,
         CheckId::UrlInternalSearch,
         CheckId::HeadingsOutOfOrder,
+        CheckId::A11yLinkUnnamed,
     ]);
     let out = empty_output(vec![flagged.clone(), sample_page(2)], StopReason::Completed);
     finalize(
@@ -1211,6 +1224,7 @@ async fn finalize_round_trips_page_flags_and_issue_bits_above_63() {
         .unwrap();
     assert_eq!(back.fields.flags, flagged.fields.flags);
     assert_eq!(back.fields.content_simhash, Some(u64::MAX - 5));
+    assert_eq!(back.fields.a11y, flagged.fields.a11y);
     assert_eq!(back.issues, flagged.issues);
     let other = snapshot
         .pages
@@ -1219,6 +1233,22 @@ async fn finalize_round_trips_page_flags_and_issue_bits_above_63() {
         .unwrap();
     assert!(other.fields.flags.is_empty());
     assert_eq!(other.fields.content_simhash, None);
+    assert!(other.fields.a11y.is_empty());
+    let nulls: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pages WHERE crawl_id = $1 AND a11y IS NULL")
+            .bind(crawl_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(nulls, 1, "a page with nothing found stores NULL");
+    // The audit's accessibility section reads the examples back by check.
+    let ex = codoseo_store::explorer::a11y_examples(&db.pool, crawl_id, 3)
+        .await
+        .unwrap();
+    assert_eq!(ex.len(), 1);
+    let (url, html) = &ex[&CheckId::A11yLinkUnnamed][0];
+    assert_eq!(url, flagged.url.as_str());
+    assert_eq!(html, &vec![flagged.fields.a11y.examples[0].html.clone()]);
 }
 
 #[tokio::test]
@@ -1268,6 +1298,7 @@ async fn a_page_stored_before_page_flags_reads_as_nothing_found() {
         old.fields.content_simhash, None,
         "no fingerprint, so never a near duplicate"
     );
+    assert!(old.fields.a11y.is_empty());
     // Its stored issues are what it shows, and none of the checks that read the flags would
     // fire on it even if it were judged again.
     assert!(old.issues.is_empty());
@@ -1285,6 +1316,8 @@ async fn a_page_stored_before_page_flags_reads_as_nothing_found() {
         CheckId::TitleOutsideHead,
         CheckId::DescriptionOutsideHead,
         CheckId::HeadingsOutOfOrder,
+        CheckId::A11yLangMissing,
+        CheckId::A11yLinkUnnamed,
     ] {
         assert!(!again.contains(id), "{id:?}");
     }

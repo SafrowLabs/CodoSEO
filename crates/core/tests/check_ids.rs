@@ -5,11 +5,11 @@ use codoseo_core::check::{CheckId, IssueBits};
 #[test]
 fn check_ids_are_dense_unique_and_fit_issue_bits() {
     let bits: Vec<u8> = CheckId::ALL.iter().map(|c| c.bit()).collect();
-    assert_eq!(bits, (0..128).collect::<Vec<u8>>());
+    assert_eq!(bits, (0..137).collect::<Vec<u8>>());
     for c in CheckId::ALL {
         assert_eq!(CheckId::from_bit(c.bit()), Some(c));
     }
-    assert_eq!(CheckId::from_bit(128), None);
+    assert_eq!(CheckId::from_bit(137), None);
     assert!(
         CheckId::ALL
             .iter()
@@ -17,7 +17,7 @@ fn check_ids_are_dense_unique_and_fit_issue_bits() {
     );
     const { assert!(IssueBits::BITS >= 256) };
     let slugs: HashSet<_> = CheckId::ALL.iter().map(|c| c.slug()).collect();
-    assert_eq!(slugs.len(), 128);
+    assert_eq!(slugs.len(), 137);
     assert_eq!(
         serde_json::to_string(&CheckId::TitleMissing).unwrap(),
         "\"title_missing\""
@@ -35,7 +35,7 @@ fn slug_matches_serde_name_for_every_check() {
 }
 
 /// The persisted bit of every check. Never edit an existing row; new checks are appended.
-const PINNED: [(&str, u8); 128] = [
+const PINNED: [(&str, u8); 137] = [
     ("http_4xx", 0),
     ("http_5xx", 1),
     ("fetch_failed", 2),
@@ -164,6 +164,15 @@ const PINNED: [(&str, u8); 128] = [
     ("render_empty_shell", 125),
     ("render_resources_blocked", 126),
     ("near_duplicate", 127),
+    ("a11y_lang_missing", 128),
+    ("a11y_zoom_disabled", 129),
+    ("a11y_field_unlabelled", 130),
+    ("a11y_link_unnamed", 131),
+    ("a11y_button_unnamed", 132),
+    ("a11y_iframe_untitled", 133),
+    ("a11y_duplicate_id_ref", 134),
+    ("a11y_tabindex_positive", 135),
+    ("a11y_role_invalid", 136),
 ];
 
 #[test]
@@ -192,11 +201,14 @@ fn stable_values_never_move() {
     assert_eq!(CheckId::RenderTitleChanged as u8, 119);
     assert_eq!(CheckId::RenderResourcesBlocked as u8, 126);
     assert_eq!(CheckId::NearDuplicate as u8, 127);
+    // The first check past the second 64-bit word.
+    assert_eq!(CheckId::A11yLangMissing as u8, 128);
+    assert_eq!(CheckId::A11yRoleInvalid as u8, 136);
 }
 
 #[test]
 fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
-    assert_eq!(CheckId::LAST, CheckId::NearDuplicate);
+    assert_eq!(CheckId::LAST, CheckId::A11yRoleInvalid);
     // Crawls stored before the ID was recorded ran the checks up to `hreflang_no_return`.
     assert!(CheckId::HreflangNoReturn.ran_by(None));
     assert!(!CheckId::UrlUppercase.ran_by(None));
@@ -228,6 +240,26 @@ fn a_crawl_ran_the_checks_up_to_the_one_it_recorded() {
     // A crawl that recorded `robots_conflict` (before near duplicates) did not look for them.
     assert!(!CheckId::NearDuplicate.ran_by(Some(CheckId::RobotsConflict.bit())));
     assert!(CheckId::NearDuplicate.ran_by(Some(CheckId::LAST.bit())));
+    // Nor did one that recorded `near_duplicate` run the accessibility checks.
+    for id in CheckId::ACCESSIBILITY {
+        assert!(!id.ran_by(Some(CheckId::NearDuplicate.bit())), "{id:?}");
+        assert!(id.ran_by(Some(CheckId::LAST.bit())));
+    }
+}
+
+#[test]
+fn the_accessibility_checks_are_a_group_outside_seo() {
+    let bits: Vec<u8> = CheckId::ACCESSIBILITY.iter().map(|c| c.bit()).collect();
+    assert_eq!(bits, (128..137).collect::<Vec<u8>>());
+    for id in CheckId::ALL {
+        assert_eq!(
+            id.is_accessibility(),
+            id.slug().starts_with("a11y_"),
+            "{id:?}"
+        );
+        assert_eq!(id.is_seo(), !id.is_accessibility() && !id.is_render());
+    }
+    assert!(CheckId::ImagesMissingAlt.is_seo());
 }
 
 #[test]

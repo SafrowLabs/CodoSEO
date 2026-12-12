@@ -1702,6 +1702,7 @@ body.solo { overflow: auto; }
 .atag { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; flex: none; }
 .t-seo { background: color-mix(in oklab, var(--blue) 16%, var(--surface)); color: color-mix(in oklab, var(--blue) 55%, var(--ink)); }
 .t-ai { background: var(--purple-bg); color: var(--purple); }
+.t-a11y { background: color-mix(in oklab, var(--ink) 9%, var(--surface)); color: var(--ink-2); }
 .t-fresh { background: var(--blue); color: #fff; }
 .sdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ghost); }
 .sdot.is-critical, .sdot.is-err { background: var(--err); }
@@ -1899,6 +1900,19 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 .bt-pages { padding: 2px 0; border: 0; background: none; color: var(--muted-2); text-align: left; font-size: 12.5px; cursor: help; text-decoration: underline dotted color-mix(in oklab, currentColor 45%, transparent); text-underline-offset: 3px; }
 .bt-pages.is-err { color: var(--err); }
 .bt-pages.is-warn { color: var(--warn); }
+
+/* Accessibility section */
+.a11y { overflow: visible; }
+.a11y-score { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 12.5px; }
+.a11y-num b { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; }
+.a11y-num small { color: var(--muted-2); font-size: 13px; margin-left: 2px; }
+.a11y-wcag { margin-top: 3px; font-size: 12px; color: var(--ink-3); }
+.a11y-urls { flex-direction: column; align-items: flex-start; }
+.a11y-el { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; }
+.a11y-el code { font: 11.5px var(--mono); background: var(--surface-sunk); border-radius: 4px; padding: 2px 6px; overflow-wrap: anywhere; }
+.a11y-clear { min-height: 140px; }
+.a11y-wait { padding: 16px 18px; }
+@media (max-width: 640px) { .a11y-score { align-items: flex-start; } }
 
 /* Below the main area */
 .au-below { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 18px; align-items: start; }

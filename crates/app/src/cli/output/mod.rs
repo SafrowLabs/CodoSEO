@@ -104,7 +104,15 @@ pub fn write_crawl(
         CrawlFormat::Sarif => sarif::crawl(w, audit, verdict)?,
         CrawlFormat::Github => github::crawl(w, audit, verdict)?,
         CrawlFormat::Json => {
-            serde_json::to_writer(&mut *w, audit)?;
+            // The audit as saved, plus its accessibility score (drawn from the report's counts).
+            let mut value = serde_json::to_value(audit)?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert(
+                    "accessibility".to_owned(),
+                    serde_json::to_value(accessibility(audit))?,
+                );
+            }
+            serde_json::to_writer(&mut *w, &value)?;
             writeln!(w)?;
         }
     }
@@ -128,30 +136,64 @@ impl Finding<'_> {
     }
 }
 
-/// Failing checks grouped by severity, most severe first; empty groups are left out.
-pub(super) fn findings(audit: &Audit) -> Vec<(Severity, Vec<Finding<'_>>)> {
+/// The audit's accessibility score.
+pub fn accessibility(audit: &Audit) -> codoseo_checks::AccessibilityScore {
+    codoseo_checks::accessibility_score(
+        &audit.report.counts,
+        u32::try_from(audit.snapshot.pages.len()).unwrap_or(u32::MAX),
+    )
+}
+
+/// What the accessibility section says first: these are automated checks, not a verdict.
+pub(super) const A11Y_CAVEAT: &str = "Automated checks of the HTML that find some common \
+    problems (WCAG 2.2 AA). They can't tell you a site is accessible: colour contrast, keyboard \
+    use and much more need a manual review. Not part of the health score.";
+
+/// One failing accessibility check, for the table and Markdown reports.
+pub(super) struct A11yRow<'a> {
+    pub(super) finding: Finding<'a>,
+    pub(super) wcag: &'static str,
+}
+
+/// The failing accessibility checks, most points first.
+pub(super) fn a11y_findings(audit: &Audit) -> Vec<A11yRow<'_>> {
+    accessibility(audit)
+        .failing()
+        .into_iter()
+        .map(|c| A11yRow {
+            finding: finding(audit, c.check, c.pages),
+            wcag: codoseo_checks::accessibility::wcag(c.check),
+        })
+        .collect()
+}
+
+fn finding(audit: &Audit, id: CheckId, pages: u32) -> Finding<'_> {
     let thresholds = crate::cli::policy::audit_thresholds(audit);
-    let found = |id: CheckId, pages: u32| {
-        let def = def(id);
-        let examples = if def.scope == Scope::SiteWide {
-            Vec::new()
-        } else {
-            let pages = &audit.snapshot.pages;
-            pages
-                .iter()
-                .filter(|p| p.issues.contains(id))
-                .take(EXAMPLES)
-                .map(|p| &p.url)
-                .collect()
-        };
-        Finding {
-            def,
-            title: codoseo_checks::title_for(id, &thresholds).into_owned(),
-            pages,
-            excluded: audit.report.excluded.of(id),
-            examples,
-        }
+    let def = def(id);
+    let examples = if def.scope == Scope::SiteWide {
+        Vec::new()
+    } else {
+        audit
+            .snapshot
+            .pages
+            .iter()
+            .filter(|p| p.issues.contains(id))
+            .take(EXAMPLES)
+            .map(|p| &p.url)
+            .collect()
     };
+    Finding {
+        def,
+        title: codoseo_checks::title_for(id, &thresholds).into_owned(),
+        pages,
+        excluded: audit.report.excluded.of(id),
+        examples,
+    }
+}
+
+/// Failing SEO checks grouped by severity, most severe first; empty groups are left out. The
+/// accessibility checks are listed apart ([`a11y_findings`]).
+pub(super) fn findings(audit: &Audit) -> Vec<(Severity, Vec<Finding<'_>>)> {
     SEVERITIES
         .into_iter()
         .filter_map(|severity| {
@@ -159,8 +201,8 @@ pub(super) fn findings(audit: &Audit) -> Vec<(Severity, Vec<Finding<'_>>)> {
                 .report
                 .counts
                 .iter()
-                .filter(|(id, _)| def(*id).severity == severity)
-                .map(|(id, n)| found(*id, *n))
+                .filter(|(id, _)| id.is_seo() && def(*id).severity == severity)
+                .map(|(id, n)| finding(audit, *id, *n))
                 .collect();
             (!group.is_empty()).then_some((severity, group))
         })
@@ -219,11 +261,19 @@ pub(super) fn count_text(f: &Finding) -> String {
 
 pub(super) fn headline(audit: &Audit) -> Vec<(&'static str, String)> {
     let r = &audit.report;
+    let a = accessibility(audit);
     vec![
         ("Health score", format!("{} / 100", r.health_score)),
         (
             "Checks",
             format!("{} of {} checks passed", r.checks_passed, r.checks_total),
+        ),
+        (
+            "Accessibility score",
+            format!(
+                "{} / 100 ({} of {} checks passed)",
+                a.score, a.checks_passed, a.checks_total
+            ),
         ),
         ("Stop reason", stop_text(&audit.snapshot.stop)),
     ]

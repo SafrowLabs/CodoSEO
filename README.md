@@ -7,7 +7,7 @@
 [![License: AGPL-3.0](https://img.shields.io/crates/l/codoseo)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![CI](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml/badge.svg)](https://github.com/SafrowLabs/CodoSEO/actions/workflows/ci.yml)
 
-CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **120 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, structured data and rich results, and more (115 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** (129 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
+CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in Rust. It crawls a site, runs **120 SEO checks** across response health, indexability, on-page factors, headings, content, links, URLs, security headers, structured data and rich results, and more (115 on every crawl, 5 more that a site policy turns on) plus **9 AI & GEO checks** and **9 accessibility checks** (138 in all), scores the SEO side 0-100, and compares each crawl with the one before so a regression shows up the day it ships. It comes in four forms:
 
 - **A CLI** for one-off audits and CI gates (`codoseo crawl`, `codoseo diff`).
 - **A local MCP server** (`codoseo mcp`) so an AI agent such as Claude Code can audit sites from your machine.
@@ -86,6 +86,7 @@ codoseo diff baseline.json audit.json
 
 - **Health score:** 84 / 100
 - **Checks:** 106 of 115 checks passed
+- **Accessibility score:** 87 / 100 (7 of 10 checks passed)
 - **Stop reason:** Completed
 
 ## Critical (1)
@@ -446,6 +447,26 @@ Next to the SEO checks, every crawl runs 9 AI & GEO checks, one per kind of [AI 
 
 The two advisory checks are Notices that never alert and that `--fail-on geo` leaves out; they count in the [GEO score](docs/scores.md) as Recommended checks.
 
+## The 9 accessibility checks
+
+Every crawl also runs 9 automated accessibility checks on each page's HTML as served, before any script runs. They find some common problems, and each names the [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA success criterion it relates to. They can't tell you a site is accessible: colour contrast, keyboard use, focus order in practice and much more need a browser or a person, so a manual review is still needed.
+
+They are **not part of the health score**. With the SEO check `images_missing_alt` they make up a separate **accessibility score** ([docs/scores.md](docs/scores.md#accessibility)), shown in its own section of the site audit and the CLI reports. All are Notices.
+
+| Check | WCAG 2.2 | Slug |
+|---|---|---|
+| Page language is not set (`<html>` has no `lang`) | 3.1.1 Language of Page | `a11y_lang_missing` |
+| Viewport stops visitors from zooming (`user-scalable=no`, or `maximum-scale` under 2) | 1.4.4 Resize Text | `a11y_zoom_disabled` |
+| Form field has no label (no `<label>`, `aria-label`, `aria-labelledby` or `title`; a placeholder doesn't count) | 1.3.1, 4.1.2 | `a11y_field_unlabelled` |
+| Link has no text a screen reader can read (no text, `aria-label`, `title` or image alt text) | 2.4.4, 4.1.2 | `a11y_link_unnamed` |
+| Button has no text a screen reader can read | 4.1.2 Name, Role, Value | `a11y_button_unnamed` |
+| Iframe has no title | 4.1.2 Name, Role, Value | `a11y_iframe_untitled` |
+| Label or ARIA reference points at a repeated id (`<label for>`, `aria-labelledby`, `aria-describedby`) | 1.3.1 Info and Relationships | `a11y_duplicate_id_ref` |
+| Element has a tabindex above 0 | 2.4.3 Focus Order | `a11y_tabindex_positive` |
+| ARIA role is not a valid role (not in WAI-ARIA 1.2, DPUB-ARIA or Graphics ARIA) | 4.1.2 Name, Role, Value | `a11y_role_invalid` |
+
+Elements a visitor can't reach are left out: inside `<template>`, `<script>` and `<noscript>`, and inside elements with `hidden`, `aria-hidden="true"` or an inline `display:none` or `visibility:hidden`. Iframes sized 0 or 1 pixel are left out too. A stylesheet can hide more, which only a browser knows, so a check may miss a problem; they are written so that they rarely report one that isn't there. Each page keeps a few of the elements it found (as short markup such as `<a href="/cart">`), which the audit and its downloads show. Data tables without header cells are not checked yet: telling a data table from a layout table needs more than the raw HTML.
+
 ---
 
 ## CI integration
@@ -507,12 +528,13 @@ The action installs the release binary (checksum verified), annotates the run an
 - `ai_access` (optional): `{ report, findings }` for [AI access](docs/ai-access.md), judged under the default intent, or under the AI rules of the [site policy](docs/policy.md) file the run read. Audits without it still load and diff
 - `policy` (optional): `{ file, hash, policy, report }` when a policy file was read. Adding it left `format_version` at `1`
 - `excluded` (optional, in the report): `{ pages, counts }`, the pages and check counts the site policy's exceptions and kept-out pages take out of the health score. Absent when nothing is excluded
+- `accessibility` (CLI JSON output only, not read back): the accessibility score with its per-check breakdown, drawn from the report's counts
 - `issues` on each snapshot page: the checks it fails, one bit per check ID. A number while every set bit is below 64 (as every audit so far); an array of up to four 64-bit words, lowest first, once a check with ID 64 or more fails. Both forms load
 - `url_hash` and similar fields are unsigned 64-bit integers — treat them as opaque IDs; JavaScript and `jq` can lose precision on them
 
 ### Health score
 
-The score is 0–100 and reads only the SEO checks: the 115 standard ones and the site policy checks the policy turns on. Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
+The score is 0–100 and reads only the SEO checks: the 115 standard ones and the site policy checks the policy turns on (never the accessibility checks, which have a [score of their own](docs/scores.md#accessibility)). Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
 
 ---
 

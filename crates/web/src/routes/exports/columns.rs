@@ -72,6 +72,11 @@ pub enum Col {
     RequiredProblems,
     RecommendedProblems,
     UnreadableProblems,
+    /// The accessibility problems found on the page, counted: `3 links without text; no page
+    /// language`.
+    A11yFound,
+    /// The elements behind them kept as examples, as short markup.
+    A11yElements,
 }
 
 use Col::*;
@@ -330,6 +335,23 @@ pub fn shape(check: CheckId) -> Shape {
             Depth,
             Inlinks,
         ],
+        C::A11yLangMissing
+        | C::A11yZoomDisabled
+        | C::A11yFieldUnlabelled
+        | C::A11yLinkUnnamed
+        | C::A11yButtonUnnamed
+        | C::A11yIframeUntitled
+        | C::A11yDuplicateIdRef
+        | C::A11yTabindexPositive
+        | C::A11yRoleInvalid => &[
+            Address,
+            Status,
+            A11yFound,
+            A11yElements,
+            Title,
+            Depth,
+            Inlinks,
+        ],
         C::HreflangMissingSelf
         | C::HreflangInvalidCode
         | C::HreflangToBroken
@@ -393,6 +415,8 @@ impl Col {
             RequiredProblems => "Missing required properties",
             RecommendedProblems => "Missing recommended properties",
             UnreadableProblems => "Markup that can't be read",
+            A11yFound => "Accessibility problems found",
+            A11yElements => "Example elements",
         }
     }
 
@@ -456,6 +480,8 @@ impl Col {
             RequiredProblems => problems(p, &[ProblemKind::RequiredMissing]),
             RecommendedProblems => problems(p, &[ProblemKind::RecommendedMissing]),
             UnreadableProblems => problems(p, &[ProblemKind::Unreadable]),
+            A11yFound => joined(a11y_found(&p.a11y).into_iter()),
+            A11yElements => joined(p.a11y.examples.iter().map(|e| e.html.clone())),
         }
     }
 }
@@ -478,6 +504,53 @@ fn problems(p: &IssuePage, kinds: &[ProblemKind]) -> Cell {
             .filter(|pr| kinds.contains(&pr.kind))
             .map(move |pr| pr.message(&shown))
     }))
+}
+
+/// The accessibility problems on a page, each counted in plain words.
+fn a11y_found(a: &codoseo_core::page::A11yCounts) -> Vec<String> {
+    let mut out = Vec::new();
+    if a.lang_missing {
+        out.push("no page language".to_owned());
+    }
+    if a.zoom_disabled {
+        out.push("zoom blocked".to_owned());
+    }
+    for (n, one, many) in [
+        (
+            a.unlabelled_fields,
+            "field without a label",
+            "fields without a label",
+        ),
+        (a.unnamed_links, "link without text", "links without text"),
+        (
+            a.unnamed_buttons,
+            "button without text",
+            "buttons without text",
+        ),
+        (
+            a.untitled_iframes,
+            "iframe without a title",
+            "iframes without a title",
+        ),
+        (
+            a.duplicate_id_refs,
+            "reference to a repeated id",
+            "references to a repeated id",
+        ),
+        (
+            a.positive_tabindex,
+            "tabindex above 0",
+            "tabindex values above 0",
+        ),
+        (a.invalid_roles, "invalid role", "invalid roles"),
+    ] {
+        match n {
+            0 => {}
+            1 => out.push(format!("1 {one}")),
+            n => out.push(format!("{n} {many}")),
+        }
+    }
+    out
 }
 
 /// The headers of a page-row layout.

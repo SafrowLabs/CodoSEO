@@ -8,9 +8,10 @@ use codoseo_core::change::Change;
 use super::super::llms::LlmsOutput;
 use super::super::probe::ProbeOutput;
 use super::{
-    LLMS_BANNER, PROBE_CAVEAT, ai_access_findings, audit_probes, change_url, clean, count_text,
-    fetch_text, findings, headline, llms_facts, not_probed_lines, one_line, probe_rows,
-    probe_stop_text, probe_summary_line, severity_label, slug, summary, write_pairs,
+    A11Y_CAVEAT, LLMS_BANNER, PROBE_CAVEAT, a11y_findings, accessibility, ai_access_findings,
+    audit_probes, change_url, clean, count_text, fetch_text, findings, headline, llms_facts,
+    not_probed_lines, one_line, probe_rows, probe_stop_text, probe_summary_line, severity_label,
+    slug, summary, write_pairs,
 };
 
 pub(super) fn crawl(w: &mut impl Write, audit: &Audit) -> std::io::Result<()> {
@@ -70,6 +71,41 @@ pub(super) fn crawl(w: &mut impl Write, audit: &Audit) -> std::io::Result<()> {
             if let Some(fix) = &row.fix {
                 writeln!(w, "  {:<8}  Fix: {}", "", clean(fix))?;
             }
+        }
+    }
+    let a = accessibility(audit);
+    writeln!(
+        w,
+        "\nAccessibility  {} / 100, {} of {} checks passed",
+        a.score, a.checks_passed, a.checks_total
+    )?;
+    writeln!(w, "  {A11Y_CAVEAT}")?;
+    let rows = a11y_findings(audit);
+    if rows.is_empty() {
+        writeln!(w, "  These checks found nothing")?;
+    }
+    let tw = rows
+        .iter()
+        .map(|r| r.finding.title.chars().count())
+        .max()
+        .unwrap_or(0);
+    let sw = rows
+        .iter()
+        .map(|r| r.finding.def.id.slug().len())
+        .max()
+        .unwrap_or(0);
+    for r in &rows {
+        let f = &r.finding;
+        writeln!(
+            w,
+            "  {:<tw$}  {:<sw$}  {}",
+            f.title,
+            f.def.id.slug(),
+            count_text(f)
+        )?;
+        writeln!(w, "      WCAG 2.2: {}", r.wcag)?;
+        for url in &f.examples {
+            writeln!(w, "      {}", clean(url.as_str()))?;
         }
     }
     writeln!(w, "\nSummary")?;

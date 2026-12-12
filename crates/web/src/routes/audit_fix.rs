@@ -194,8 +194,15 @@ pub fn diff_checks(previous: Option<&StoredSummary>, current: Option<&StoredSumm
     let (Some(prev), Some(cur)) = (previous, current) else {
         return CheckDiff::default();
     };
-    let before: BTreeSet<CheckId> = known_counts(prev).into_iter().map(|c| c.0).collect();
-    let now: BTreeSet<CheckId> = known_counts(cur).into_iter().map(|c| c.0).collect();
+    // SEO checks only: the accessibility section compares its own.
+    let seo = |s: &StoredSummary| -> BTreeSet<CheckId> {
+        known_counts(s)
+            .into_iter()
+            .map(|c| c.0)
+            .filter(|id| id.is_seo())
+            .collect()
+    };
+    let (before, now) = (seo(prev), seo(cur));
     let mut fixed: Vec<String> = before
         .difference(&now)
         .map(|id| def(*id).title.to_owned())
@@ -317,7 +324,8 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
             points_regained(&scored, pages.saturating_sub(s.excluded.pages))
                 .into_iter()
                 .collect();
-        for &(id, n) in &counts {
+        // The accessibility checks have a section of their own.
+        for &(id, n) in counts.iter().filter(|(id, _)| id.is_seo()) {
             let points = regained.get(&id).copied().unwrap_or(0.0);
             let d = def(id);
             let title = title_for(id, &input.thresholds);
@@ -650,7 +658,7 @@ pub fn intended_blocks(report: &AccessReport, intent: &Intent) -> Vec<String> {
 }
 
 /// A coding-agent prompt for an SEO check, in the shape of the AI access prompts.
-fn seo_prompt(
+pub(crate) fn seo_prompt(
     title: &str,
     evidence: &str,
     fix: &str,
@@ -783,6 +791,42 @@ pub fn seo_hint(id: CheckId) -> (&'static str, &'static str) {
         CheckId::NearDuplicate => (
             "The page says nearly the same as another page of the site, with only a few words changed (a town name, a product size). Search engines tend to show one of them and leave the others out, and the pages compete with each other.",
             "Merge pages that do the same job into one and redirect the others to it, or point their canonical at the page to keep. If each page should rank on its own, rewrite it so it says something the others don't: local details, prices, examples, answers to its own questions.",
+        ),
+        CheckId::A11yLangMissing => (
+            "Screen readers choose the voice and pronunciation from the page language. Without it they guess, and may read the page in the wrong language. WCAG 2.2: 3.1.1 Language of Page.",
+            "Add the page's language to the html element, for example <html lang=\"en\">, in the template every page uses.",
+        ),
+        CheckId::A11yZoomDisabled => (
+            "The viewport meta tag stops visitors from pinching to zoom, so people who need larger text can't get it. WCAG 2.2: 1.4.4 Resize Text.",
+            "Remove user-scalable=no and any maximum-scale below 2 from <meta name=\"viewport\">. width=device-width, initial-scale=1 is enough.",
+        ),
+        CheckId::A11yFieldUnlabelled => (
+            "A screen reader announces the field with no name, so visitors don't know what to enter. A placeholder is not a label: it disappears as soon as they type. WCAG 2.2: 1.3.1 Info and Relationships, 4.1.2 Name, Role, Value.",
+            "Give each field a <label for=\"field-id\"> with visible text, or put the field inside its <label>. Where a visible label really doesn't fit, add aria-label=\"...\" to the field.",
+        ),
+        CheckId::A11yLinkUnnamed => (
+            "The link has no text, so a screen reader says only \"link\" or reads out the address. Icon links (social icons, a logo image without alt text) are the usual cause. WCAG 2.2: 2.4.4 Link Purpose (In Context), 4.1.2 Name, Role, Value.",
+            "Give each link text that says where it goes: visible text, alt text on the image inside it, or aria-label=\"...\" on an icon link.",
+        ),
+        CheckId::A11yButtonUnnamed => (
+            "The button has no text, so a screen reader says only \"button\". Icon buttons (menu, close, search) are the usual cause. WCAG 2.2: 4.1.2 Name, Role, Value.",
+            "Put text in the button, or add aria-label=\"...\" to an icon button. An <input type=\"button\"> needs a value, and an <input type=\"image\"> needs alt text.",
+        ),
+        CheckId::A11yIframeUntitled => (
+            "Screen readers announce an embedded frame by its title. Without one, visitors can't tell a video from a map or a form. WCAG 2.2: 4.1.2 Name, Role, Value.",
+            "Add a short title to each <iframe> that says what it holds, for example title=\"Video: product tour\".",
+        ),
+        CheckId::A11yDuplicateIdRef => (
+            "A label or ARIA reference points at an id that more than one element has, so it may name or describe the wrong element. WCAG 2.2: 1.3.1 Info and Relationships.",
+            "Make every id on the page unique, and point each <label for>, aria-labelledby and aria-describedby at the element it is meant for.",
+        ),
+        CheckId::A11yTabindexPositive => (
+            "A tabindex above 0 moves the element ahead of everything else when visitors use the Tab key, so the keyboard order no longer follows the page. WCAG 2.2: 2.4.3 Focus Order.",
+            "Use tabindex=\"0\" (or none) and put the elements in the order you want in the HTML. Use tabindex=\"-1\" for elements that only scripts move the focus to.",
+        ),
+        CheckId::A11yRoleInvalid => (
+            "The role attribute names no WAI-ARIA role (a typo, or a made-up or abstract role), so assistive technology ignores it or misreads the element. WCAG 2.2: 4.1.2 Name, Role, Value.",
+            "Use a valid WAI-ARIA role (button, navigation, dialog and so on), or remove the role and use the matching HTML element instead.",
         ),
         CheckId::ImagesMissingAlt => (
             "Screen readers and image search can't tell what the images show.",

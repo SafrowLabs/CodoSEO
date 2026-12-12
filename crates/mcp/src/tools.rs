@@ -753,6 +753,7 @@ mod tests {
                     stop_reason: "completed".to_owned(),
                     failing_checks,
                     more_failing_checks: (all.len() - MAX_FAILING_CHECKS) as u16,
+                    accessibility: None,
                 }),
             })
         }

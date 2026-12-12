@@ -96,6 +96,84 @@ pub struct PageFields {
     /// the crawl. `None` for a page with neither; kept in memory only, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pagination: Option<Box<Pagination>>,
+    /// What the accessibility checks found in the raw HTML. Empty for a page without any of
+    /// these problems, and for a page recorded before they were looked for.
+    #[serde(default, skip_serializing_if = "A11yCounts::is_empty")]
+    pub a11y: A11yCounts,
+}
+
+/// The most of any one accessibility problem counted on a page.
+pub const MAX_A11Y_COUNT: u16 = 999;
+/// Elements kept per page as examples of its accessibility problems.
+pub const MAX_A11Y_EXAMPLES: usize = 12;
+/// The longest example kept, in characters.
+pub const MAX_A11Y_EXAMPLE_CHARS: usize = 160;
+
+/// Accessibility problems found in a page's raw HTML, before any script runs: what the
+/// `a11y_*` checks read. Counts stop at [`MAX_A11Y_COUNT`]. Stored as the `pages.a11y` JSON,
+/// NULL when empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct A11yCounts {
+    /// The `<html>` element has no `lang` (or `xml:lang`) with a value.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lang_missing: bool,
+    /// The viewport meta tag stops zooming: `user-scalable=no` (or `0`), or a `maximum-scale`
+    /// under 2.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub zoom_disabled: bool,
+    /// Form fields (inputs other than hidden and button types, selects, text areas) with no
+    /// label: no `<label for>`, no wrapping `<label>`, no `aria-label`, `aria-labelledby` or
+    /// `title`.
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub unlabelled_fields: u16,
+    /// Links with no text, no `aria-label`, `aria-labelledby` or `title`, and no image with alt
+    /// text inside.
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub unnamed_links: u16,
+    /// Buttons with nothing for a screen reader to say: `<button>` like a link above,
+    /// `<input type=button>` without a value, `<input type=image>` without alt text.
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub unnamed_buttons: u16,
+    /// Visible iframes with no `title`, `aria-label` or `aria-labelledby`.
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub untitled_iframes: u16,
+    /// References from `<label for>`, `aria-labelledby` or `aria-describedby` to an `id` more
+    /// than one element on the page has.
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub duplicate_id_refs: u16,
+    /// Elements with a `tabindex` above 0.
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub positive_tabindex: u16,
+    /// Elements whose `role` names no WAI-ARIA role.
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub invalid_roles: u16,
+    /// The first few elements behind these counts, as short markup (`<a href="/cart">`), with
+    /// the check each one is for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<A11yExample>,
+}
+
+/// One element behind an accessibility count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct A11yExample {
+    /// The `a11y_*` check slug.
+    pub check: String,
+    /// The element's start tag, shortened to [`MAX_A11Y_EXAMPLE_CHARS`].
+    pub html: String,
+}
+
+impl A11yCounts {
+    pub fn is_empty(&self) -> bool {
+        *self == A11yCounts::default()
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero16(n: &u16) -> bool {
+    *n == 0
 }
 
 /// Where a paginated page's `<link rel="next">` and `<link rel="prev">` lead (the first of each).

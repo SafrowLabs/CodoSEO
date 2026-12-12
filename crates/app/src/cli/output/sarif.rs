@@ -54,6 +54,7 @@ fn category_label(c: Category) -> &'static str {
         Category::Schema => "Schema",
         Category::Policy => "Policy",
         Category::Rendering => "Rendering",
+        Category::Accessibility => "Accessibility",
     }
 }
 
@@ -285,8 +286,9 @@ pub fn document(audit: &Audit, verdict: &Verdict) -> Value {
     // keeps out of search as asked) are suppressions: reported, out of the health score.
     let policy = crate::cli::policy::of_audit(audit).unwrap_or_default();
     let thresholds = policy.thresholds();
-    // The rendered sample's checks are never drawn by an audit, so they are no rules of its.
-    let checks = || CHECKS.iter().filter(|d| !d.id.is_render());
+    // The rendered sample's checks are never drawn by an audit, so they are no rules of its; the
+    // accessibility checks are reported in the audit's own section, not as SEO rules.
+    let checks = || CHECKS.iter().filter(|d| d.id.is_seo());
     let mut rules: Vec<Value> = checks().map(|d| seo_rule(d, &thresholds)).collect();
     let mut index: BTreeMap<String, usize> = checks()
         .enumerate()
@@ -303,7 +305,7 @@ pub fn document(audit: &Audit, verdict: &Verdict) -> Value {
     let mut omitted: BTreeMap<String, usize> = BTreeMap::new();
     let state = |novelty: Novelty| verdict.baseline.then(|| novelty.sarif());
 
-    for (id, _) in &audit.report.counts {
+    for (id, _) in audit.report.counts.iter().filter(|(id, _)| id.is_seo()) {
         let d = def(*id);
         let rule = seo_rule_id(*id);
         let title = codoseo_checks::title_for(*id, &thresholds);

@@ -6,6 +6,7 @@ expression: out
 
 - **Health score:** 78 / 100
 - **Checks:** 101 of 115 checks passed
+- **Accessibility score:** 100 / 100 (10 of 10 checks passed)
 - **Stop reason:** Completed
 
 ## Critical (1)
@@ -43,6 +44,12 @@ expression: out
   - Fix: Publish a robots.txt at http://[host]/robots.txt: the site has none. With no rules yet, it can hold just `User-agent: *` and the Content-Signal line.
 - **Notice:** No Markdown version for AI agents
   - Fix: Asked for Markdown, http://[host]/ answered HTTP 200 text/html. Make it answer `Accept: text/markdown` with a Markdown version of the page (`Content-Type: text/markdown`).
+
+## Accessibility
+
+**100 / 100**, 10 of 10 checks passed. Automated checks of the HTML that find some common problems (WCAG 2.2 AA). They can't tell you a site is accessible: colour contrast, keyboard use and much more need a manual review. Not part of the health score.
+
+These checks found nothing.
 
 ## Summary
 

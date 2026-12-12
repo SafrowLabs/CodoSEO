@@ -1100,6 +1100,20 @@ pub async fn crawl_health(pool: &PgPool, crawl: &Crawl) -> Result<CrawlHealth, A
             .to_owned(),
         failing_checks,
         more_failing_checks: u16::try_from(more).unwrap_or(u16::MAX),
+        accessibility: summary
+            .as_ref()
+            .filter(|s| s.ran(CheckId::A11yLangMissing))
+            .map(|s| {
+                let counts: Vec<(CheckId, u32)> = s
+                    .counts
+                    .iter()
+                    .filter_map(|(slug, n)| Some((CheckId::from_slug(slug)?, *n)))
+                    .collect();
+                codoseo_mcp::types::AccessibilitySummary::from_counts(
+                    &counts,
+                    s.report_summary.pages,
+                )
+            }),
     })
 }
 

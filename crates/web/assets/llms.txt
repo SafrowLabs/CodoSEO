@@ -30,6 +30,10 @@ Severities: Critical (exits 1 with --fail-on critical), Warning, Notice.
 
 Key checks include: 4xx/5xx errors, redirect loops, noindex pages, missing/broken canonicals, robots.txt blocking, duplicate/missing titles and meta descriptions, missing H1s, thin content, duplicate and near-duplicate content, broken links, orphan pages, HTTP on HTTPS pages, mixed content, slow responses, sitemap inconsistencies, missing Open Graph tags, invalid JSON-LD, structured data checked against Schema.org and Google's rich result requirements (products, reviews, breadcrumbs, articles, recipes, events, jobs and more), URL hygiene (case, underscores, parameters, internal search, tracking tags), missing security headers (HSTS, CSP, nosniff, X-Frame-Options, Referrer-Policy), insecure forms, title and description pixel widths, heading structure, canonical problems (several or conflicting tags, relative or fragment addresses, the Link header, chains), hreflang x-default and language codes, rel next and prev pagination, Open Graph and X card details, and robots directives (nofollow, noarchive, nosnippet, max-snippet:0, unavailable_after, meta refresh, meta tag against header).
 
+## Accessibility checks
+
+Every crawl also runs 9 automated accessibility checks on the raw HTML (page language, zoom blocked by the viewport, form fields without labels, links and buttons without readable text, iframes without titles, label and ARIA references to repeated ids, tabindex above 0, invalid ARIA roles), each tied to a WCAG 2.2 AA success criterion. With the image alt text check they make a separate accessibility score; they never change the SEO health score. They find some common problems and are no substitute for a manual review.
+
 ## Output formats
 
 Table (default), JSON, Markdown, CSV. Use `--format json -o audit.json` to save for diffing.

@@ -19,6 +19,10 @@ pub enum Category {
     /// The rendered JavaScript sample's comparisons ([`CheckId::RENDER`]): kept with the sample,
     /// never set on a page by a crawl and never counted in the health score.
     Rendering,
+    /// The accessibility checks of the raw HTML ([`CheckId::ACCESSIBILITY`]): set on pages by
+    /// every crawl, never counted in the health score or the SEO check totals. They make up the
+    /// accessibility score ([`crate::accessibility`]).
+    Accessibility,
 }
 
 /// What a check needs in order to run.
@@ -58,14 +62,14 @@ const fn d(
 }
 
 use Category::{
-    Content, Indexability, Links, OnPage, Policy, Rendering, Response, Schema, Sitemap, Social,
-    Technical,
+    Accessibility, Content, Indexability, Links, OnPage, Policy, Rendering, Response, Schema,
+    Sitemap, Social, Technical,
 };
 use Scope::{Page, Site, SiteWide};
 use Severity::{Critical as C, Notice as N, Warning as W};
 
 /// Every check, in `CheckId` order.
-pub static CHECKS: [CheckDef; 128] = [
+pub static CHECKS: [CheckDef; 137] = [
     d(
         CheckId::Http4xx,
         C,
@@ -938,12 +942,77 @@ pub static CHECKS: [CheckDef; 128] = [
         Site,
         "Page content is nearly the same as another page",
     ),
+    d(
+        CheckId::A11yLangMissing,
+        N,
+        Accessibility,
+        Page,
+        "Page language is not set",
+    ),
+    d(
+        CheckId::A11yZoomDisabled,
+        N,
+        Accessibility,
+        Page,
+        "Viewport stops visitors from zooming",
+    ),
+    d(
+        CheckId::A11yFieldUnlabelled,
+        N,
+        Accessibility,
+        Page,
+        "Form field has no label",
+    ),
+    d(
+        CheckId::A11yLinkUnnamed,
+        N,
+        Accessibility,
+        Page,
+        "Link has no text a screen reader can read",
+    ),
+    d(
+        CheckId::A11yButtonUnnamed,
+        N,
+        Accessibility,
+        Page,
+        "Button has no text a screen reader can read",
+    ),
+    d(
+        CheckId::A11yIframeUntitled,
+        N,
+        Accessibility,
+        Page,
+        "Iframe has no title",
+    ),
+    d(
+        CheckId::A11yDuplicateIdRef,
+        N,
+        Accessibility,
+        Page,
+        "Label or ARIA reference points at a repeated id",
+    ),
+    d(
+        CheckId::A11yTabindexPositive,
+        N,
+        Accessibility,
+        Page,
+        "Element has a tabindex above 0",
+    ),
+    d(
+        CheckId::A11yRoleInvalid,
+        N,
+        Accessibility,
+        Page,
+        "ARIA role is not a valid role",
+    ),
 ];
 
-/// Checks every crawl runs: all but the [`Category::Policy`] ones, which count only when the
-/// site policy declares their rule, and the [`Category::Rendering`] ones, which only the
-/// rendered sample draws and which never count.
-pub const BASE_CHECKS: usize = CHECKS.len() - CheckId::POLICY.len() - CheckId::RENDER.len();
+/// The SEO checks every crawl runs: all but the [`Category::Policy`] ones, which count only when
+/// the site policy declares their rule, the [`Category::Rendering`] ones, which only the
+/// rendered sample draws and which never count, and the [`Category::Accessibility`] ones, which
+/// every crawl runs but which count in the accessibility score instead.
+pub const BASE_CHECKS: usize =
+    CHECKS.len() - CheckId::POLICY.len() - CheckId::RENDER.len() - CheckId::ACCESSIBILITY.len();
 
 /// The metadata for one check.
 pub fn def(id: CheckId) -> &'static CheckDef {
@@ -972,6 +1041,22 @@ mod tests {
         }
         // The count every page states (115 SEO checks) leaves them out.
         assert_eq!(BASE_CHECKS, 115);
+    }
+
+    #[test]
+    fn the_accessibility_checks_are_page_notices_in_their_own_category() {
+        for d in CHECKS {
+            assert_eq!(
+                d.category == Category::Accessibility,
+                d.id.is_accessibility(),
+                "{:?}",
+                d.id
+            );
+        }
+        for id in CheckId::ACCESSIBILITY {
+            assert_eq!(def(id).severity, Severity::Notice, "{id:?}");
+            assert_eq!(def(id).scope, Scope::Page, "{id:?}");
+        }
     }
 
     #[test]

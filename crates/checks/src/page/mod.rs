@@ -13,7 +13,9 @@
 //! - `structured.rs`: structured data against Schema.org and Google's rich result rules
 //! - `canonical.rs`: canonical and pagination markup (several, relative, outside the head)
 //! - `directives.rs`: robots directives beyond noindex, meta refresh, robots meta placement
+//! - `accessibility.rs`: the accessibility checks of the raw HTML (`a11y_*`)
 
+mod accessibility;
 mod canonical;
 mod content;
 mod directives;
@@ -75,7 +77,7 @@ pub fn threshold_issues(page: &PageRecord, t: &Thresholds) -> IssueBits {
 }
 
 /// Every other Page-scope check, in `CheckId` order.
-const PAGE_CHECKS: [(CheckId, PageCheck); 81] = [
+const PAGE_CHECKS: [(CheckId, PageCheck); 90] = [
     (CheckId::Http4xx, response::http_4xx),
     (CheckId::Http5xx, response::http_5xx),
     (CheckId::FetchFailed, response::fetch_failed),
@@ -214,6 +216,21 @@ const PAGE_CHECKS: [(CheckId, PageCheck); 81] = [
         directives::robots_meta_outside_head,
     ),
     (CheckId::RobotsConflict, directives::robots_conflict),
+    (CheckId::A11yLangMissing, accessibility::lang_missing),
+    (CheckId::A11yZoomDisabled, accessibility::zoom_disabled),
+    (
+        CheckId::A11yFieldUnlabelled,
+        accessibility::field_unlabelled,
+    ),
+    (CheckId::A11yLinkUnnamed, accessibility::link_unnamed),
+    (CheckId::A11yButtonUnnamed, accessibility::button_unnamed),
+    (CheckId::A11yIframeUntitled, accessibility::iframe_untitled),
+    (CheckId::A11yDuplicateIdRef, accessibility::duplicate_id_ref),
+    (
+        CheckId::A11yTabindexPositive,
+        accessibility::tabindex_positive,
+    ),
+    (CheckId::A11yRoleInvalid, accessibility::role_invalid),
 ];
 
 /// The Page-scope checks that fail on this page, under the default thresholds.
