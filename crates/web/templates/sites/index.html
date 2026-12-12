@@ -51,7 +51,7 @@
           <div class="sx-score sx-overall"><span class="sx-num {{ SiteCard::tone(c.overall) }}">{{ SiteCard::shown(c.overall) }}</span><span class="sx-lbl">Overall</span></div>
           <div class="sx-score"><span class="sx-num {{ SiteCard::tone(c.seo) }}">{{ SiteCard::shown(c.seo) }}</span><span class="sx-lbl">SEO</span></div>
           <div class="sx-score"><span class="sx-num {{ SiteCard::tone(c.geo) }}">{{ SiteCard::shown(c.geo) }}</span><span class="sx-lbl">GEO</span></div>
-          <div class="sx-score"><span class="sx-num {{ SiteCard::tone(c.a11y) }}">{{ SiteCard::shown(c.a11y) }}</span><span class="sx-lbl" title="Accessibility">Access.</span></div>
+          <div class="sx-score"><span class="sx-num {{ SiteCard::tone(c.a11y) }}">{{ SiteCard::shown(c.a11y) }}</span><span class="sx-lbl" title="Accessibility">A11y</span></div>
         </div>
         <div class="sx-facts mono">
           {% if let Some(pages) = c.pages %}<span>{{ pages }}</span>{% endif %}
