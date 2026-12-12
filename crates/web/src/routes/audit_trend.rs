@@ -1,8 +1,9 @@
-//! The site audit's "Score trend": the Overall, SEO and GEO scores of the last finished crawls
-//! as one server-drawn SVG bar chart (a group of three bars per crawl), a sentence saying what happened, and numbered pins on the crawls
+//! The site audit's "Score trend": the Overall, SEO, GEO and accessibility scores of the last
+//! finished crawls as one server-drawn SVG bar chart (a group of bars per crawl), a sentence saying what happened, and numbered pins on the crawls
 //! whose change records hold something serious, with what changed and what it did to the
 //! scores. A policy change is always a pin of its own, on the crawl it judged again, so a score
-//! jump can be traced to the edit behind it. A crawl without a GEO (or Overall) score has no bar for it; with fewer than
+//! jump can be traced to the edit behind it. A crawl without a GEO, Overall or accessibility
+//! score (one from before the score was kept) has no bar for it; with fewer than
 //! two crawls there is no chart, only when the next crawl is due.
 
 use codoseo_core::change::ChangeKind;
@@ -20,7 +21,7 @@ const X0: f64 = 7.0;
 const X1: f64 = 100.0;
 const Y0: f64 = 6.0;
 const Y1: f64 = 92.0;
-/// The share of a crawl's slot its three bars fill; the rest is the gap between crawls.
+/// The share of a crawl's slot its bars fill; the rest is the gap between crawls.
 const GROUP: f64 = 0.72;
 /// A group is never wider than with this many crawls, so two crawls don't draw slabs.
 const MIN_SLOTS: f64 = 6.0;
@@ -35,6 +36,8 @@ pub struct TrendPoint {
     pub seo: Option<i16>,
     pub geo: Option<i16>,
     pub overall: Option<i16>,
+    /// `None` for a crawl from before the accessibility score was kept.
+    pub a11y: Option<i16>,
     pub changes: ChangeCounts,
     /// The policy changes that judged this crawl again, oldest first.
     pub policy: Vec<PolicyPin>,
@@ -51,7 +54,7 @@ pub struct PolicyPin {
 
 /// One score of one crawl, as a bar from 0.
 pub struct Bar {
-    /// `overall`, `seo` or `geo`.
+    /// `overall`, `seo`, `geo` or `a11y`.
     pub key: &'static str,
     pub x: f64,
     pub y: f64,
@@ -174,11 +177,15 @@ pub fn trend(points: &[TrendPoint], next: Option<OffsetDateTime>, now: OffsetDat
         })
         .collect();
 
-    let series: [Series; 3] = [
+    // Accessibility only once some crawl on the chart has it, so older sites keep three bars.
+    let mut series: Vec<Series> = vec![
         ("overall", "Overall", |p| p.overall),
         ("seo", "SEO", |p| p.seo),
         ("geo", "GEO", |p| p.geo),
     ];
+    if points.iter().any(|p| p.a11y.is_some()) {
+        series.push(("a11y", "Accessibility", |p| p.a11y));
+    }
     let group = slot(n).min((X1 - X0) / MIN_SLOTS) * GROUP;
     let w = group / series.len() as f64;
     for (i, p) in points.iter().enumerate() {
@@ -190,7 +197,7 @@ pub fn trend(points: &[TrendPoint], next: Option<OffsetDateTime>, now: OffsetDat
                 key,
                 x: left + k as f64 * w,
                 y: top,
-                // A hairline gap between the three bars.
+                // A hairline gap between the bars.
                 w: w * 0.86,
                 h: Y1 - top,
                 last: i == n - 1,
@@ -233,15 +240,22 @@ pub fn trend(points: &[TrendPoint], next: Option<OffsetDateTime>, now: OffsetDat
             delta_text("Overall", q.overall, p.overall),
             delta_text("SEO", q.seo, p.seo),
             delta_text("GEO", q.geo, p.geo),
+            delta_text("Accessibility", q.a11y, p.a11y),
         ]
         .into_iter()
         .flatten()
         .collect();
-        let swing = [(q.overall, p.overall), (q.seo, p.seo), (q.geo, p.geo)]
-            .iter()
-            .filter_map(|(a, b)| Some(i32::from((*b)?) - i32::from((*a)?)))
-            .min_by_key(|d| -(d.abs()))
-            .unwrap_or(0);
+        // A first accessibility score (none before) is not a move: both sides must have one.
+        let swing = [
+            (q.overall, p.overall),
+            (q.seo, p.seo),
+            (q.geo, p.geo),
+            (q.a11y, p.a11y),
+        ]
+        .iter()
+        .filter_map(|(a, b)| Some(i32::from((*b)?) - i32::from((*a)?)))
+        .min_by_key(|d| -(d.abs()))
+        .unwrap_or(0);
         let what = if count == 1 {
             format!("{}: 1 change", kind.label())
         } else {
@@ -366,6 +380,7 @@ fn sentence(points: &[TrendPoint], pins: &[Pin]) -> String {
         ),
         ("SEO", |p: &TrendPoint| p.seo),
         ("GEO", |p: &TrendPoint| p.geo),
+        ("Accessibility", |p: &TrendPoint| p.a11y),
     ] {
         for i in 1..n {
             if let (Some(a), Some(b)) = (get(&points[i - 1]), get(&points[i])) {
@@ -404,6 +419,7 @@ mod tests {
             seo: Some(seo),
             geo,
             overall: geo.map(|g| (0.6 * f64::from(seo) + 0.4 * f64::from(g)).round() as i16),
+            a11y: None,
             changes,
             policy: Vec::new(),
         }
@@ -505,6 +521,56 @@ mod tests {
             seo.windows(2).all(|w| w[1] - w[0] >= slot(5) - 0.01),
             "{seo:?}"
         );
+    }
+
+    #[test]
+    fn accessibility_bars_start_with_the_first_crawl_that_has_a_score() {
+        let blocked = ChangeCounts {
+            rows: vec![(ChangeKind::StatusChanged, Severity::Critical, 1)],
+        };
+        let mut points = vec![
+            pt(0, 80, Some(70), ChangeCounts::default()),
+            pt(1, 80, Some(70), ChangeCounts::default()),
+            pt(2, 80, Some(70), blocked),
+        ];
+        // Crawls from before the column was kept have none; the newest has a low first score.
+        points[2].a11y = Some(40);
+        let t = trend(&points, None, points[2].at);
+        let a11y: Vec<&Bar> = t.bars.iter().filter(|b| b.key == "a11y").collect();
+        assert_eq!(a11y.len(), 1, "no bar for the older crawls");
+        assert!(a11y[0].last);
+        assert_eq!(a11y[0].title, "Crawl #3 · Sep 7 · Accessibility 40");
+        assert_eq!(t.latest.last(), Some(&("a11y", "Accessibility", 40)));
+        // A first score is not a drop: no move in the pin, no tone, nothing in the sentence.
+        assert_eq!(t.pins.len(), 1);
+        assert_eq!(t.pins[0].effect, "No score change.");
+        assert_eq!(t.pins[0].tone, "flat");
+        assert!(!t.sentence.contains("fell"), "{}", t.sentence);
+        // Four bars a crawl once it has the score, still inside the slot.
+        for b in &t.bars {
+            assert!(b.x >= X0 && b.x + b.w <= X1, "{}", b.title);
+        }
+        // A real drop between two scored crawls is named.
+        points[1].a11y = Some(60);
+        let t = trend(&points, None, points[2].at);
+        assert!(
+            t.sentence.contains("Accessibility fell 20 points on Sep 7"),
+            "{}",
+            t.sentence
+        );
+        assert!(t.pins[0].effect.contains("Accessibility 60 → 40"));
+    }
+
+    #[test]
+    fn without_any_accessibility_score_the_chart_keeps_three_bars_a_crawl() {
+        let points = vec![
+            pt(0, 80, Some(70), ChangeCounts::default()),
+            pt(1, 82, Some(70), ChangeCounts::default()),
+        ];
+        let t = trend(&points, None, points[1].at);
+        assert_eq!(t.bars.len(), 6);
+        assert!(t.bars.iter().all(|b| b.key != "a11y"));
+        assert!(t.latest.iter().all(|l| l.0 != "a11y"));
     }
 
     #[test]

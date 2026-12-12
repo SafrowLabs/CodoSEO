@@ -44,6 +44,9 @@ pub struct Crawl {
     pub geo_checks_passed: Option<i16>,
     pub geo_checks_applicable: Option<i16>,
     pub overall_score: Option<i16>,
+    /// The accessibility score (`codoseo_checks::accessibility`), kept beside the others for the
+    /// score trend and the sites list; `None` for crawls finished before it was kept.
+    pub a11y_score: Option<i16>,
     pub progress: Option<serde_json::Value>,
     pub summary: Option<serde_json::Value>,
     pub failure_reason: Option<String>,
@@ -117,11 +120,17 @@ impl Crawl {
     }
 }
 
+/// The accessibility score of a crawl of `pages` pages failing `counts`, as the `a11y_score`
+/// column keeps it: the score the audit's card works out from the stored summary.
+pub fn a11y_score(counts: &[(CheckId, u32)], pages: u32) -> i16 {
+    i16::from(codoseo_checks::accessibility_score(counts, pages).score)
+}
+
 const SELECT: &str = "SELECT * FROM ( \
        SELECT id, site_id, row_number() OVER (PARTITION BY site_id ORDER BY created_at, id) AS number, \
               status, trigger, queued_at, started_at, finished_at, health_score, checks_passed, \
               checks_total, geo_score, geo_checks_passed, geo_checks_applicable, overall_score, \
-              progress, summary, failure_reason, created_at \
+              a11y_score, progress, summary, failure_reason, created_at \
        FROM crawls WHERE site_id = $1) c";
 
 /// A crawl's live rows after the `after`th page, in crawl order, at most `limit`.
@@ -192,15 +201,18 @@ pub async fn latest_done(pool: &PgPool, site_id: Uuid) -> Result<Option<Crawl>, 
     .await
 }
 
-/// For each of the account's sites with a finished crawl: `(site, health score, finished at)` of
-/// the latest one, chosen like [`latest_done`] (`finished_at DESC`, then `number DESC`; `number`
+/// For each of the account's sites with a finished crawl: `(site, health score, finished at,
+/// accessibility score)` of the latest one, chosen like [`latest_done`] (`finished_at DESC`, then `number DESC`; `number`
 /// is the crawl's place by `created_at, id`, so the ties break the same way).
+/// `(site, health score, finished at, accessibility score)`.
+pub type LatestScores = (Uuid, Option<i16>, Option<OffsetDateTime>, Option<i16>);
+
 pub async fn latest_done_for_account(
     pool: &PgPool,
     account_id: Uuid,
-) -> Result<Vec<(Uuid, Option<i16>, Option<OffsetDateTime>)>, sqlx::Error> {
+) -> Result<Vec<LatestScores>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT DISTINCT ON (c.site_id) c.site_id, c.health_score, c.finished_at \
+        "SELECT DISTINCT ON (c.site_id) c.site_id, c.health_score, c.finished_at, c.a11y_score \
          FROM crawls c JOIN sites s ON s.id = c.site_id \
          WHERE s.account_id = $1 AND c.status = 'done' \
          ORDER BY c.site_id, c.finished_at DESC, c.created_at DESC, c.id DESC",

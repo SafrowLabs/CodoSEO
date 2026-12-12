@@ -558,3 +558,52 @@ async fn a_digest_goes_out_on_monday_at_eight_in_the_accounts_time_zone() {
         0
     );
 }
+
+#[tokio::test]
+async fn a_first_accessibility_score_moves_nothing_in_the_digest() {
+    let w = World::new().await;
+    let s = w.site("a11y.test").await;
+    // Last week's crawl ran before the accessibility checks: no score kept, no checks_through.
+    w.crawl(s, 8 * 24, 100, 40, &[]).await;
+    // This week's ran them, failing on every page, with a low first accessibility score. They
+    // never count in the health score, so it is 100 as before.
+    let latest = w
+        .crawl(
+            s,
+            2,
+            100,
+            40,
+            &[("a11y_lang_missing", 10), ("a11y_link_unnamed", 10)],
+        )
+        .await;
+    sqlx::query(
+        "UPDATE crawls SET a11y_score = 80, \
+           summary = summary || jsonb_build_object('checks_through', $2::int, \
+                                                   'report_summary', jsonb_build_object('pages', 10)) \
+         WHERE id = $1",
+    )
+    .bind(latest)
+    .bind(i32::from(codoseo_core::check::CheckId::LAST.bit()))
+    .execute(w.pool())
+    .await
+    .unwrap();
+
+    let view = build_digest(&w.ctx, w.account, now())
+        .await
+        .unwrap()
+        .unwrap();
+    let site = &view.sites[0];
+    // The headline is the health score, unmoved; the accessibility checks are new to this
+    // crawl, not new issues, so nothing reads as a drop.
+    assert_eq!(site.score, 100);
+    assert_eq!(site.score_delta, Some(0));
+    assert!(site.new_issues.is_empty(), "{:?}", site.new_issues);
+    assert_eq!(view.subject(), "CodoSEO weekly: a11y.test 100 (no change)");
+
+    assert!(send_digest_at(&w.ctx, w.account, now()).await.unwrap());
+    let mail = &w.sent()[0];
+    for body in [mail.text.as_str(), mail.html.as_deref().unwrap()] {
+        assert!(!body.to_lowercase().contains("dropped"), "{body}");
+        assert!(body.contains("100 (no change)"), "{body}");
+    }
+}

@@ -1230,3 +1230,87 @@ async fn the_cloud_serves_the_sitemap_robots_txt_points_to() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn a_finished_audit_shows_the_accessibility_score_and_its_failing_checks() {
+    let app = cloud().await;
+    let crawl = crawl_id(&submit(&app, "example.com").await);
+    let mut pages = messy_pages("example.com");
+    // Two pages with no language and an icon link without a name, one with its element kept.
+    for p in pages.iter_mut().take(2) {
+        p.fields.a11y.lang_missing = true;
+        p.fields.a11y.unnamed_links = 1;
+    }
+    pages[0]
+        .fields
+        .a11y
+        .examples
+        .push(codoseo_core::page::A11yExample {
+            check: "a11y_link_unnamed".into(),
+            html: r#"<a href="/cart" class="icon">"#.into(),
+        });
+    finish(&app, crawl, pages).await;
+    let stored: Option<i16> = sqlx::query_scalar("SELECT a11y_score FROM crawls WHERE id = $1")
+        .bind(crawl)
+        .fetch_one(app.pool())
+        .await
+        .unwrap();
+    let score = stored.expect("finalize keeps the free audit's score too");
+
+    let body = app.get(&format!("/audit/{crawl}"), None).await.body;
+    // The card beside Pages checked, with the same score as the section.
+    assert!(
+        body.contains(&format!(
+            "<span>Accessibility</span></span>\n      <span class=\"sc-val\"><b>{score}</b><small>/100</small></span>"
+        )),
+        "{body}"
+    );
+    assert!(body.contains("3 checks to fix"), "{body}");
+    // The section, as the site audit draws it: the failing checks with their criterion, the
+    // element found, and what passes.
+    assert!(
+        body.contains(r#"<section id="a11y" class="card fx a11y""#),
+        "{body}"
+    );
+    assert!(body.contains(r#"id="a11y-a11y_lang_missing""#), "{body}");
+    assert!(body.contains(r#"id="a11y-a11y_link_unnamed""#), "{body}");
+    assert!(body.contains(r#"id="a11y-images_missing_alt""#), "{body}");
+    assert!(body.contains("WCAG 2.2: 3.1.1 Language of Page"), "{body}");
+    assert!(
+        body.contains("<code>&#60;a href=&#34;/cart&#34; class=&#34;icon&#34;&#62;</code>"),
+        "{body}"
+    );
+    assert!(body.contains("✓ Zoom is allowed"), "{body}");
+    assert!(body.contains("need a manual review"), "{body}");
+    // Still nothing that needs a site behind it.
+    assert!(!body.contains("/explorer"), "{body}");
+    assert!(!body.contains("/export"), "{body}");
+    assert!(!body.contains('—'), "{body}");
+}
+
+#[tokio::test]
+async fn an_audit_from_before_the_accessibility_checks_says_they_are_not_available() {
+    let app = cloud().await;
+    let crawl = crawl_id(&submit(&app, "example.com").await);
+    finish(&app, crawl, messy_pages("example.com")).await;
+    // As an audit stored before the checks: no checks_through and no score column value.
+    sqlx::query(
+        "UPDATE crawls SET summary = summary - 'checks_through', a11y_score = NULL WHERE id = $1",
+    )
+    .bind(crawl)
+    .execute(app.pool())
+    .await
+    .unwrap();
+
+    let res = app.get(&format!("/audit/{crawl}"), None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let body = res.body;
+    assert!(body.contains("Not available for this audit"), "{body}");
+    assert!(
+        body.contains("Not available for this audit: it ran before the accessibility checks."),
+        "{body}"
+    );
+    assert!(!body.contains(r#"id="a11y-images_missing_alt""#), "{body}");
+    // The rest of the report is all there.
+    assert!(body.contains("Copy fix prompt"), "{body}");
+}

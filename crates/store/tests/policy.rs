@@ -644,3 +644,40 @@ async fn a_long_note_is_refused() {
         .unwrap_err();
     assert!(matches!(err, SaveError::Invalid(_)), "{err}");
 }
+
+#[tokio::test]
+async fn judging_again_keeps_the_accessibility_score_in_step_and_never_adds_one() {
+    let db = TestDb::new().await;
+    let site = make_site(&db.pool).await;
+    let account = make_account(&db.pool).await;
+    let mut pages = thin_site();
+    pages[0].fields.a11y.lang_missing = true;
+    let latest = checked_crawl(&db.pool, site, pages).await;
+    let a11y = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, Option<i16>>("SELECT a11y_score FROM crawls WHERE id = $1")
+            .bind(latest)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    // One of ten checks on one of five pages: 10 x (0.25 + 0.75 x 0.2) = 4 points.
+    assert_eq!(a11y(db.pool.clone()).await, Some(96));
+
+    let mut p = SitePolicy::default();
+    p.seo.thresholds.thin_words = Some(80);
+    policy::save(&db.pool, site, &p, &Actor::web(account))
+        .await
+        .unwrap();
+    assert_eq!(a11y(db.pool.clone()).await, Some(96), "the same counts");
+
+    // A crawl from before the score was kept is judged again without getting one.
+    sqlx::query("UPDATE crawls SET a11y_score = NULL WHERE id = $1")
+        .bind(latest)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    policy::save(&db.pool, site, &SitePolicy::default(), &Actor::web(account))
+        .await
+        .unwrap();
+    assert_eq!(a11y(db.pool.clone()).await, None);
+}

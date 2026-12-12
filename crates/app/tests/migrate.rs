@@ -48,6 +48,20 @@ async fn migrate_creates_every_table() {
     // sqlx's own _sqlx_migrations bookkeeping table.
     assert_eq!(count, 42);
 
+    // 0042: the crawl's accessibility score, nullable with no default (catalog-only; older
+    // crawls stay NULL).
+    let (kind, nullable, default): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT data_type::text, is_nullable::text, column_default::text \
+         FROM information_schema.columns \
+         WHERE table_name = 'crawls' AND column_name = 'a11y_score'",
+    )
+    .fetch_one(&mut check)
+    .await
+    .expect("crawls.a11y_score exists");
+    assert_eq!(kind, "smallint");
+    assert_eq!(nullable, "YES");
+    assert_eq!(default, None);
+
     // 0012: the per-site switch for synthetic agent fetch probes, on unless switched off.
     let (nullable, default): (String, Option<String>) = sqlx::query_as(
         "SELECT is_nullable, column_default FROM information_schema.columns \

@@ -205,6 +205,7 @@
 .la-row.q-row { grid-template-columns: 60px minmax(0, 1fr) 96px; }
 /* The signed-in audit's fix list, at its full height: the page scrolls, not the card. */
 .q-fixlist { flex: 1 1 100%; min-width: 0; }
+.q-a11y { margin-top: 16px; min-width: 0; }
 .q-fixlist .fx-scroll { max-height: none; overflow: visible; }
 .q-fixlist .fx-gh { position: static; }
 .q-unlock { margin-top: 0; display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; padding: 18px 20px; background: var(--accent-soft); border-color: var(--accent-strong); box-shadow: none; }

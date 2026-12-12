@@ -1063,6 +1063,7 @@ mod tests {
             geo_checks_passed: None,
             geo_checks_applicable: None,
             overall_score: None,
+            a11y_score: None,
             progress: live.map(|l| serde_json::to_value(l).unwrap()),
             summary: None,
             failure_reason: None,

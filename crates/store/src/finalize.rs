@@ -97,7 +97,7 @@ pub async fn finalize_with_policy(
     }
     let result = sqlx::query(
         "UPDATE crawls SET status = 'done', finished_at = now(), health_score = $2, \
-         checks_passed = $3, checks_total = $4, summary = $5 \
+         checks_passed = $3, checks_total = $4, summary = $5, a11y_score = $7 \
          WHERE id = $1 AND status = 'running' AND worker_id = $6",
     )
     .bind(crawl_id)
@@ -106,6 +106,11 @@ pub async fn finalize_with_policy(
     .bind(report.checks_total as i16)
     .bind(summary)
     .bind(worker_id)
+    // From the same counts the stored summary keeps, so it matches the audit's card.
+    .bind(crate::crawls::a11y_score(
+        &report.counts,
+        report.summary.pages,
+    ))
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() == 0 {

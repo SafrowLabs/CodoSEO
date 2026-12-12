@@ -567,16 +567,17 @@ impl<'a> AgentService<'a> {
     async fn list_sites_work(&self, caller: &ApiCaller) -> Result<Vec<SiteInfo>, AgentError> {
         let pool = &self.state.pool;
         let list = sites::list_for_account(pool, caller.account.id).await?;
-        let latest: HashMap<Uuid, (Option<i16>, Option<OffsetDateTime>)> =
+        type Latest = (Option<i16>, Option<OffsetDateTime>, Option<i16>);
+        let latest: HashMap<Uuid, Latest> =
             crawls::latest_done_for_account(pool, caller.account.id)
                 .await?
                 .into_iter()
-                .map(|(id, score, at)| (id, (score, at)))
+                .map(|(id, score, at, a11y)| (id, (score, at, a11y)))
                 .collect();
         Ok(list
             .into_iter()
             .map(|s| {
-                let (score, at) = latest.get(&s.id).copied().unwrap_or((None, None));
+                let (score, at, a11y) = latest.get(&s.id).copied().unwrap_or((None, None, None));
                 SiteInfo {
                     id: s.id,
                     domain: s.domain,
@@ -584,6 +585,7 @@ impl<'a> AgentService<'a> {
                     monitoring_active: s.monitoring_active,
                     schedule: s.schedule,
                     health_score: score.and_then(|n| u8::try_from(n).ok()),
+                    accessibility_score: a11y.and_then(|n| u8::try_from(n).ok()),
                     last_crawled_at: at,
                 }
             })

@@ -1913,3 +1913,74 @@ async fn a_crawl_queued_for_pruning_reads_as_no_longer_stored() {
     );
     assert!(graph::load(pool, oldest).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn finalize_keeps_the_accessibility_score_and_a_first_one_raises_no_alert() {
+    let db = TestDb::new().await;
+    let pool = &db.pool;
+    let site_id = make_site(pool, "a11y-score.example").await;
+    let score_of = |id: Uuid| async move {
+        sqlx::query_scalar::<_, Option<i16>>("SELECT a11y_score FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+
+    // A crawl from before the score was kept: finalized, then its score cleared, as the
+    // migration leaves every older crawl.
+    let old = make_crawl(pool, site_id, "a11y-score.example").await;
+    let pages = vec![sample_page(1), sample_page(2)];
+    finalize(
+        pool,
+        old,
+        site_id,
+        WORKER_ID,
+        &empty_output(pages.clone(), StopReason::Completed),
+        &empty_report(),
+        &[],
+        None,
+    )
+    .await
+    .expect("finalize old");
+    assert_eq!(score_of(old).await, Some(100), "nothing failing scores 100");
+    sqlx::query("UPDATE crawls SET a11y_score = NULL WHERE id = $1")
+        .bind(old)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // The next crawl fails two accessibility checks on every page: a low first score.
+    let new = make_crawl(pool, site_id, "a11y-score.example").await;
+    let mut report = empty_report();
+    report.summary.pages = 2;
+    report.counts = vec![
+        (CheckId::A11yLangMissing, 2),
+        (CheckId::ImagesMissingAlt, 2),
+    ];
+    finalize(
+        pool,
+        new,
+        site_id,
+        WORKER_ID,
+        &empty_output(pages, StopReason::Completed),
+        &report,
+        &[],
+        None,
+    )
+    .await
+    .expect("finalize new");
+    // 100 - 10 - 10, as the audit's card works it out from the same counts.
+    assert_eq!(score_of(new).await, Some(80));
+    assert_eq!(score_of(old).await, None, "older crawls are not backfilled");
+
+    // A score is not a change: going from no score to a low one records none and queues no
+    // alert, so no "score dropped" message can follow.
+    let changes: i64 = sqlx::query_scalar("SELECT count(*) FROM changes WHERE site_id = $1")
+        .bind(site_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(changes, 0);
+    assert!(alert_jobs(pool).await.is_empty());
+}

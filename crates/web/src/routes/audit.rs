@@ -710,6 +710,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
                 seo: c.health_score,
                 geo: c.geo_score,
                 overall: c.overall_score,
+                a11y: c.a11y_score,
                 changes: changes.get(&c.id).cloned().unwrap_or_default(),
                 policy: policy_pins.get(&c.id).cloned().unwrap_or_default(),
             })
@@ -1349,6 +1350,7 @@ mod tests {
             geo_checks_passed: geo.map(|_| 9),
             geo_checks_applicable: geo.map(|_| 11),
             overall_score: geo.map(|g| (0.6 * 80.0 + 0.4 * f64::from(g)).round() as i16),
+            a11y_score: audit_a11y::score_of(s).map(|a| i16::from(a.score)),
             progress: None,
             summary: Some(serde_json::json!({
                 "stop_reason": s.stop_reason,
