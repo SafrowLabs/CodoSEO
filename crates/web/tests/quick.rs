@@ -189,7 +189,7 @@ async fn umami_loads_on_the_public_pages_when_configured() {
         ("UMAMI_WEBSITE_ID", "site-123"),
     ]))
     .await;
-    let tag = r#"<script defer src="https://stats.example.com/script.js" data-website-id="site-123"></script>"#;
+    let tag = r#"<script defer src="https://stats.example.com/script.js" data-website-id="site-123" data-performance="true"></script>"#;
     for path in ["/", "/bot"] {
         let res = app.get(path, None).await;
         assert!(res.body.contains(tag), "{path}: {}", res.body);
