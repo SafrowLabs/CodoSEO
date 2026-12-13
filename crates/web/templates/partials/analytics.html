@@ -1,3 +1,4 @@
-{#- Umami on the public pages, when UMAMI_SCRIPT_URL and UMAMI_WEBSITE_ID are set (cloud only).
+{#- Umami on the public pages, when UMAMI_SCRIPT_URL and UMAMI_WEBSITE_ID are set (cloud only),
+    with Core Web Vitals from real visits (data-performance).
     The including page needs an `umami: Option<UmamiConfig>` field. -#}
-{% if let Some(u) = umami %}<script defer src="{{ u.script_url }}" data-website-id="{{ u.website_id }}"></script>{% endif %}
+{% if let Some(u) = umami %}<script defer src="{{ u.script_url }}" data-website-id="{{ u.website_id }}" data-performance="true"></script>{% endif %}
