@@ -558,6 +558,25 @@ html { overflow-x: hidden; }
 .cta .btn-ghost { border-color: rgba(14,26,23,.35); color: var(--on-yellow); }
 
 /* ---- Footer ---- */
+/* "Listed on" directory badges (rendered only when /admin has some). Static and wrapped until
+   home.js adds .is-sliding, which it does only when the badges overflow the row. */
+.listed { padding-block: 22px; }
+.listed .wrap { display: flex; align-items: center; gap: 12px 24px; }
+.listed-h { margin: 0; flex: none; font-size: 12px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); white-space: nowrap; }
+.listed-rail { flex: 1; min-width: 0; overflow: hidden; }
+.listed-track { display: flex; flex-wrap: wrap; gap: 14px; margin: 0; padding: 4px 0; list-style: none; }
+.listed-track li { flex: none; }
+.listed-track a { display: block; border-radius: 10px; opacity: .8; filter: grayscale(.4); transition: opacity .15s ease, filter .15s ease; }
+.listed-track a:hover, .listed-track a:focus-visible { opacity: 1; filter: none; }
+.listed-track a:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+.listed-track img { display: block; height: 40px; width: auto; max-width: none; }
+.listed-rail.is-sliding { -webkit-mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
+.listed-rail.is-sliding .listed-track { flex-wrap: nowrap; width: max-content; animation: listed-slide var(--listed-dur, 40s) linear infinite; }
+.listed-rail.is-sliding:hover .listed-track, .listed-rail.is-sliding:focus-within .listed-track { animation-play-state: paused; }
+@keyframes listed-slide { to { transform: translateX(calc(-50% - 7px)); } }
+@media (max-width: 640px) { .listed .wrap { flex-direction: column; align-items: flex-start; } .listed-rail { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .listed-rail.is-sliding .listed-track { animation: none; } }
+
 footer { padding-block: 48px; border-top: 1px solid var(--line); font-size: 14px; color: var(--ink-2); }
 footer .wrap { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 28px; }
 @media (max-width: 900px) { footer .wrap { grid-template-columns: 1fr 1fr; } }

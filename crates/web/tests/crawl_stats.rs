@@ -1,6 +1,6 @@
 //! The public "pages crawled" counter: every finished crawl adds to it, free audits included; the
-//! cloud landing shows it and `/stats/pages-crawled` serves it live; the website count is stored
-//! but shown only on `/admin`.
+//! cloud landing shows it from memory, refreshed in the background every hour; the website count is
+//! stored but shown only on `/admin`.
 
 mod support;
 
@@ -41,23 +41,15 @@ async fn finished_crawls_and_free_audits_count_on_the_cloud_landing() {
         (1203, 2, 1)
     );
 
-    // The landing shows the page total, formatted, and where to poll it.
+    // The landing shows the page total, formatted.
     let res = app.get("/", None).await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(
         res.body.contains(
-            r#"<b id="pages-crawled" class="mono" data-poll="/stats/pages-crawled">1,203</b><span>pages audited so far</span>"#
+            r#"<b id="pages-crawled" class="mono">1,203</b><span>pages audited so far</span>"#
         ),
         "{}",
         res.body
-    );
-    let res = app.get("/stats/pages-crawled", None).await;
-    assert_eq!(res.status, StatusCode::OK);
-    assert_eq!(res.header("cache-control"), Some("public, max-age=10"));
-    let json: serde_json::Value = serde_json::from_str(&res.body).unwrap();
-    assert_eq!(
-        json,
-        serde_json::json!({ "pages_crawled": 1203, "label": "1,203" })
     );
 
     // The website count is stored but not public: only the admin page shows it.
@@ -75,17 +67,22 @@ async fn finished_crawls_and_free_audits_count_on_the_cloud_landing() {
 async fn a_free_audit_on_its_own_counts() {
     let app = TestApp::with_config(cloud_config()).await;
     free_audit(&app, "solo.example", 5).await;
-    let res = app.get("/stats/pages-crawled", None).await;
-    let json: serde_json::Value = serde_json::from_str(&res.body).unwrap();
-    assert_eq!(json["pages_crawled"], 5);
+    assert!(
+        app.get("/", None)
+            .await
+            .body
+            .contains(r#"class="mono">5</b>"#)
+    );
 
-    // Within the cache's few seconds, landing traffic doesn't go back to the database.
+    // Once read, landing traffic doesn't go back to the database; the background refresh does.
     free_audit(&app, "other.example", 2).await;
     let stored = codoseo_store::stats::totals(app.pool()).await.unwrap();
     assert_eq!(stored.pages_crawled, 7);
-    let res = app.get("/stats/pages-crawled", None).await;
-    let json: serde_json::Value = serde_json::from_str(&res.body).unwrap();
-    assert_eq!(json["pages_crawled"], 5, "served from the cache");
+    let body = app.get("/", None).await.body;
+    assert!(
+        body.contains(r#"class="mono">5</b>"#),
+        "served from the cache"
+    );
 }
 
 #[tokio::test]
@@ -96,13 +93,48 @@ async fn self_hosted_has_no_public_counter() {
     app.finished_crawl(&site, vec![page("example.com", "/")], Vec::new())
         .await;
 
-    assert_eq!(
-        app.get("/stats/pages-crawled", None).await.status,
-        StatusCode::NOT_FOUND
-    );
     // Signed out, `/` is the sign-in page there, never the landing.
     let res = app.get("/", None).await;
     assert_eq!(res.status, StatusCode::SEE_OTHER);
     let login = app.get("/login", None).await.body;
     assert!(!login.contains("pages-crawled"), "{login}");
+}
+
+#[tokio::test]
+async fn the_background_refresh_fills_the_counter_and_stops_at_shutdown() {
+    let app = TestApp::with_config(cloud_config()).await;
+    free_audit(&app, "bg.example", 4).await;
+    let cache = app.state.crawl_stats.clone();
+    assert!(cache.cached().is_none(), "nothing read yet");
+
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let task = codoseo_web::crawl_stats::spawn_refresh(
+        cache.clone(),
+        app.pool().clone(),
+        shutdown.clone(),
+    );
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = cache.cached() {
+                return t.pages_crawled;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first refresh runs at once");
+    assert_eq!(read, 4);
+    // The landing reads that number from memory.
+    assert!(
+        app.get("/", None)
+            .await
+            .body
+            .contains(r#"class="mono">4</b>"#)
+    );
+
+    shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("the refresh stops at shutdown")
+        .unwrap();
 }

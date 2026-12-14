@@ -45,7 +45,8 @@ pub mod settings_keys;
 pub mod sites;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{OptionalFromRequestParts, State};
+use axum::http::request::Parts;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 
@@ -90,21 +91,20 @@ pub fn router() -> Router<AppState> {
         .merge(interest::routes())
         .route("/bot", get(bot::page))
         .route(bot::DIRECTORY_PATH, get(bot::directory))
-        .route("/stats/pages-crawled", get(landing::pages_crawled))
         .route("/robots.txt", get(seo::robots))
         .route("/llms.txt", get(seo::llms))
         .route("/sitemap.xml", get(seo::sitemap))
 }
 
-/// `/`: the landing page on the cloud, signed in or not (it links a signed-in visitor to the
-/// app). Elsewhere a signed-in user goes to the app and a signed-out one to the login page.
-async fn home(
-    State(state): State<AppState>,
-    user: Option<CurrentUser>,
-) -> Result<Response, AppError> {
+/// `/`: the landing page on the cloud, the same for everyone, so the session is never looked up
+/// there. Elsewhere a signed-in user goes to the app and a signed-out one to the login page.
+async fn home(State(state): State<AppState>, mut parts: Parts) -> Result<Response, AppError> {
     if state.config.mode == Mode::Cloud {
-        return landing::page(&state, user.is_some()).await;
+        return landing::page(&state).await;
     }
+    let user =
+        <CurrentUser as OptionalFromRequestParts<AppState>>::from_request_parts(&mut parts, &state)
+            .await?;
     match user {
         Some(user) => app_home(State(state), user).await,
         None => Ok(Redirect::to("/login?next=%2Fapp").into_response()),

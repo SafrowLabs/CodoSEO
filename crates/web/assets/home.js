@@ -1,6 +1,6 @@
 // The cloud landing page (templates/landing/index.html): theme toggle, the live audit demo in
 // the hero, the promo video under it, the peeking mascot, the interactive site map, the AI agent prompt, analytics events
-// and the live pages-audited counter. The theme is applied before paint by an inline script.
+// and the "Listed on" badge row. The theme is applied before paint by an inline script.
 (function () {
   // Theme: the viewer's choice wins, then the system setting.
   /* ---------- theme toggle: light -> dark -> system, applied before paint by the inline script in <head> ---------- */
@@ -351,15 +351,44 @@
     });
   });
 
-  /* live "pages audited" counter: the stored total, re-read every 20 s while visible */
-  var counter = $('pages-crawled');
-  if (counter && window.fetch) {
-    setInterval(function () {
-      if (document.hidden) return;
-      fetch(counter.getAttribute('data-poll'), { headers: { Accept: 'application/json' } })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { if (d && d.label) counter.textContent = d.label; })
-        .catch(function () {});
-    }, 20000);
+  /* "Listed on" badges: a slow loop only when they overflow the row; otherwise they stay a
+     static wrapped row. The loop's second copy is hidden from screen readers and the tab order. */
+  var rail = document.querySelector('[data-badge-rail]');
+  if (rail && !reduce) {
+    var track = rail.querySelector('.listed-track'), originals = track ? track.children.length : 0;
+    var fitRail = function () {
+      var sliding = rail.classList.contains('is-sliding');
+      if (sliding) { rail.classList.remove('is-sliding'); while (track.children.length > originals) track.removeChild(track.lastChild); }
+      track.style.flexWrap = 'nowrap';
+      var overflows = track.scrollWidth > rail.clientWidth + 1, width = track.scrollWidth;
+      track.style.flexWrap = '';
+      if (!overflows) return;
+      for (var i = 0; i < originals; i++) {
+        var copy = track.children[i].cloneNode(true);
+        copy.setAttribute('aria-hidden', 'true');
+        var links = copy.querySelectorAll('a');
+        for (var k = 0; k < links.length; k++) links[k].setAttribute('tabindex', '-1');
+        track.appendChild(copy);
+      }
+      rail.style.setProperty('--listed-dur', Math.max(20, Math.round(width / 30)) + 's');
+      rail.classList.add('is-sliding');
+    };
+    if (track && originals) {
+      // A badge whose picture fails (a directory moved or dropped it) leaves the row, with its copy.
+      var dropBroken = function (img) {
+        var src = img.getAttribute('src'), imgs = track.querySelectorAll('img'), gone = false;
+        for (var n = 0; n < imgs.length; n++) if (imgs[n].getAttribute('src') === src && imgs[n].parentNode.parentNode.parentNode === track) { track.removeChild(imgs[n].parentNode.parentNode); gone = true; }
+        if (gone) { originals = Math.max(0, originals - 1); if (!originals) { rail.closest('.listed').hidden = true; return; } rail.classList.remove('is-sliding'); while (track.children.length > originals) track.removeChild(track.lastChild); fitRail(); }
+      };
+      var watch = function (img) {
+        if (img.complete && !img.naturalWidth) dropBroken(img);
+        else img.addEventListener('error', function () { dropBroken(img); });
+      };
+      var firstImgs = track.querySelectorAll('img');
+      for (var m = 0; m < firstImgs.length; m++) watch(firstImgs[m]);
+      fitRail();
+      var railTimer;
+      window.addEventListener('resize', function () { clearTimeout(railTimer); railTimer = setTimeout(fitRail, 200); });
+    }
   }
 })();
