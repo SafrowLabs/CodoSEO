@@ -361,7 +361,14 @@ async fn main_view(state: &AppState, audit: &Audit) -> Result<MainView, AppError
         let reach = match crawl.access_report() {
             Some(report) => {
                 let intent = codoseo_store::geo::get_intent(&state.pool, audit.site_id).await?;
-                Some(Box::new(reach::build(&audit.domain, "", &report, &intent)))
+                let refused = crawl.summary().and_then(|s| match s.stop_reason {
+                    codoseo_core::output::StopReason::Blocked(why) => Some(why),
+                    _ => None,
+                });
+                Some(Box::new(
+                    reach::build(&audit.domain, "", &report, &intent)
+                        .with_crawl_result(refused.as_deref()),
+                ))
             }
             None => None,
         };

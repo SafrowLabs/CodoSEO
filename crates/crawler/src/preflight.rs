@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::crawl::CrawlError;
-use crate::fetch::{FetchError, FetchResult, Fetcher};
+use crate::fetch::{FetchError, FetchResult, Fetcher, HaltKind};
 use crate::guard::check_url;
 use crate::politeness::{Limiter, retry_after_of};
 use crate::robots::{RobotsRules, fetch_robots};
@@ -149,6 +149,14 @@ pub(crate) async fn preflight(
         home_variants: Vec::new(),
     };
     let stop = match &result {
+        // robots.txt answered 401 or 403, so the start page was never requested.
+        Err(FetchError::Halted(halt)) => Some(StopReason::Blocked(match halt.kind {
+            HaltKind::Unauthorized if fetcher.sends_basic_auth_to(&halt.url) => {
+                AUTH_REJECTED_MSG.to_owned()
+            }
+            HaltKind::Unauthorized => LOGIN_MSG.to_owned(),
+            _ => halt.describe(),
+        })),
         Err(e) => Some(StopReason::Unreachable(
             crate::fetch::clip(&e.to_string(), crate::crawl::MAX_ERROR_TEXT).to_owned(),
         )),
@@ -157,7 +165,15 @@ pub(crate) async fn preflight(
                 Some(StopReason::Blocked(AUTH_REJECTED_MSG.to_owned()))
             }
             401 => Some(StopReason::Blocked(LOGIN_MSG.to_owned())),
-            403 | 429 | 503 => Some(StopReason::Blocked(BLOCKED_MSG.to_owned())),
+            403 => Some(StopReason::Blocked(format!(
+                "HTTP 403 at {}",
+                res.final_url
+            ))),
+            429 | 503 => Some(StopReason::Blocked(BLOCKED_MSG.to_owned())),
+            // A challenge page served with a 2xx: the fetcher stopped sending to the site.
+            _ if fetcher.halt_for(&res.final_url).is_some() => fetcher
+                .halt_for(&res.final_url)
+                .map(|h| StopReason::Blocked(h.describe())),
             _ => None,
         }),
     };

@@ -27,7 +27,7 @@ fn politeness_defaults_to_the_global_constraints() {
     let p = Politeness::default();
     assert_eq!(p.requests_per_sec, 5.0);
     assert_eq!(p.per_site_connections, 2);
-    assert_eq!(p.max_crawl_delay, Duration::from_secs(10));
+    assert_eq!(p.max_crawl_delay, Duration::from_secs(60));
     assert_eq!(p.max_in_flight, 64);
     assert_eq!(p.max_consecutive_failures, 20);
     assert_eq!(p.max_blocked_responses, 10);

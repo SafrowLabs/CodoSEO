@@ -13,11 +13,39 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep_until};
 
-/// A `Retry-After` longer than this is cut to it.
+/// The longest `Retry-After` a crawl waits out. A longer one stops it: the fetcher sends that
+/// host nothing more ([`crate::fetch::FetcherConfig::halt_on_refusal`]), so the site's request
+/// is kept in full either way.
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Why a crawl can't keep to the site's `Crawl-delay`: it asks for more than
+/// `Politeness::max_crawl_delay`. The crawl then stops rather than go faster than asked.
+pub fn unsupported_delay(p: &Politeness, delay: Option<Duration>) -> Option<String> {
+    let delay = delay?;
+    (delay > p.max_crawl_delay).then(|| {
+        format!(
+            "robots.txt asks for a Crawl-delay of {} s, longer than the {} s CodoSEO can wait \
+             between requests, so the crawl stopped",
+            fmt_secs(delay),
+            fmt_secs(p.max_crawl_delay)
+        )
+    })
+}
+
+fn fmt_secs(d: Duration) -> String {
+    let s = d.as_secs_f64();
+    if s.fract() == 0.0 {
+        format!("{s:.0}")
+    } else {
+        format!("{s:.1}")
+    }
+}
 
 struct State {
     interval: Duration,
+    /// The back-off's ceiling: `Politeness::max_crawl_delay`, or the site's `Crawl-delay` when
+    /// that is longer.
+    max_interval: Duration,
     /// The earliest start time still free for the next request.
     next_slot: Instant,
     paused_until: Instant,
@@ -26,7 +54,6 @@ struct State {
 /// Paces the requests to one site and shares a global in-flight cap with other sites.
 pub struct Limiter {
     state: Mutex<State>,
-    max_interval: Duration,
     /// `1 / requests_per_sec`, before any crawl delay or back-off.
     rate_gap: Duration,
     site: Arc<Semaphore>,
@@ -42,7 +69,8 @@ pub struct Permit {
 
 impl Limiter {
     /// The gap between requests is the slower of `1 / requests_per_sec` and the site's
-    /// `Crawl-delay`, never above `Politeness::max_crawl_delay`.
+    /// `Crawl-delay`, in full. A delay over `Politeness::max_crawl_delay` is the caller's to
+    /// refuse ([`unsupported_delay`]); it is never shortened here.
     pub fn new(p: &Politeness, crawl_delay: Option<Duration>, global: Arc<Semaphore>) -> Limiter {
         let max_interval = p.max_crawl_delay;
         let rate_gap = if p.requests_per_sec.is_finite() && p.requests_per_sec > 0.0 {
@@ -50,17 +78,15 @@ impl Limiter {
         } else {
             max_interval
         };
-        let interval = rate_gap
-            .max(crawl_delay.unwrap_or(Duration::ZERO))
-            .min(max_interval);
+        let interval = rate_gap.max(crawl_delay.unwrap_or(Duration::ZERO));
         let now = Instant::now();
         Limiter {
             state: Mutex::new(State {
                 interval,
+                max_interval: max_interval.max(interval),
                 next_slot: now,
                 paused_until: now,
             }),
-            max_interval,
             rate_gap,
             site: Arc::new(Semaphore::new(p.per_site_connections.max(1) as usize)),
             global,
@@ -102,31 +128,27 @@ impl Limiter {
         }
     }
 
-    /// Reports a response. A 429 or 503 doubles the interval (up to the cap) and holds
-    /// back the next requests for `retry_after`, or two new intervals when the site
-    /// gave none.
+    /// Reports a response. A 429 or 503 doubles the interval (up to the cap, or the site's own
+    /// `Crawl-delay` when that is longer) and holds back the next requests for all of
+    /// `retry_after`, or two new intervals when the site gave none.
     pub fn on_response(&self, status: u16, retry_after: Option<Duration>) {
         if status != 429 && status != 503 {
             return;
         }
         let mut s = self.lock();
-        s.interval = s.interval.saturating_mul(2).min(self.max_interval);
-        let pause = retry_after
-            .unwrap_or_else(|| s.interval.saturating_mul(2))
-            .min(MAX_RETRY_AFTER);
+        s.interval = s.interval.saturating_mul(2).min(s.max_interval);
+        let pause = retry_after.unwrap_or_else(|| s.interval.saturating_mul(2));
         s.paused_until = s.paused_until.max(Instant::now() + pause);
     }
 
     /// Applies a `Crawl-delay` learned after creation (robots.txt is read through this
-    /// limiter). The gap becomes the slower of `1 / requests_per_sec` and `delay`, capped
-    /// as in [`Limiter::new`]; a longer gap from a 429/503 back-off is kept.
+    /// limiter). The gap becomes the slower of `1 / requests_per_sec` and `delay`, in full;
+    /// a longer gap from a 429/503 back-off is kept.
     pub fn set_crawl_delay(&self, delay: Option<Duration>) {
-        let base = self
-            .rate_gap
-            .max(delay.unwrap_or(Duration::ZERO))
-            .min(self.max_interval);
+        let base = self.rate_gap.max(delay.unwrap_or(Duration::ZERO));
         let mut s = self.lock();
         s.interval = s.interval.max(base);
+        s.max_interval = s.max_interval.max(base);
     }
 
     /// The current gap between requests.
@@ -141,7 +163,8 @@ impl Limiter {
 }
 
 /// Reads a `Retry-After` header: a number of seconds or an HTTP date. A date in the
-/// past gives zero. The result is not capped; see [`MAX_RETRY_AFTER`].
+/// past gives zero. The result is not capped: a crawl waits all of it, or stops (see
+/// [`MAX_RETRY_AFTER`]).
 pub fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     let value = value.trim();
     if let Ok(secs) = value.parse::<u64>() {

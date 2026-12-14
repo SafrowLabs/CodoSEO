@@ -104,9 +104,9 @@ async fn an_unverified_cloud_site_shows_the_steps_and_keeps_saved_settings_inact
         "Example: username <code>preview</code>",
         "Extra request headers",
         "x-vercel-protection-bypass",
-        "Ignore robots.txt",
+        "Our crawler always follows your robots.txt",
         "Crawl as",
-        "staging, not production",
+        "CodoSEObot on a phone",
     ] {
         assert!(part.contains(needle), "missing {needle:?}");
     }
@@ -126,7 +126,9 @@ async fn an_unverified_cloud_site_shows_the_steps_and_keeps_saved_settings_inact
     assert!(part.contains("Saved, not active yet"));
     assert!(part.contains(r#"value="preview""#), "the username is shown");
     assert!(part.contains("Leave empty to keep the saved one"));
-    assert!(part.contains(r#"value="googlebot_smartphone" selected"#));
+    // A retired choice sent by an old form is saved as the nearest CodoSEObot.
+    assert!(part.contains(r#"value="codoseobot_mobile" selected"#));
+    assert!(!part.contains("ignore_robots"), "no robots.txt switch");
 
     // Stored, sealed, and read back whole.
     let stored =
@@ -134,8 +136,7 @@ async fn an_unverified_cloud_site_shows_the_steps_and_keeps_saved_settings_inact
             .await
             .unwrap()
             .unwrap();
-    assert!(stored.ignore_robots);
-    assert_eq!(stored.user_agent, UserAgentChoice::GooglebotSmartphone);
+    assert_eq!(stored.user_agent, UserAgentChoice::CodoseobotMobile);
     let SavedCredentials::Readable(c) = stored.credentials else {
         panic!("credentials saved");
     };
@@ -403,7 +404,6 @@ async fn removing_and_keeping_saved_values() {
     let c: Credentials = stored.credentials.usable();
     assert_eq!(c.basic_auth.unwrap().password.expose(), PASSWORD);
     assert!(c.headers.is_empty());
-    assert!(!stored.ignore_robots);
 }
 
 #[tokio::test]
@@ -441,8 +441,7 @@ async fn another_account_gets_a_404_everywhere() {
             .await
             .unwrap()
             .unwrap();
-    assert!(stored.ignore_robots, "unchanged");
-    assert!(!stored.credentials.usable().is_empty());
+    assert!(!stored.credentials.usable().is_empty(), "unchanged");
 }
 
 #[tokio::test]

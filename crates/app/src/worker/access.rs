@@ -130,7 +130,8 @@ pub async fn for_crawl_with(
 fn wanted(stored: &SiteAccess) -> Access {
     Access {
         credentials: stored.credentials.usable(),
-        ignore_robots: stored.ignore_robots,
+        // The hosted service keeps to robots.txt on every request, whoever owns the site.
+        ignore_robots: false,
         user_agent: stored.user_agent.override_string(),
     }
 }

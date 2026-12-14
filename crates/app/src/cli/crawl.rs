@@ -9,7 +9,7 @@ use codoseo_core::access::{
     Access, BasicAuth, Credentials, CustomHeader, Secret, user_agent_problem,
 };
 use codoseo_core::audit::{AUDIT_FORMAT_VERSION, Audit};
-use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, CLI_USER_AGENT, CrawlConfig, CrawlLimits, Politeness};
 use codoseo_core::crawl_settings::{CrawlSettings, QueryParams};
 use codoseo_core::output::CrawlOutput;
 use codoseo_core::output::{Progress, StopReason};
@@ -238,7 +238,7 @@ impl CrawlArgs {
                 ..Politeness::default()
             },
             address_policy: AddressPolicy::AllowPrivate,
-            user_agent: USER_AGENT.to_owned(),
+            user_agent: CLI_USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
             settings: self.settings()?,
@@ -614,6 +614,6 @@ mod tests {
         assert_eq!(cfg.limits.max_pages, 12);
         assert_eq!(cfg.limits.max_duration, Duration::from_secs(30));
         assert_eq!(cfg.address_policy, AddressPolicy::AllowPrivate);
-        assert_eq!(cfg.user_agent, USER_AGENT);
+        assert_eq!(cfg.user_agent, CLI_USER_AGENT);
     }
 }

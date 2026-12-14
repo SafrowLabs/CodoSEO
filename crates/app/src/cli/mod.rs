@@ -129,6 +129,15 @@ enum Command {
 }
 
 pub async fn run(cli: Cli) -> Outcome {
+    // Who this process is on the wire. The server roles keep CodoSEObot from the hosted service
+    // and their own name from a self-hosted copy ([`web::install_bot_auth`]); every command run
+    // on someone's own machine is the command line tool, never CodoSEObot.
+    if !matches!(
+        cli.command,
+        Command::Worker(_) | Command::Web(_) | Command::All(_) | Command::RenderGateway(_)
+    ) {
+        codoseo_crawler::fetch::set_process_user_agent(codoseo_core::crawl::CLI_USER_AGENT);
+    }
     match cli.command {
         Command::Crawl(args) => crawl::run(*args).await,
         Command::Check(args) => check::run(args).await,

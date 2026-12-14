@@ -33,8 +33,9 @@ It follows these specifications:
   included), list checks and rechecks; the web app publishes the keys and signs the ownership
   checks it runs.
 - `BASE_URL` must be the public https address of the web app, without a username or password.
-  The directory lives at `BASE_URL` + `/.well-known/http-message-signatures-directory`, and that
-  URL is what each request names as its `Signature-Agent`. Self-hosted, a localhost or loopback
+  The directory lives at `BASE_URL` + `/.well-known/http-message-signatures-directory`, and each
+  request names `BASE_URL`'s origin (`https://codoseo.example`) as its `Signature-Agent`;
+  verifiers find the directory at that well-known path. Self-hosted, a localhost or loopback
   address (http included) is accepted for a local trial; in the cloud mode it is refused.
 - Unset, empty or only whitespace means signing is off, on that container.
 - A value that is not a valid key (a public key, a truncated paste, another key type, the same
@@ -54,7 +55,10 @@ It follows these specifications:
 
   The first two are info lines, the last an error line.
 - The command line tool's crawling commands (`codoseo crawl`, `codoseo probe`, the local MCP
-  server and so on) never sign. Only `codoseo bot-key check` reads the variable, to check it.
+  server and so on) never sign, and send `CodoSEO-CLI/1.0`, never CodoSEObot. Only
+  `codoseo bot-key check` reads the variable, to check it.
+- A self-hosted server (`CODOSEO_MODE=self_hosted`) sends `CodoSEO-SelfHosted/1.0`, which is never
+  signed: only the hosted service is CodoSEObot.
 
 ## Making a key
 
@@ -87,7 +91,7 @@ that writes newlines as `\n` is fine.
 
 ```text
 User-Agent: Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)
-Signature-Agent: "https://codoseo.example/.well-known/http-message-signatures-directory"
+Signature-Agent: "https://codoseo.example"
 Signature-Input: sig1=("@authority" "signature-agent");created=1767225600;keyid="poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U";alg="ed25519";expires=1767225660;nonce="…";tag="web-bot-auth"
 Signature: sig1=:…:
 ```
@@ -102,37 +106,31 @@ Signature: sig1=:…:
   dictionary (`sig1="https://…"`) and lets verifiers accept the string form; Cloudflare's Web
   Bot Auth documentation says its verifier fails on the dictionary form. The form is set in one
   function (`signature_agent_field` in `crates/crawler/src/botauth.rs`).
-- Only https requests are signed. A plain http request, including an http hop inside a redirect
-  chain, is sent without a signature: one sent in the clear could be copied on the way and
-  replayed for the minute it is valid.
+- Plain http requests are signed too, so every request sent as CodoSEObot carries a signature.
+  One sent in the clear could be copied on the way, but only for the minute it is valid and only
+  for the host it names.
 
 ## Which requests are signed
 
-Signed, when a key is set: every https request sent with CodoSEObot's own user agent, or one of
-the browser-like presets that end in `CodoSEObot/1.0 (+https://codoseo.com/bot)`. That covers the
-crawl (pages, robots.txt, sitemaps, link checks on other sites, `/llms.txt` and its links, the
-Markdown request), list checks, AI access rechecks, the instant audit, ownership checks and the
-rendered sample's raw fetch. Requests that carry a site owner's password or custom headers are
-signed as well: the signature covers only the host and `Signature-Agent`, never the credentials.
+Signed, when a key is set: every request sent with a CodoSEObot user agent, the desktop one or
+the phone one a site's owner may pick, over https or plain http. That covers the crawl (pages,
+robots.txt, sitemaps, link checks on other sites, `/llms.txt` and its links, the Markdown
+request), list checks, AI access rechecks, the instant audit, ownership checks and the rendered
+sample's raw fetch. Requests that carry a site owner's password or custom headers are signed as
+well: the signature covers only the host and `Signature-Agent`, never the credentials.
 
-Not signed:
+Not signed, and never sent as CodoSEObot:
 
-- **Search engine look-alikes.** The Googlebot, Googlebot smartphone and Bingbot presets that a
-  site's owner can pick for their own verified site. A signed request that claims another
-  operator's bot name could read as our verified bot impersonating theirs.
-- **The AI access probes**, including their CodoSEObot baseline. A probe compares responses to
-  requests that differ only in their user agent; signing some of them would change that. The
-  probes' own robots.txt fetch is signed.
-- **The headless browser's own requests** while it renders a page (scripts, styles, images).
-- **A request that already carries a `Signature`, `Signature-Input` or `Signature-Agent`
-  header** because a site's owner configured one as a custom header: theirs is sent as is.
-- **Plain http requests**, as above.
-- Anything the command line tool sends.
+- **The headless browser's requests** while it renders a page (the page, scripts, styles,
+  images): `CodoSEO-Render/1.0`.
+- **The command line tool and the local MCP server**: `CodoSEO-CLI/1.0`.
+- **A self-hosted server**: `CodoSEO-SelfHosted/1.0`. Its synthetic AI fetch checks (another bot's
+  user agent, compared with a baseline in its own name) run only there; the hosted service never
+  sends another bot's user agent.
 
-Several of these still carry the CodoSEObot name: the probe baseline, the headless browser's
-requests (its user agent ends in the CodoSEObot token) and the look-alike presets. So a site
-should not treat an unsigned CodoSEObot request as fake; the `/bot` page tells operators to allow
-CodoSEObot by name and use the signature as the stronger check for the requests that are signed.
+One exception keeps the CodoSEObot name unsigned: a request that already carries a `Signature`,
+`Signature-Input` or `Signature-Agent` header because a site's owner configured one as a custom
+header for their own site is sent with theirs as is.
 
 ## The key directory
 
@@ -142,7 +140,7 @@ no redirect:
 ```text
 HTTP/1.1 200 OK
 Content-Type: application/http-message-signatures-directory+json
-Cache-Control: public, max-age=86400, no-transform
+Cache-Control: no-store, no-transform
 Access-Control-Allow-Origin: *
 Content-Digest: sha-256=:…:
 Signature-Input: binding1=("@authority";req "content-digest");created=…;expires=…;keyid="…";tag="http-message-signatures-directory"
@@ -154,8 +152,9 @@ Signature: binding1=:…:
 - One signature per key (`binding1`, `binding2`, …), each over the host of `BASE_URL` and the
   `Content-Digest` of the body. The host is always `BASE_URL`'s, never the request's `Host`
   header, so the keys cannot be signed for another name by asking with a different `Host`.
-- The directory signatures are valid for 7 days, longer than the one day caches may keep the
-  response.
+- `no-store`: verifiers and caches never keep the directory, so a request is always checked
+  against the keys published now, and a removed key stops verifying at once.
+- The directory signatures are valid for 7 days.
 - `kid` is the same thumbprint as `keyid`. Only public values are in the body.
 - `no-transform` keeps proxies from compressing the body, which would no longer match its
   `Content-Digest`.
@@ -166,16 +165,17 @@ no challenge and no bot rule in front of it, since verifiers fetch it automatica
 
 ## Rotating the key
 
-Verifiers cache the directory for up to a day, and some (Cloudflare's verified bots programme
-among them) register the keys they accept, so a new key needs to be published before it signs.
+The directory is never cached, but some verifiers (Cloudflare's verified bots programme among
+them) register the keys they accept, so a new key needs to be published before it signs.
 
 1. Make a new key. Set the variable to `CURRENT,NEW` and deploy. Both keys are published; the
    current one still signs.
-2. Wait at least a day (`max-age`), and if your bot is registered with a verifier that keeps its
-   own list of keys, tell it about the new key first.
+2. If your bot is registered with a verifier that keeps its own list of keys, tell it about the
+   new key and wait until it accepts it.
 3. Set the variable to `NEW,CURRENT` and deploy. The new key signs; the old one stays published
    so requests signed just before the switch still verify.
-4. A day later, set it to `NEW` alone and deploy. The old key is gone from the directory.
+4. A few minutes later (longer than the one minute a signature lives), set it to `NEW` alone and
+   deploy. The old key is gone from the directory.
 
 If a key leaks, skip the waiting: set the variable to a fresh key alone, deploy, and tell the
 verifiers you are registered with.

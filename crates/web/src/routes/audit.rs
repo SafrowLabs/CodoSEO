@@ -649,6 +649,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
         StopReason::PageLimit => Some("page limit reached"),
         StopReason::TimeLimit => Some("time limit reached"),
         StopReason::SizeLimit => Some("stopped early: far more data per page than a normal site"),
+        StopReason::Blocked(_) => Some("stopped early: the site refused a request"),
         _ => None,
     });
     let mut meta = vec![format!("Crawl #{}", crawl.number)];
@@ -681,7 +682,14 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
 
     let seo_total = u32::try_from(crawl.checks_total.unwrap_or(0)).unwrap_or(0);
     let seo_passed = u32::try_from(crawl.checks_passed.unwrap_or(0)).unwrap_or(0);
-    let bots = ai.as_ref().map(|a| bots_table(&a.report, &a.intent));
+    let bots = ai.as_ref().map(|a| {
+        let mut t = bots_table(&a.report, &a.intent);
+        t.refused = stored.as_ref().and_then(|s| match &s.stop_reason {
+            StopReason::Blocked(why) => Some(why.clone()),
+            _ => None,
+        });
+        t
+    });
     let fixes = fix_list(FixInput {
         base: &base,
         demo,

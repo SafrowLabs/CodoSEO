@@ -41,11 +41,14 @@ fn creds() -> Credentials {
     }
 }
 
-/// A staging site: behind a password, and its robots.txt blocks every robot.
+/// A staging site: behind a password, and its robots.txt blocks every robot but CodoSEObot.
 async fn staging() -> TestSite {
     SiteBuilder::new()
         .basic_auth(USER, PASS)
-        .robots(200, "User-agent: *\nDisallow: /\n")
+        .robots(
+            200,
+            "User-agent: CodoSEObot\nAllow: /\n\nUser-agent: *\nDisallow: /\n",
+        )
         .html("/", "Home", &["/a"])
         .html("/a", "A", &[])
         .start()
@@ -72,14 +75,13 @@ async fn owned_site(db: &TestDb, start: &str) -> (uuid::Uuid, uuid::Uuid) {
     (account, site)
 }
 
-async fn save(db: &TestDb, account: uuid::Uuid, site: uuid::Uuid, ignore_robots: bool) {
+async fn save(db: &TestDb, account: uuid::Uuid, site: uuid::Uuid) {
     assert!(
         codoseo_store::site_access::save(
             &db.pool,
             &key(),
             account,
             site,
-            ignore_robots,
             UserAgentChoice::Codoseobot,
             &creds(),
         )
@@ -137,19 +139,18 @@ async fn crawl_once(
 }
 
 #[tokio::test]
-async fn self_hosted_crawls_use_the_saved_password_and_robots_choice() {
+async fn self_hosted_crawls_use_the_saved_password() {
     let db = TestDb::new().await;
     let server = staging().await;
     let (account, site) = owned_site(&db, server.url("/").as_str()).await;
-    save(&db, account, site, true).await;
+    save(&db, account, site).await;
 
     let (_, status, reason, summary) =
         crawl_once(&db, site, CrawlTrigger::Manual, &settings()).await;
     assert_eq!(status, "done", "{reason:?}");
     let summary = summary.unwrap();
     assert_eq!(summary["report_summary"]["pages"], 2);
-    // robots.txt was ignored for crawling, and the report still counts what it blocks.
-    assert_eq!(summary["report_summary"]["robots_ignored"], 2);
+    // In through its own CodoSEObot group, never past robots.txt.
     assert!(server.path_hits("/a") >= 1);
     // The settings never reach the stored summary.
     let text = summary.to_string();
@@ -161,7 +162,7 @@ async fn without_the_key_or_on_a_no_signup_audit_the_settings_never_apply() {
     let db = TestDb::new().await;
     let server = staging().await;
     let (account, site) = owned_site(&db, server.url("/").as_str()).await;
-    save(&db, account, site, true).await;
+    save(&db, account, site).await;
 
     // A worker that can't open the credentials meets the login wall (the 401 page is recorded,
     // so the crawl ends with its stop reason rather than failing).
@@ -191,7 +192,6 @@ async fn a_wrong_password_fails_the_crawl_with_a_plain_message() {
         &key(),
         account,
         site,
-        false,
         UserAgentChoice::Codoseobot,
         &wrong,
     )
@@ -213,7 +213,7 @@ async fn the_cloud_ignores_an_unverified_site_without_asking_it_anything() {
     let db = TestDb::new().await;
     let server = staging().await;
     let (account, site) = owned_site(&db, server.url("/").as_str()).await;
-    save(&db, account, site, true).await;
+    save(&db, account, site).await;
     let start = server.url("/");
 
     let access = for_crawl(&db.pool, Some(&key()), site, &start, AddressPolicy::Public).await;
@@ -229,7 +229,7 @@ async fn the_cloud_ignores_an_unverified_site_without_asking_it_anything() {
         AddressPolicy::AllowPrivate,
     )
     .await;
-    assert!(access.ignore_robots);
+    assert!(!access.ignore_robots, "robots.txt is never skipped");
     assert_eq!(access.credentials, creds());
 }
 
@@ -238,7 +238,7 @@ async fn a_verified_site_whose_check_cannot_finish_keeps_them_only_while_the_pro
     let db = TestDb::new().await;
     let server = staging().await;
     let (account, site) = owned_site(&db, server.url("/").as_str()).await;
-    save(&db, account, site, false).await;
+    save(&db, account, site).await;
     let start = server.url("/");
     // Verified a day ago. The cloud check can't reach a local address, so it can't finish.
     sqlx::query(
@@ -271,87 +271,27 @@ async fn a_verified_site_whose_check_cannot_finish_keeps_them_only_while_the_pro
     assert_eq!(server.hits(), 0, "the guard refused every check");
 }
 
-/// Switching "ignore robots.txt" on between two crawls: the changes the second crawl records
-/// and the alert jobs it queues.
+/// A robots.txt bypass saved before the hosted service dropped it is never applied.
 #[tokio::test]
-async fn switching_robots_off_measures_the_changes_and_alerts_it_causes() {
+async fn a_saved_robots_bypass_from_before_is_never_applied() {
     let db = TestDb::new().await;
     let server = SiteBuilder::new()
         .robots(200, "User-agent: *\nDisallow: /private/\n")
-        .html(
-            "/",
-            "Home",
-            &["/a", "/private/1", "/private/2", "/private/3"],
-        )
+        .html("/", "Home", &["/a", "/private/1"])
         .html("/a", "A", &[])
         .html("/private/1", "P1", &[])
-        .html("/private/2", "P2", &[])
-        // A staging page that also says noindex (common before launch).
-        .page(
-            "/private/3",
-            codoseo_testkit::Page::html(&codoseo_testkit::html_page("P3", &[]))
-                .header("x-robots-tag", "noindex"),
-        )
         .start()
         .await;
-    let (account, site) = owned_site(&db, server.url("/").as_str()).await;
-    let (first, status, _, _) = crawl_once(&db, site, CrawlTrigger::Manual, &settings()).await;
-    assert_eq!(status, "done");
-    assert_eq!(server.path_hits("/private/1"), 0);
-
-    codoseo_store::site_access::save(
-        &db.pool,
-        &key(),
-        account,
-        site,
-        true,
-        UserAgentChoice::Codoseobot,
-        &Credentials::default(),
-    )
-    .await
-    .unwrap();
-    let (second, status, _, _) = crawl_once(&db, site, CrawlTrigger::Manual, &settings()).await;
-    assert_eq!(status, "done");
-    assert!(server.path_hits("/private/1") >= 1);
-
-    let changes: Vec<(String, String)> = sqlx::query_as(
-        "SELECT kind::text, severity::text FROM changes WHERE crawl_id = $1 ORDER BY kind::text",
-    )
-    .bind(second)
-    .fetch_all(&db.pool)
-    .await
-    .unwrap();
-    let jobs: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM jobs WHERE kind = 'send_alert' AND payload->>'crawl_id' = $1",
-    )
-    .bind(second.to_string())
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    let first_changes: i64 = sqlx::query_scalar("SELECT count(*) FROM changes WHERE crawl_id = $1")
-        .bind(first)
-        .fetch_one(&db.pool)
+    let (_, site) = owned_site(&db, server.url("/").as_str()).await;
+    sqlx::query("INSERT INTO site_access (site_id, ignore_robots) VALUES ($1, true)")
+        .bind(site)
+        .execute(&db.pool)
         .await
         .unwrap();
-    eprintln!(
-        "first crawl: {first_changes} changes; second crawl: {} changes {changes:?}; send_alert jobs: {jobs}",
-        changes.len()
-    );
-    // What the owner caused by switching robots.txt off: the pages it disallows answer now
-    // (status 0 to 200, a description and an H1 where there were none): digest kinds. The one
-    // instant kind by default is became_noindex, for a key page that says noindex; every
-    // instant change of a crawl goes out as one grouped message per channel.
-    let instant: Vec<&str> = codoseo_store::alert_rules::DEFAULT_INSTANT
-        .iter()
-        .map(|k| k.slug())
-        .collect();
-    let routed: Vec<&str> = changes
-        .iter()
-        .map(|(k, _)| k.as_str())
-        .filter(|k| instant.contains(k))
-        .collect();
-    assert_eq!(routed, ["became_noindex"], "{changes:?}");
-    assert_eq!(jobs, 1, "one planning job for the crawl");
+    let (_, status, reason, _) = crawl_once(&db, site, CrawlTrigger::Manual, &settings()).await;
+    assert_eq!(status, "done", "{reason:?}");
+    assert!(server.path_hits("/a") >= 1);
+    assert_eq!(server.path_hits("/private/1"), 0);
 }
 
 /// The check before a crawl, run against local sites (proof required as in the cloud): a site
@@ -403,7 +343,6 @@ async fn the_check_before_a_crawl_drops_a_site_whose_proof_is_gone() {
             &key(),
             account,
             site,
-            true,
             UserAgentChoice::Codoseobot,
             &with_header,
         )
@@ -425,7 +364,7 @@ async fn the_check_before_a_crawl_drops_a_site_whose_proof_is_gone() {
                 .await
                 .unwrap();
         if token == "tok-present" {
-            assert!(access.ignore_robots && verified);
+            assert!(!access.ignore_robots && verified);
             assert!(
                 server
                     .logged()

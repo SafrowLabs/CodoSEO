@@ -2,7 +2,7 @@
 //! ([`codoseo_core::access`]), and the proof that the account controls it.
 //!
 //! - `POST /s/{site}/crawl-settings/access` saves the username and password, up to five request
-//!   headers, whether to ignore robots.txt, and the user agent. Saved passwords and header values
+//!   headers, and CodoSEObot on a computer or a phone. Saved passwords and header values
 //!   are never sent back to the browser: the form says they are saved, an empty field keeps them,
 //!   and a remove box drops them.
 //! - `POST /s/{site}/crawl-settings/verify` checks the site for its code now.
@@ -77,7 +77,6 @@ pub struct AccessView {
     pub auth_user: String,
     pub auth_saved: bool,
     pub headers: Vec<HeaderRow>,
-    pub ignore_robots: bool,
     pub agents: Vec<AgentOpt>,
     /// The saved credentials can't be opened (the server's key changed): enter them again.
     pub unreadable: bool,
@@ -99,7 +98,6 @@ type Sent<'a> = (&'a [(String, String)], &'a [SettingsError]);
 /// What the form sent, read against what is saved.
 struct Parsed {
     credentials: Credentials,
-    ignore_robots: bool,
     user_agent: UserAgentChoice,
     /// The names and username typed, to show the form again; never the secrets.
     user: String,
@@ -199,7 +197,6 @@ fn parse(fields: &[(String, String)], saved: &Credentials) -> Parsed {
     }
     Parsed {
         credentials,
-        ignore_robots: last(fields, "ignore_robots") == Some("on"),
         user_agent: last(fields, "user_agent")
             .and_then(UserAgentChoice::from_slug)
             .unwrap_or_default(),
@@ -300,13 +297,12 @@ fn build_view(
         (true, true, false) => ("Saved, not active yet", "warn"),
     };
     let token = v.token.clone().unwrap_or_default();
-    let (mut auth_user, mut ignore_robots, mut user_agent) = (
+    let (mut auth_user, mut user_agent) = (
         saved
             .basic_auth
             .as_ref()
             .map(|a| a.username.clone())
             .unwrap_or_default(),
-        stored.ignore_robots,
         stored.user_agent,
     );
     let mut names: Vec<String> = (0..MAX_HEADERS)
@@ -323,7 +319,6 @@ fn build_view(
         let p = parse(fields, &saved);
         auth_user = p.user;
         names = p.names;
-        ignore_robots = p.ignore_robots;
         user_agent = p.user_agent;
         for e in errors {
             match e.field {
@@ -367,7 +362,6 @@ fn build_view(
         auth_saved: saved.basic_auth.is_some(),
         auth_user,
         headers,
-        ignore_robots,
         agents: agents(user_agent),
         unreadable: matches!(stored.credentials, SavedCredentials::Unreadable),
         auth_errors,
@@ -397,7 +391,6 @@ pub(crate) async fn save(
         &state.access_key,
         user.id(),
         site.id,
-        p.ignore_robots,
         p.user_agent,
         &p.credentials,
     )
@@ -410,7 +403,6 @@ pub(crate) async fn save(
         site = %site.id,
         basic_auth = p.credentials.basic_auth.is_some(),
         headers = p.credentials.headers.len(),
-        ignore_robots = p.ignore_robots,
         user_agent = p.user_agent.slug(),
         "access settings saved"
     );
@@ -596,7 +588,6 @@ mod tests {
                 ("auth_pass", ""),
                 ("h0_name", "X-Bypass"),
                 ("h0_value", ""),
-                ("ignore_robots", "off"),
                 ("ignore_robots", "on"),
                 ("user_agent", "chrome_mobile"),
             ]),
@@ -604,8 +595,9 @@ mod tests {
         );
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(p.credentials, saved());
-        assert!(p.ignore_robots);
-        assert_eq!(p.user_agent, UserAgentChoice::ChromeMobile);
+        // A retired phone choice reads as CodoSEObot on a phone; a stray robots.txt box is
+        // ignored.
+        assert_eq!(p.user_agent, UserAgentChoice::CodoseobotMobile);
     }
 
     #[test]

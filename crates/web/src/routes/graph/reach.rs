@@ -75,6 +75,45 @@ pub struct ReachView {
     pub opted_out: Option<OptOutCard>,
     pub robots_href: String,
     pub access_href: String,
+    /// Under the flow: what it rests on.
+    pub footnote: &'static str,
+}
+
+/// What the flow rests on, under a reach graph with no fetch as AI bots (the hosted service).
+pub const FOOTNOTE: &str = "Based on your robots.txt and page directives. CodoSEO doesn't send \
+     requests as AI bots, so firewall or CDN rules that treat those bots differently aren't \
+     tested here.";
+
+/// The same, when a self-hosted copy fetched as the AI bots.
+pub const FOOTNOTE_SYNTHETIC: &str = "Based on your robots.txt and page directives, and on \
+     synthetic fetch checks: this server requested your pages with each bot's user agent from \
+     its own address. The real bots may be treated differently.";
+
+impl ReachView {
+    /// The CDN step from CodoSEObot's own crawl, when it ran no fetch as AI bots (the hosted
+    /// service never does): `refused` is what the site answered when it turned CodoSEObot away.
+    pub fn with_crawl_result(mut self, refused: Option<&str>) -> ReachView {
+        if self.svg.site.cdn_from_crawl {
+            let (cdn, note) = match refused {
+                Some(why) => (
+                    "CDN · refused our crawler".to_owned(),
+                    format!(
+                        "Your site refused our crawler ({why}). A firewall or CDN that turns a \
+                         known crawler away likely turns AI bots away too."
+                    ),
+                ),
+                None => (
+                    "CDN · let our crawler in".to_owned(),
+                    "Our crawler got your pages. Rules aimed at AI bots themselves aren't \
+                     tested."
+                        .to_owned(),
+                ),
+            };
+            self.svg.site.cdn = cdn;
+            self.svg.site.cdn_note = note;
+        }
+        self
+    }
 }
 
 pub struct BarPart {
@@ -122,6 +161,8 @@ pub struct SiteCard {
     pub cdn: String,
     /// The same at length, for the tooltip: `Cloudflare challenges some bots.`
     pub cdn_note: String,
+    /// No fetch as AI bots ran, so [`ReachView::with_crawl_result`] fills the CDN step.
+    pub cdn_from_crawl: bool,
 }
 
 pub struct GroupLabel {
@@ -175,12 +216,16 @@ async fn reach_page(
         Some(_) => match geo::latest_report(&state.pool, ctx.site.id).await? {
             Some(latest) => {
                 let intent = geo::get_intent(&state.pool, ctx.site.id).await?;
-                Some(Box::new(build(
-                    &ctx.site.domain,
-                    &ctx.base,
-                    &latest.report,
-                    &intent,
-                )))
+                let refused = ctx.latest.as_ref().and_then(|c| c.summary()).and_then(|s| {
+                    match s.stop_reason {
+                        codoseo_core::output::StopReason::Blocked(why) => Some(why),
+                        _ => None,
+                    }
+                });
+                Some(Box::new(
+                    build(&ctx.site.domain, &ctx.base, &latest.report, &intent)
+                        .with_crawl_result(refused.as_deref()),
+                ))
             }
             None => None,
         },
@@ -441,6 +486,7 @@ pub fn build(domain: &str, base: &str, report: &AccessReport, intent: &Intent) -
         h: SITE_H,
         name: short(domain, 20),
         robots: robots_words(report),
+        cdn_from_crawl: report.probes.is_none(),
         cdn,
         cdn_note,
     };
@@ -659,5 +705,10 @@ pub fn build(domain: &str, base: &str, report: &AccessReport, intent: &Intent) -
         opted_out,
         robots_href: format!("{base}/ai-access/robots"),
         access_href: format!("{base}/ai-access"),
+        footnote: if report.probes.is_some() {
+            FOOTNOTE_SYNTHETIC
+        } else {
+            FOOTNOTE
+        },
     }
 }

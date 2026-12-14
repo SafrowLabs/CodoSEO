@@ -40,9 +40,7 @@ use codoseo_crawler::fetch::{FetchAccess, FetchError, Fetcher, FetcherConfig};
 use codoseo_crawler::robots::{ROBOTS_AGENT, RobotsRules};
 use codoseo_notify::AccessKey;
 use codoseo_render::cdp::Cdp;
-use codoseo_render::renderer::{
-    RenderError, RenderOptions, SiteRequests, default_user_agent, render,
-};
+use codoseo_render::renderer::{RenderError, RenderOptions, SiteRequests, render};
 use codoseo_render::token::{Claims, ExtraPort, Keys};
 use codoseo_render::{Pair, compare};
 use codoseo_store::render::{self as store, ClaimedPage, PageOutcome, Tier};
@@ -672,7 +670,7 @@ async fn render_one(
             RobotsRules::from_response(*status, body.as_bytes(), ROBOTS_AGENT).ignoring(ignore)
         })
     };
-    if robots(site_access.ignore_robots).is_some_and(|r| !r.allowed(url.as_str())) {
+    if robots(false).is_some_and(|r| !r.allowed(url.as_str())) {
         return failed("robots.txt now disallows this page");
     }
 
@@ -682,7 +680,9 @@ async fn render_one(
         Err(_) => None,
     };
     let fetcher = Fetcher::new(FetcherConfig {
-        user_agent: default_user_agent(),
+        // The raw fetch is the crawler's own request, signed as CodoSEObot from the hosted
+        // service; only the headless browser has a name of its own.
+        user_agent: codoseo_crawler::fetch::process_user_agent().to_owned(),
         max_body_bytes: RAW_BYTES,
         access: fetch_access,
         request_timeout: RAW_TIMEOUT,
@@ -733,7 +733,7 @@ async fn render_one(
     };
     let (user, pass) = settings.keys.sign(&claims);
     let mut opts = RenderOptions::new(url.clone(), settings.proxy.clone(), user, pass);
-    opts.site = SiteRequests::new(&site_access, scope, robots(site_access.ignore_robots));
+    opts.site = SiteRequests::new(&site_access, scope, robots(false));
     let rendered = match render(cdp, &opts).await {
         Ok(r) => r,
         Err(e) => {

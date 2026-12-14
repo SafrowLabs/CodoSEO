@@ -237,7 +237,11 @@ async fn execute(
         .map_err(|e| format!("the incident's evidence does not read: {e}"))?;
     let plan_name = resolve_plan(pool, recheck.site_id).await?;
     let limits = limits_for(plan_name, &crawl_settings);
-    let probe_cap = settings.probes.probe_urls(plan_name, &limits);
+    // As for a crawl: the hosted service never sends another bot's user agent.
+    let probe_cap = match settings.policy {
+        AddressPolicy::Public => 0,
+        AddressPolicy::AllowPrivate => settings.probes.probe_urls(plan_name, &limits),
+    };
 
     let mut plan = plan(
         incident.kind,

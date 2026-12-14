@@ -27,9 +27,9 @@ fn longest_match_wins_and_allow_wins_ties() {
 }
 
 #[test]
-fn crawl_delay_is_capped_at_10_seconds() {
+fn crawl_delay_is_kept_in_full() {
     let slow = RobotsRules::parse(b"User-agent: *\nCrawl-delay: 30\n", AGENT);
-    assert_eq!(slow.crawl_delay(), Some(Duration::from_secs(10)));
+    assert_eq!(slow.crawl_delay(), Some(Duration::from_secs(30)));
     let fast = RobotsRules::parse(b"User-agent: *\nCrawl-delay: 0.5\n", AGENT);
     assert_eq!(fast.crawl_delay(), Some(Duration::from_millis(500)));
     assert_eq!(RobotsRules::parse(b"", AGENT).crawl_delay(), None);
@@ -142,8 +142,9 @@ fn hostile_rule_lists_stay_fast() {
 #[test]
 fn huge_or_odd_crawl_delays_do_not_panic() {
     for (value, want_ms) in [
-        ("1e30", Some(10_000)),
-        ("99999999999999999999999", Some(10_000)),
+        // Bounded at a day only so the conversion can't overflow; the crawl refuses it anyway.
+        ("1e30", Some(86_400_000)),
+        ("99999999999999999999999", Some(86_400_000)),
         ("2.5", Some(2_500)),
         ("inf", None),
         ("-5", None),
@@ -464,7 +465,7 @@ mod cross_check {
                 );
             }
             prop_assert_eq!(
-                old_delay.map(|s| s.min(10.0)),
+                old_delay.map(|s| s.min(86_400.0)),
                 rules.crawl_delay().map(|d| d.as_secs_f64())
             );
         }

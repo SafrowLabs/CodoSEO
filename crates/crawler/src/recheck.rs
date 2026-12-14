@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use codoseo_core::crawl::{AddressPolicy, Politeness, RobotsFile, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, Politeness, RobotsFile};
 use codoseo_core::output::{LlmsSkip, LlmsTxtFetch, MarkdownProbe};
 use codoseo_core::page::PageRecord;
 use tokio::sync::Semaphore;
@@ -20,7 +20,7 @@ use crate::crawl::inspected;
 use crate::fetch::{FetchError, Fetcher, FetcherConfig};
 use crate::llms::fetch_llms_txt;
 use crate::markdown::fetch_markdown;
-use crate::politeness::{Limiter, retry_after_of};
+use crate::politeness::{Limiter, retry_after_of, unsupported_delay};
 use crate::robots::fetch_robots;
 
 /// What one recheck fetches.
@@ -79,7 +79,7 @@ pub enum RecheckFetchError {
 /// as it failed.
 pub async fn recheck_fetch(cfg: RecheckFetch) -> Result<RecheckFetched, RecheckFetchError> {
     let fetcher = Fetcher::new(FetcherConfig {
-        user_agent: USER_AGENT.to_owned(),
+        user_agent: crate::fetch::process_user_agent().to_owned(),
         request_timeout: cfg.request_timeout,
         connect_timeout: cfg.request_timeout.min(Duration::from_secs(10)),
         ..FetcherConfig::new(cfg.address_policy)
@@ -104,6 +104,10 @@ pub async fn recheck_fetch(cfg: RecheckFetch) -> Result<RecheckFetched, RecheckF
     };
     limiter.on_response(robots.status, None);
     limiter.set_crawl_delay(rules.crawl_delay());
+    // A site asking for a longer Crawl-delay than we keep to, or one that refused robots.txt
+    // (401, 403, a challenge), gets no more requests.
+    let delay_refused = unsupported_delay(&cfg.politeness, rules.crawl_delay()).is_some();
+    let stopped = |f: &Fetcher| delay_refused || f.halt_for(&origin).is_some();
 
     let mut out = RecheckFetched {
         robots,
@@ -119,12 +123,12 @@ pub async fn recheck_fetch(cfg: RecheckFetch) -> Result<RecheckFetched, RecheckF
             out.robots_skipped.push(url.clone());
             continue;
         }
-        if Instant::now() >= cfg.deadline {
+        if Instant::now() >= cfg.deadline || stopped(&fetcher) {
             out.not_reached.push(url.clone());
             continue;
         }
         let _permit = limiter.acquire().await;
-        if Instant::now() >= cfg.deadline {
+        if Instant::now() >= cfg.deadline || stopped(&fetcher) {
             out.not_reached.push(url.clone());
             continue;
         }
@@ -136,10 +140,10 @@ pub async fn recheck_fetch(cfg: RecheckFetch) -> Result<RecheckFetched, RecheckF
         }
         out.pages.push(inspected(url, res));
     }
-    if cfg.llms {
+    if cfg.llms && !stopped(&fetcher) {
         out.llms = Some(fetch_llms_txt(&fetcher, &limiter, &origin, &rules, cfg.deadline).await);
     }
-    if cfg.markdown {
+    if cfg.markdown && !stopped(&fetcher) {
         out.markdown =
             Some(fetch_markdown(&fetcher, &limiter, &cfg.site, &rules, cfg.deadline).await);
     }

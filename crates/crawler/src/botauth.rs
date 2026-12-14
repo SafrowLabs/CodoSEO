@@ -5,7 +5,7 @@
 //! What is sent, per request and per redirect hop, when a signing key is configured:
 //!
 //! ```text
-//! Signature-Agent: "https://codoseo.example/.well-known/http-message-signatures-directory"
+//! Signature-Agent: "https://codoseo.example"
 //! Signature-Input: sig1=("@authority" "signature-agent");created=…;keyid="…";alg="ed25519";
 //!                  expires=…;nonce="…";tag="web-bot-auth"
 //! Signature: sig1=:…:
@@ -14,6 +14,8 @@
 //! - `@authority` is the host (and port, when it is not the default) of the URL being
 //!   requested, so each redirect hop is signed for the host it actually goes to.
 //! - `keyid` is the key's JWK SHA-256 thumbprint (RFC 7638, RFC 8037 appendix A.3).
+//! - `Signature-Agent` names the public origin; a verifier finds the key directory at
+//!   [`DIRECTORY_PATH`] on it.
 //! - `Signature-Agent` is the legacy single-string form. The newer dictionary form
 //!   (`sig1="https://…"`) is what the working group draft asks signers to send, but the largest
 //!   verifier rejects it today, and the draft lets verifiers accept the string form. Switching
@@ -52,12 +54,11 @@ pub const DIRECTORY_TAG: &str = "http-message-signatures-directory";
 /// How long a request signature stays valid. Verifiers recommend about a minute: long enough
 /// for a slow connection, short enough that a captured signature is soon useless.
 pub const SIGNATURE_LIFETIME: Duration = Duration::from_secs(60);
-/// How long the directory's own signatures stay valid. Longer than [`DIRECTORY_MAX_AGE`], so a
-/// cached copy never carries an expired proof.
+/// How long the directory's own signatures stay valid.
 pub const DIRECTORY_SIGNATURE_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// How long verifiers and caches may keep the directory, in seconds. It also bounds how long a
-/// key removed from the directory keeps verifying.
-pub const DIRECTORY_MAX_AGE: u64 = 24 * 60 * 60;
+/// The directory's `Cache-Control`: never stored, so a verifier always checks a request against
+/// the keys published now, and a removed key stops verifying at once.
+pub const DIRECTORY_CACHE_CONTROL: &str = "no-store";
 /// The most keys the variable may hold: the current one and a next (or previous) one, with room
 /// for an overlap.
 pub const MAX_KEYS: usize = 4;
@@ -163,21 +164,20 @@ pub fn thumbprint(x: &str) -> String {
 pub struct BotAuth {
     /// The first signs requests; all are published and sign the directory.
     keys: Vec<SigningKey>,
-    /// The key directory's URL: the `Signature-Agent`.
+    /// The public origin (`https://host`), sent as `Signature-Agent`.
+    agent_origin: String,
+    /// The key directory's URL: [`DIRECTORY_PATH`] on [`BotAuth::agent_origin`].
     directory_url: String,
     /// `@authority` of the directory's own signatures: the public address's, never the
     /// request's `Host`, so nobody can get our keys signed for another name.
     directory_authority: String,
-    /// Sign plain `http` requests too. Off: a signature sent in the clear could be read on the
-    /// way and replayed for a minute. Only tests against local http servers turn it on.
-    sign_plain_http: bool,
 }
 
 impl fmt::Debug for BotAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BotAuth")
             .field("keyids", &self.keyids())
-            .field("directory_url", &self.directory_url)
+            .field("agent_origin", &self.agent_origin)
             .finish()
     }
 }
@@ -250,22 +250,13 @@ impl BotAuth {
         directory.set_path(DIRECTORY_PATH);
         directory.set_query(None);
         directory.set_fragment(None);
+        let agent_origin = format!("{}://{authority}", base_url.scheme());
         Ok(BotAuth {
             keys,
+            agent_origin,
             directory_url: directory.to_string(),
             directory_authority: authority,
-            sign_plain_http: false,
         })
-    }
-
-    /// This signer, also signing plain `http` requests: for tests against local http servers
-    /// only. Real requests are signed over https alone. Compiled only into this crate's tests
-    /// and builds with the `test-util` feature, which only the crate's own dev-dependency turns
-    /// on, so no production build can call it.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn signing_plain_http_for_tests(mut self) -> BotAuth {
-        self.sign_plain_http = true;
-        self
     }
 
     /// The key that signs requests.
@@ -278,14 +269,20 @@ impl BotAuth {
         self.keys.iter().map(SigningKey::keyid).collect()
     }
 
-    /// The key directory's URL, sent as `Signature-Agent`.
+    /// The public origin, sent as `Signature-Agent`.
+    pub fn agent_origin(&self) -> &str {
+        &self.agent_origin
+    }
+
+    /// The key directory's URL: where a verifier finds the keys for [`BotAuth::agent_origin`].
     pub fn directory_url(&self) -> &str {
         &self.directory_url
     }
 
     /// The headers that sign a request to `url` at `now`, with a fresh random nonce. `None` for a
-    /// URL without a host (nothing to sign for) and for a plain `http` URL: a signature sent in
-    /// the clear could be copied on the way and replayed until it expires.
+    /// URL without a host (nothing to sign for). Plain `http` is signed too: every request sent
+    /// as CodoSEObot carries a signature, and one copied on the way is good for a minute, on
+    /// that host only.
     pub fn sign_request(&self, url: &Url, now: SystemTime) -> Option<SignedHeaders> {
         let mut nonce = [0u8; NONCE_BYTES];
         SystemRandom::new().fill(&mut nonce).ok()?;
@@ -294,12 +291,9 @@ impl BotAuth {
 
     /// [`BotAuth::sign_request`] with the time and nonce given, for tests and test vectors.
     pub fn sign_request_with(&self, url: &Url, created: u64, nonce: &str) -> Option<SignedHeaders> {
-        if url.scheme() != "https" && !self.sign_plain_http {
-            return None;
-        }
         let authority = authority(url)?;
         let key = self.signing_key();
-        let agent = signature_agent_field(&self.directory_url);
+        let agent = signature_agent_field(&self.agent_origin);
         let params = request_params(
             created,
             key.keyid(),
@@ -428,9 +422,9 @@ pub fn authority(url: &Url) -> Option<String> {
     })
 }
 
-/// The `Signature-Agent` field value: the directory URL as a structured-field string.
-pub fn signature_agent_field(directory_url: &str) -> String {
-    format!("\"{directory_url}\"")
+/// The `Signature-Agent` field value: the public origin as a structured-field string.
+pub fn signature_agent_field(origin: &str) -> String {
+    format!("\"{origin}\"")
 }
 
 /// The request signature's parameters, as the RFC 9421 serialization of the inner list.
@@ -489,16 +483,14 @@ fn unix(t: SystemTime) -> u64 {
 }
 
 /// Whether a request sent with this `User-Agent` goes out as CodoSEObot, and so is signed:
-/// CodoSEObot's own, and the browser-like presets that carry the CodoSEObot token (the rendered
-/// sample's raw fetch uses one). Not the presets that borrow a search engine's bot name, not
-/// another bot's user agent (the AI access probes), and not a user agent typed into the CLI.
+/// exactly the CodoSEObot user agents ([`UserAgentChoice`]). Never the command line's, a
+/// self-hosted copy's or the headless browser's own names, nor a user agent typed into the CLI.
 pub fn signs_user_agent(ua: &[u8]) -> bool {
     static SIGNED: OnceLock<Vec<String>> = OnceLock::new();
     SIGNED
         .get_or_init(|| {
             UserAgentChoice::ALL
                 .into_iter()
-                .filter(|c| c.goes_out_as_codoseobot())
                 .map(UserAgentChoice::user_agent)
                 .collect()
         })
@@ -709,6 +701,8 @@ mod tests {
             cloud.directory_url(),
             "https://codoseo.example/.well-known/http-message-signatures-directory"
         );
+        assert_eq!(cloud.agent_origin(), "https://codoseo.example");
+        assert_eq!(local.agent_origin(), "http://localhost:8080");
         let base = url("https://codoseo.example/");
         assert!(
             BotAuth::from_env_value(Some("  "), &base, false)
@@ -733,17 +727,8 @@ mod tests {
         let at = |u: &str| auth.sign_request(&Url::parse(u).unwrap(), SystemTime::now());
         assert!(at("https://example.com/").is_some());
         assert!(at("https://example.com:8443/a?b").is_some());
-        assert!(at("http://example.com/").is_none());
-        assert!(at("http://example.com:443/").is_none());
-        let tests = auth.signing_plain_http_for_tests();
-        assert!(
-            tests
-                .sign_request(
-                    &Url::parse("http://127.0.0.1:3000/").unwrap(),
-                    SystemTime::now()
-                )
-                .is_some()
-        );
+        assert!(at("http://example.com/").is_some());
+        assert!(at("http://127.0.0.1:3000/").is_some());
     }
 
     #[test]
@@ -772,19 +757,21 @@ mod tests {
 
     #[test]
     fn the_user_agents_that_sign() {
-        let ua = |c: UserAgentChoice| c.user_agent();
-        assert!(signs_user_agent(codoseo_core::crawl::USER_AGENT.as_bytes()));
-        assert!(signs_user_agent(
-            ua(UserAgentChoice::ChromeDesktop).as_bytes()
-        ));
-        assert!(signs_user_agent(
-            ua(UserAgentChoice::ChromeMobile).as_bytes()
-        ));
-        assert!(!signs_user_agent(ua(UserAgentChoice::Googlebot).as_bytes()));
-        assert!(!signs_user_agent(
-            ua(UserAgentChoice::GooglebotSmartphone).as_bytes()
-        ));
-        assert!(!signs_user_agent(ua(UserAgentChoice::Bingbot).as_bytes()));
+        use codoseo_core::crawl::{
+            CLI_USER_AGENT, RENDER_USER_AGENT, SELF_HOSTED_USER_AGENT, USER_AGENT,
+            USER_AGENT_MOBILE,
+        };
+        assert!(signs_user_agent(USER_AGENT.as_bytes()));
+        assert!(signs_user_agent(USER_AGENT_MOBILE.as_bytes()));
+        for choice in UserAgentChoice::ALL {
+            assert!(
+                signs_user_agent(choice.user_agent().as_bytes()),
+                "{choice:?}"
+            );
+        }
+        for other in [CLI_USER_AGENT, SELF_HOSTED_USER_AGENT, RENDER_USER_AGENT] {
+            assert!(!signs_user_agent(other.as_bytes()), "{other}");
+        }
         assert!(!signs_user_agent(b"Mozilla/5.0 (compatible; GPTBot/1.2)"));
         assert!(!signs_user_agent(b"my own crawler"));
     }

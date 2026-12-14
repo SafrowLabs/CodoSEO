@@ -38,6 +38,13 @@ pub fn warn_if_dev_secret_key() {
 /// can't be used is logged as an error with the reason, never the value.
 pub fn install_bot_auth(config: &Config) {
     codoseo_crawler::botauth::install(config.bot_auth.clone());
+    // CodoSEObot only from the hosted service; a self-hosted copy has a name of its own.
+    codoseo_crawler::fetch::set_process_user_agent(codoseo_core::crawl::server_user_agent(
+        match config.mode {
+            Mode::Cloud => codoseo_core::crawl::AddressPolicy::Public,
+            Mode::SelfHost => codoseo_core::crawl::AddressPolicy::AllowPrivate,
+        },
+    ));
     match bot_auth_status(config) {
         Ok(info) => tracing::info!("{info}"),
         Err(error) => tracing::error!("{error}"),

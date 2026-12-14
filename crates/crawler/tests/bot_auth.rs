@@ -4,9 +4,8 @@
 //! included) and verified with ring's verifier against the published public key.
 //!
 //! This file is its own test binary, so installing the process-wide signer affects nothing
-//! else. The fake sites are plain http, so the installed signer is the test variant that signs
-//! http too; `plain_http_is_never_signed_by_a_real_signer` checks the real one does not. The
-//! unsigned behaviour with no key is covered in `crawl.rs`.
+//! else. The fake sites are plain http, which is signed like https. The unsigned behaviour with
+//! no key is covered in `crawl.rs`.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,7 +29,8 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use ring::rand::SystemRandom;
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 
-const DIRECTORY: &str = "https://codoseo.example/.well-known/http-message-signatures-directory";
+/// What every signed request names as its `Signature-Agent`: the public origin.
+const AGENT_ORIGIN: &str = "https://codoseo.example";
 
 /// The installed signer's public key, raw.
 fn public_key() -> &'static [u8] {
@@ -48,9 +48,7 @@ fn public_key() -> &'static [u8] {
             false,
         )
         .unwrap()
-        .unwrap()
-        // The fake sites are plain http; real requests are signed over https only.
-        .signing_plain_http_for_tests();
+        .unwrap();
         assert!(botauth::install(Some(Arc::new(auth))));
         public
     })
@@ -75,7 +73,7 @@ fn assert_verifies(r: &LoggedRequest) {
     let agent = r
         .header("signature-agent")
         .unwrap_or_else(|| panic!("{what}: no agent"));
-    assert_eq!(agent, format!("\"{DIRECTORY}\""), "{what}");
+    assert_eq!(agent, format!("\"{AGENT_ORIGIN}\""), "{what}");
     let input = r
         .header("signature-input")
         .unwrap_or_else(|| panic!("{what}: no input"));
@@ -368,20 +366,9 @@ async fn presets_sign_only_when_they_go_out_as_codoseobot() {
         fetcher.fetch(&site.url("/")).await.unwrap();
         let r = site.logged().pop().unwrap();
         assert_eq!(r.header("user-agent"), Some(choice.user_agent().as_str()));
-        if choice.goes_out_as_codoseobot() {
-            assert_verifies(&r);
-        } else {
-            assert!(!is_signed(&r), "{choice:?} was signed");
-        }
+        // Every choice is CodoSEObot, so every one is signed.
+        assert_verifies(&r);
     }
-    // Googlebot, Googlebot smartphone and Bingbot stay unsigned.
-    assert_eq!(
-        UserAgentChoice::ALL
-            .iter()
-            .filter(|c| !c.goes_out_as_codoseobot())
-            .count(),
-        3
-    );
 }
 
 #[tokio::test]
@@ -437,7 +424,7 @@ async fn another_bots_user_agent_or_a_sites_own_signature_header_is_not_signed()
 }
 
 #[tokio::test]
-async fn plain_http_is_never_signed_by_a_real_signer() {
+async fn plain_http_is_signed_too() {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     let real = BotAuth::from_env_value(
         Some(&STANDARD.encode(pkcs8.as_ref())),
@@ -446,7 +433,7 @@ async fn plain_http_is_never_signed_by_a_real_signer() {
     )
     .unwrap()
     .unwrap();
-    // An http redirect chain: every hop is plain http, so none is signed.
+    // An http redirect chain: every hop is plain http, and each is signed for its own host.
     let target = SiteBuilder::new().html("/end", "End", &[]).start().await;
     let end = target.server.localhost_url("/end");
     let site = SiteBuilder::new()
@@ -462,6 +449,6 @@ async fn plain_http_is_never_signed_by_a_real_signer() {
         fetcher.fetch(&site.url("/start")).await.unwrap().status,
         200
     );
-    assert!(!is_signed(&site.logged()[0]));
-    assert!(!is_signed(&target.logged()[0]));
+    assert!(is_signed(&site.logged()[0]));
+    assert!(is_signed(&target.logged()[0]));
 }

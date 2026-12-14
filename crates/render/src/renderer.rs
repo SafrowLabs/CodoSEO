@@ -102,7 +102,12 @@ impl SiteRequests {
         SiteRequests {
             scope: Some(scope),
             headers,
-            user_agent: access.user_agent.clone(),
+            // A CodoSEObot user agent (the hosted app's phone choice) stays off the browser's
+            // requests: they can't be signed, so the browser keeps its own name.
+            user_agent: access
+                .user_agent
+                .clone()
+                .filter(|ua| !ua.contains(codoseo_core::crawl::BOT_NAME)),
             robots,
         }
     }
@@ -287,9 +292,12 @@ impl RenderOptions {
     }
 }
 
-/// Chrome's desktop user agent with our bot token.
+/// Chrome's desktop user agent with the renderer's own token ([`RENDER_USER_AGENT`]): never
+/// CodoSEObot, since the browser's requests are not signed.
+///
+/// [`RENDER_USER_AGENT`]: codoseo_core::crawl::RENDER_USER_AGENT
 pub fn default_user_agent() -> String {
-    codoseo_core::access::UserAgentChoice::ChromeDesktop.user_agent()
+    codoseo_core::crawl::RENDER_USER_AGENT.to_owned()
 }
 
 /// A rendered page.

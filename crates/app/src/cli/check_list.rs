@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 use codoseo_checks::Thresholds;
-use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, CLI_USER_AGENT, CrawlConfig, CrawlLimits, Politeness};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::list_check::{CSV_COLUMNS, ListResult, ListSummary, indexability_words};
 use codoseo_crawler::list::{
@@ -126,7 +126,7 @@ pub async fn run(args: CheckListArgs) -> Outcome {
             ..Politeness::default()
         },
         address_policy: AddressPolicy::AllowPrivate,
-        user_agent: USER_AGENT.to_owned(),
+        user_agent: CLI_USER_AGENT.to_owned(),
         site_signals: false,
         extra_seeds: Vec::new(),
         settings: CrawlSettings::default(),

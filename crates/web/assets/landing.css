@@ -243,6 +243,7 @@
 .q-graph.gv { --gv-h: clamp(420px, 62vh, 700px); }
 .q-graph .gv-title h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
 .q-reach .gx-canvas { padding: 0; }
+.q-reach .gx-foot { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .q-reach .gr-legend { padding-top: 0; }
 .q-reach-score { min-width: 200px; display: flex; flex-direction: column; }
 .q-reach .gr-svg { max-width: 920px; margin: 0 auto; }

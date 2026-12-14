@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
-use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
     BLOCKED_REASON_PREFIX, LivePhase, LiveProbe, StopReason, UNREACHABLE_REASON_PREFIX,
@@ -524,7 +524,7 @@ async fn run_one_crawl(
             .politeness(base_pace(pool, claimed.site_id, policy, quick).await),
         // The cloud refuses private and internal addresses; self-hosted behaves like the CLI.
         address_policy: policy,
-        user_agent: USER_AGENT.to_owned(),
+        user_agent: codoseo_crawler::fetch::process_user_agent().to_owned(),
         // Every crawl reads the site files AI products read (llms.txt, the Markdown version,
         // tdmrep): the no-signup audit has a GEO score too.
         site_signals: true,
@@ -631,7 +631,12 @@ async fn run_one_crawl(
     past_pages.store(true, Ordering::Relaxed);
     // The synthetic probes: a few important pages fetched as the AI bots, after a monitored crawl
     // only (never a quick audit or a failed crawl), unless the owner switched them off.
-    let probe_urls = settings.probes.probe_urls(plan, &limits);
+    // The hosted service (the one that refuses private addresses) never sends another bot's
+    // user agent; only a self-hosted copy runs the synthetic fetch checks.
+    let probe_urls = match policy {
+        AddressPolicy::Public => 0,
+        AddressPolicy::AllowPrivate => settings.probes.probe_urls(plan, &limits),
+    };
     let will_probe = claimed.trigger != CrawlTrigger::Quick
         && probe_urls > 0
         && crawl_result.as_ref().is_ok_and(|o| !o.pages.is_empty())
@@ -772,8 +777,13 @@ async fn run_one_crawl(
     drop(liveness);
 
     // The rendered JavaScript sample of the crawl's key pages, when the install has a browser
-    // (and never for a no-signup audit). Best effort: it never fails the crawl.
-    if settings.render.is_some() && claimed.trigger != CrawlTrigger::Quick {
+    // (and never for a no-signup audit). Best effort: it never fails the crawl. Never after the
+    // site refused the crawl (a 401, 403, challenge or long Retry-After): the headless browser
+    // is another user agent, and nothing is retried under another identity.
+    if settings.render.is_some()
+        && claimed.trigger != CrawlTrigger::Quick
+        && !matches!(out.stop, StopReason::Blocked(_))
+    {
         crate::worker::render::enqueue_sample(
             pool,
             claimed.id,

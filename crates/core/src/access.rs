@@ -4,11 +4,12 @@
 //! - [`BasicAuth`]: a username and password sent as HTTP basic auth.
 //! - [`CustomHeader`]: up to [`MAX_HEADERS`] request headers, such as a Cloudflare Access or
 //!   Vercel protection bypass token.
-//! - `ignore_robots`: fetch the pages robots.txt disallows. robots.txt is still read and
-//!   reported, so the audit keeps saying what it would block once the site is live.
+//! - `ignore_robots`: fetch the pages robots.txt disallows. The command line tool only: the
+//!   hosted service keeps to robots.txt on every request. robots.txt is still read and reported,
+//!   so the audit keeps saying what it would block once the site is live.
 //! - `user_agent`: what the crawler calls itself on the site's own hosts. The hosted app offers
-//!   only [`UserAgentChoice`] presets, each of which keeps a `CodoSEObot` token so the requests
-//!   stay traceable; the CLI may set any string.
+//!   only [`UserAgentChoice`]: CodoSEObot on a computer or on a phone; the CLI may set any
+//!   string.
 //!
 //! Every one of them reaches only the site's own hosts ([`AccessScope`]): the start host, its
 //! `www.` twin and, when the crawl settings take them in, the hosts below it. A redirect to any
@@ -23,7 +24,7 @@ use std::fmt;
 
 use url::{Host, Url};
 
-use crate::crawl::USER_AGENT;
+use crate::crawl::{USER_AGENT, USER_AGENT_MOBILE};
 use crate::crawl_settings::SettingsError;
 
 /// Most custom headers.
@@ -36,11 +37,6 @@ pub const MAX_HEADER_VALUE: usize = 2048;
 pub const MAX_AUTH_LEN: usize = 256;
 /// Longest user agent the CLI accepts.
 pub const MAX_USER_AGENT: usize = 512;
-
-/// What every preset user agent ends with, so a request can be traced back to us: the product
-/// token and the bot page, without a second `(compatible; …)` clause after the one a search
-/// engine preset already has.
-pub const BOT_TOKEN: &str = "CodoSEObot/1.0 (+https://codoseo.com/bot)";
 
 /// A credential: never printed by `Debug`, never serialized.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -214,96 +210,57 @@ impl Access {
     }
 }
 
-/// The user agents the hosted app offers. Each preset other than the default ends in
-/// [`BOT_TOKEN`].
+/// The user agents the hosted app offers: CodoSEObot, as a computer or as a phone. Both are
+/// CodoSEObot and both are signed. Earlier choices that borrowed a browser's or a search engine's
+/// name read as the nearest of the two ([`UserAgentChoice::from_slug`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum UserAgentChoice {
     #[default]
     Codoseobot,
-    ChromeDesktop,
-    ChromeMobile,
-    Googlebot,
-    GooglebotSmartphone,
-    Bingbot,
+    CodoseobotMobile,
 }
 
 impl UserAgentChoice {
-    pub const ALL: [UserAgentChoice; 6] = [
+    pub const ALL: [UserAgentChoice; 2] = [
         UserAgentChoice::Codoseobot,
-        UserAgentChoice::ChromeDesktop,
-        UserAgentChoice::ChromeMobile,
-        UserAgentChoice::Googlebot,
-        UserAgentChoice::GooglebotSmartphone,
-        UserAgentChoice::Bingbot,
+        UserAgentChoice::CodoseobotMobile,
     ];
 
     /// The stored name.
     pub fn slug(self) -> &'static str {
         match self {
             UserAgentChoice::Codoseobot => "codoseobot",
-            UserAgentChoice::ChromeDesktop => "chrome_desktop",
-            UserAgentChoice::ChromeMobile => "chrome_mobile",
-            UserAgentChoice::Googlebot => "googlebot",
-            UserAgentChoice::GooglebotSmartphone => "googlebot_smartphone",
-            UserAgentChoice::Bingbot => "bingbot",
+            UserAgentChoice::CodoseobotMobile => "codoseobot_mobile",
         }
     }
 
+    /// A stored name, the retired ones included: the phone-like ones read as
+    /// [`UserAgentChoice::CodoseobotMobile`], the others as CodoSEObot.
     pub fn from_slug(s: &str) -> Option<UserAgentChoice> {
-        UserAgentChoice::ALL.into_iter().find(|c| c.slug() == s)
+        match s {
+            "codoseobot" | "chrome_desktop" | "googlebot" | "bingbot" => {
+                Some(UserAgentChoice::Codoseobot)
+            }
+            "codoseobot_mobile" | "chrome_mobile" | "googlebot_smartphone" => {
+                Some(UserAgentChoice::CodoseobotMobile)
+            }
+            _ => None,
+        }
     }
 
     /// What the owner picks from.
     pub fn label(self) -> &'static str {
         match self {
-            UserAgentChoice::Codoseobot => "CodoSEObot (default)",
-            UserAgentChoice::ChromeDesktop => "Like Chrome on a computer",
-            UserAgentChoice::ChromeMobile => "Like Chrome on a phone",
-            UserAgentChoice::Googlebot => "Like Googlebot",
-            UserAgentChoice::GooglebotSmartphone => "Like Googlebot on a phone",
-            UserAgentChoice::Bingbot => "Like Bingbot",
+            UserAgentChoice::Codoseobot => "CodoSEObot on a computer (default)",
+            UserAgentChoice::CodoseobotMobile => "CodoSEObot on a phone",
         }
     }
 
     /// The `User-Agent` sent.
     pub fn user_agent(self) -> String {
-        let base = match self {
-            UserAgentChoice::Codoseobot => return USER_AGENT.to_owned(),
-            UserAgentChoice::ChromeDesktop => {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
-                 Chrome/131.0.0.0 Safari/537.36"
-            }
-            UserAgentChoice::ChromeMobile => {
-                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) \
-                 Chrome/131.0.0.0 Mobile Safari/537.36"
-            }
-            UserAgentChoice::Googlebot => {
-                "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
-            }
-            UserAgentChoice::GooglebotSmartphone => {
-                "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 \
-                 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; \
-                 Googlebot/2.1; +http://www.google.com/bot.html)"
-            }
-            UserAgentChoice::Bingbot => {
-                "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)"
-            }
-        };
-        format!("{base} {BOT_TOKEN}")
-    }
-
-    /// Whether requests with this user agent go out as CodoSEObot, and so carry its signature
-    /// when one is configured: CodoSEObot itself and the browser-like presets. The presets that
-    /// borrow a search engine's bot name are sent unsigned, so a signed request never claims to
-    /// be another operator's bot.
-    pub fn goes_out_as_codoseobot(self) -> bool {
         match self {
-            UserAgentChoice::Codoseobot
-            | UserAgentChoice::ChromeDesktop
-            | UserAgentChoice::ChromeMobile => true,
-            UserAgentChoice::Googlebot
-            | UserAgentChoice::GooglebotSmartphone
-            | UserAgentChoice::Bingbot => false,
+            UserAgentChoice::Codoseobot => USER_AGENT.to_owned(),
+            UserAgentChoice::CodoseobotMobile => USER_AGENT_MOBILE.to_owned(),
         }
     }
 
@@ -739,11 +696,21 @@ mod tests {
             assert!(user_agent_problem(&ua).is_none(), "{ua}");
         }
         assert_eq!(UserAgentChoice::Codoseobot.override_string(), None);
-        assert!(
-            UserAgentChoice::Googlebot
-                .user_agent()
-                .ends_with(" CodoSEObot/1.0 (+https://codoseo.com/bot)")
-        );
+        // The retired choices read as the nearest CodoSEObot.
+        for (slug, now) in [
+            ("chrome_desktop", UserAgentChoice::Codoseobot),
+            ("googlebot", UserAgentChoice::Codoseobot),
+            ("bingbot", UserAgentChoice::Codoseobot),
+            ("chrome_mobile", UserAgentChoice::CodoseobotMobile),
+            ("googlebot_smartphone", UserAgentChoice::CodoseobotMobile),
+        ] {
+            assert_eq!(UserAgentChoice::from_slug(slug), Some(now), "{slug}");
+        }
+        // No choice borrows another company's bot name.
+        for c in UserAgentChoice::ALL {
+            let ua = c.user_agent().to_ascii_lowercase();
+            assert!(!ua.contains("googlebot") && !ua.contains("bingbot"), "{ua}");
+        }
         assert_eq!(UserAgentChoice::from_slug("anything"), None);
     }
 }

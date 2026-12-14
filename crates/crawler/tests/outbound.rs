@@ -178,3 +178,40 @@ async fn a_host_that_refuses_connections_is_reported_with_no_status() {
     let t = broken(&out, "/x").expect("reported");
     assert_eq!((t.kind, t.status), (OutboundKind::Link, 0));
 }
+
+#[tokio::test]
+async fn another_sites_robots_txt_and_crawl_delay_are_kept() {
+    let other = SiteBuilder::new()
+        .robots(200, "User-agent: CodoSEObot\nDisallow: /secret\n")
+        .html("/open", "Open", &[])
+        .html("/secret", "Secret", &[])
+        .start()
+        .await;
+    let slow = SiteBuilder::new()
+        .robots(200, "User-agent: *\nCrawl-delay: 600\n")
+        .html("/page", "Page", &[])
+        .start()
+        .await;
+    let home = format!(
+        r#"<a href="{}">Open</a><a href="{}">Secret</a><a href="{}">Slow</a>"#,
+        other.url("/open"),
+        other.url("/secret"),
+        slow.url("/page"),
+    );
+    let site = SiteBuilder::new()
+        .page("/", Page::html(&home))
+        .start()
+        .await;
+    let out = crawl(cfg(site.url("/")), |_| {}).await.unwrap();
+    assert_eq!(other.path_hits("/robots.txt"), 1, "read once, first");
+    assert_eq!(other.path_hits("/open"), 1);
+    assert_eq!(other.path_hits("/secret"), 0, "its robots.txt disallows it");
+    assert_eq!(slow.path_hits("/robots.txt"), 1);
+    assert_eq!(
+        slow.path_hits("/page"),
+        0,
+        "a Crawl-delay past what we keep to"
+    );
+    assert_eq!(out.outbound.checked, 1);
+    assert_eq!(out.outbound.unchecked, 2);
+}

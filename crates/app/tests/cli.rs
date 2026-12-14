@@ -1065,8 +1065,8 @@ fn crawl_probes_only_when_asked() {
         seen.iter().all(|r| r
             .user_agent
             .as_deref()
-            .is_some_and(|ua| ua.contains("CodoSEObot"))),
-        "a plain crawl sends only CodoSEObot: {seen:?}"
+            .is_some_and(|ua| ua.contains("CodoSEO-CLI/1.0") && !ua.contains("CodoSEObot"))),
+        "a plain crawl sends only the CLI's own name, never CodoSEObot: {seen:?}"
     );
 
     let probed = run([
