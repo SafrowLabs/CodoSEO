@@ -174,6 +174,8 @@ pub struct Config {
     pub client_ip_header: String,
     /// Who may open `/admin` in the cloud: canonical emails from `ADMIN_EMAILS`.
     pub admin_emails: Vec<String>,
+    /// The landing page's "Listed on" directory badges (`LANDING_BADGES`); none when unset.
+    pub landing_badges: Vec<crate::badges::Badge>,
     /// Where RankOrg links go (`RANKORG_URL`).
     pub rankorg_url: Url,
     /// Billing through Dodo Payments; `None` in self-hosted mode or when keys are missing.
@@ -247,6 +249,7 @@ impl std::fmt::Debug for Config {
             .field("umami", &self.umami)
             .field("client_ip_header", &self.client_ip_header)
             .field("admin_emails", &self.admin_emails)
+            .field("landing_badges", &self.landing_badges.len())
             .field("rankorg_url", &self.rankorg_url.as_str())
             .field("billing", &self.billing)
             .field("mcp", &self.mcp)
@@ -386,6 +389,11 @@ impl Config {
             .filter(|e| !e.is_empty())
             .map(crate::auth::email::canonical)
             .collect();
+        let landing_badges = crate::badges::parse_list(&get("LANDING_BADGES").unwrap_or_default())
+            .map_err(|reason| ConfigError::Invalid {
+                name: "LANDING_BADGES",
+                reason,
+            })?;
         let rankorg_url =
             Url::parse(&get("RANKORG_URL").unwrap_or_else(|| "https://rankorg.com".to_owned()))
                 .map_err(|e| ConfigError::Invalid {
@@ -426,6 +434,7 @@ impl Config {
             client_ip_header: get("CLIENT_IP_HEADER")
                 .unwrap_or_else(|| "CF-Connecting-IP".to_owned()),
             admin_emails,
+            landing_badges,
             rankorg_url,
             billing,
             mcp,

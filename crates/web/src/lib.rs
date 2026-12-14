@@ -6,6 +6,7 @@ pub mod agent;
 pub mod ai_incident;
 pub mod assets;
 pub mod auth;
+pub mod badges;
 pub mod billing;
 pub mod config;
 pub mod crawl_policy;

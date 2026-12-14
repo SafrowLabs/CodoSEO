@@ -113,16 +113,25 @@ async fn self_hosted_installs_have_no_landing_comparison() {
 }
 
 #[tokio::test]
-async fn a_signed_in_visitor_sees_the_landing_with_a_way_into_the_app() {
+async fn a_signed_in_visitor_gets_the_same_landing_and_sign_in_takes_them_to_the_app() {
     let app = TestApp::with_config(cloud_config()).await;
     let (_, cookie) = app.login("ana@example.com").await;
-    let res = app.get("/", Some(&cookie)).await;
-    assert_eq!(res.status, StatusCode::OK);
+    // One page for everyone, so it can be cached whole.
+    let signed_out = app.get("/", None).await;
+    let signed_in = app.get("/", Some(&cookie)).await;
+    assert_eq!(signed_in.status, StatusCode::OK);
+    assert_eq!(signed_in.body, signed_out.body);
     assert!(
-        res.body
-            .contains(r#"<a class="ghost" href="/app">Open app</a>"#)
+        signed_in
+            .body
+            .contains(r#"<a class="ghost" href="/login">Sign in</a>"#)
     );
-    assert!(!res.body.contains(r#"href="/login""#), "{}", res.body);
+    assert!(!signed_in.body.contains("Open app"));
+
+    // "Sign in" while signed in goes straight on to the app.
+    let res = app.get("/login", Some(&cookie)).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), Some("/app"));
 
     // The app's home moved to `/app`: no site yet, so onboarding.
     let res = app.get("/app", Some(&cookie)).await;

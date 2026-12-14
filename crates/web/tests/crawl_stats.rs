@@ -1,6 +1,6 @@
 //! The public "pages crawled" counter: every finished crawl adds to it, free audits included; the
-//! cloud landing shows it and `/stats/pages-crawled` serves it live; the website count is stored
-//! but shown only on `/admin`.
+//! cloud landing shows it, read from the database at most once an hour; the website count is
+//! stored but shown only on `/admin`.
 
 mod support;
 
@@ -41,23 +41,15 @@ async fn finished_crawls_and_free_audits_count_on_the_cloud_landing() {
         (1203, 2, 1)
     );
 
-    // The landing shows the page total, formatted, and where to poll it.
+    // The landing shows the page total, formatted.
     let res = app.get("/", None).await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(
         res.body.contains(
-            r#"<b id="pages-crawled" class="mono" data-poll="/stats/pages-crawled">1,203</b><span>pages audited so far</span>"#
+            r#"<b id="pages-crawled" class="mono">1,203</b><span>pages audited so far</span>"#
         ),
         "{}",
         res.body
-    );
-    let res = app.get("/stats/pages-crawled", None).await;
-    assert_eq!(res.status, StatusCode::OK);
-    assert_eq!(res.header("cache-control"), Some("public, max-age=10"));
-    let json: serde_json::Value = serde_json::from_str(&res.body).unwrap();
-    assert_eq!(
-        json,
-        serde_json::json!({ "pages_crawled": 1203, "label": "1,203" })
     );
 
     // The website count is stored but not public: only the admin page shows it.
@@ -75,17 +67,22 @@ async fn finished_crawls_and_free_audits_count_on_the_cloud_landing() {
 async fn a_free_audit_on_its_own_counts() {
     let app = TestApp::with_config(cloud_config()).await;
     free_audit(&app, "solo.example", 5).await;
-    let res = app.get("/stats/pages-crawled", None).await;
-    let json: serde_json::Value = serde_json::from_str(&res.body).unwrap();
-    assert_eq!(json["pages_crawled"], 5);
+    assert!(
+        app.get("/", None)
+            .await
+            .body
+            .contains(r#"class="mono">5</b>"#)
+    );
 
-    // Within the cache's few seconds, landing traffic doesn't go back to the database.
+    // Within the cache's hour, landing traffic doesn't go back to the database.
     free_audit(&app, "other.example", 2).await;
     let stored = codoseo_store::stats::totals(app.pool()).await.unwrap();
     assert_eq!(stored.pages_crawled, 7);
-    let res = app.get("/stats/pages-crawled", None).await;
-    let json: serde_json::Value = serde_json::from_str(&res.body).unwrap();
-    assert_eq!(json["pages_crawled"], 5, "served from the cache");
+    let body = app.get("/", None).await.body;
+    assert!(
+        body.contains(r#"class="mono">5</b>"#),
+        "served from the cache"
+    );
 }
 
 #[tokio::test]
@@ -96,10 +93,6 @@ async fn self_hosted_has_no_public_counter() {
     app.finished_crawl(&site, vec![page("example.com", "/")], Vec::new())
         .await;
 
-    assert_eq!(
-        app.get("/stats/pages-crawled", None).await.status,
-        StatusCode::NOT_FOUND
-    );
     // Signed out, `/` is the sign-in page there, never the landing.
     let res = app.get("/", None).await;
     assert_eq!(res.status, StatusCode::SEE_OTHER);

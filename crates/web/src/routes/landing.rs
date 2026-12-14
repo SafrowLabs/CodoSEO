@@ -1,13 +1,11 @@
 //! The cloud landing page at `/`: the marketing page, with one URL box that starts a no-signup
 //! audit. Its numbers (checks per category, the plan limits, the size of the quick audit) come
 //! from the code, so the page can't promise something the app doesn't enforce. Its "pages
-//! crawled" counter is the stored running total (`codoseo_store::stats`), cached for a few
-//! seconds per process and refreshed by `home.js` from `/stats/pages-crawled`.
+//! crawled" counter is the stored running total (`codoseo_store::stats`), cached for an hour
+//! per process. The page is the same for every visitor, so it can be cached whole.
 
 use askama::Template;
-use axum::Json;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use codoseo_checks::accessibility::{SCORE_CHECKS, label, wcag};
 use codoseo_checks::{BASE_CHECKS, CHECKS, Category};
@@ -17,7 +15,6 @@ use crate::config::UmamiConfig;
 use crate::error::AppError;
 use crate::fmt;
 use crate::render::html;
-use crate::routes::quick::require_cloud;
 use crate::state::AppState;
 
 #[derive(Template)]
@@ -47,10 +44,10 @@ pub struct Landing {
     pub billing: bool,
     /// Every page crawled so far, `1,284,302`; `None` while the totals can't be read.
     pub pages_crawled: Option<String>,
-    /// The visitor is signed in: "Sign in" links become "Open app".
-    pub signed_in: bool,
     /// The checks behind the accessibility score: `(label, WCAG 2.2 criterion numbers)`.
     pub a11y_checks: Vec<(&'static str, String)>,
+    /// The "Listed on" directory badges (`LANDING_BADGES`); the row is left out when empty.
+    pub badges: Vec<crate::badges::Badge>,
 }
 
 pub struct CategoryView {
@@ -564,38 +561,20 @@ fn view(state: &AppState, url: &str, error: Option<String>, pages: Option<i64>) 
         pro_price: monthly_price(Plan::Pro).unwrap_or(0),
         billing: state.config.billing.is_some(),
         pages_crawled: pages.map(fmt::thousands),
-        signed_in: false,
         a11y_checks: a11y_checks(),
+        badges: state.config.landing_badges.clone(),
     }
 }
 
-/// The landing page; a signed-in visitor gets links into the app instead of sign-in ones.
-pub async fn page(state: &AppState, signed_in: bool) -> Result<Response, AppError> {
+/// The landing page: the same for every visitor (no session lookup), so it can be cached whole.
+/// "Sign in" takes a signed-in visitor straight on to the app.
+pub async fn page(state: &AppState) -> Result<Response, AppError> {
     let pages = state
         .crawl_stats
         .totals(&state.pool)
         .await
         .map(|t| t.pages_crawled);
-    let mut landing = view(state, "", None, pages);
-    landing.signed_in = signed_in;
-    Ok(html(&landing)?.into_response())
-}
-
-/// `/stats/pages-crawled` (cloud only): the landing counter's live number, polled by `home.js`.
-/// Served from the same cache as the page; only the page total, never the website count.
-pub async fn pages_crawled(State(state): State<AppState>) -> Result<Response, AppError> {
-    require_cloud(&state)?;
-    let Some(totals) = state.crawl_stats.totals(&state.pool).await else {
-        return Err(AppError::Unavailable);
-    };
-    Ok((
-        [(header::CACHE_CONTROL, "public, max-age=10")],
-        Json(serde_json::json!({
-            "pages_crawled": totals.pages_crawled,
-            "label": fmt::thousands(totals.pages_crawled),
-        })),
-    )
-        .into_response())
+    Ok(html(&view(state, "", None, pages))?.into_response())
 }
 
 /// The landing page again with a message under the box, for a submit we turned away.

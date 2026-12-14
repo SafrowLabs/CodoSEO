@@ -1,4 +1,4 @@
-//! The crawl totals behind the landing page's live "pages crawled" counter, cached in memory so
+//! The crawl totals behind the landing page's "pages audited" counter, cached in memory so
 //! landing traffic reads the database at most once every [`TTL`] per web process.
 
 use std::sync::Mutex;
@@ -8,7 +8,7 @@ use codoseo_store::stats::{self, CrawlTotals};
 use sqlx::PgPool;
 
 /// How long a read of the totals is served before the next one goes to the database.
-pub const TTL: Duration = Duration::from_secs(10);
+pub const TTL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
 pub struct StatsCache {
