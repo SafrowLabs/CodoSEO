@@ -152,8 +152,8 @@ async fn credentials_and_headers_reach_the_site_host_and_nothing_else() {
 
 #[tokio::test]
 async fn another_host_name_of_the_same_server_gets_nothing() {
-    // The same server reached as localhost is another host: a link there is checked without the
-    // credentials (and the protection answers it 401).
+    // The same server reached as localhost is another host: its robots.txt is read first, without
+    // the credentials, and the protection answers it 401, so the link itself is never requested.
     let site = SiteBuilder::new()
         .basic_auth(USER, PASS)
         .robots(200, "User-agent: *\nAllow: /\n")
@@ -172,13 +172,14 @@ async fn another_host_name_of_the_same_server_gets_nothing() {
         .await
         .unwrap();
     assert_eq!(out.stop, StopReason::Completed);
-    let via_localhost: Vec<LoggedRequest> = site
-        .logged()
-        .into_iter()
-        .filter(|r| r.path == "/via-localhost")
-        .collect();
-    assert_eq!(via_localhost.len(), 1, "the link was checked once");
-    assert!(!carries_access(&via_localhost[0]), "{:?}", via_localhost[0]);
+    let logged = site.logged();
+    assert!(
+        logged.iter().all(|r| r.path != "/via-localhost"),
+        "a host that refused robots.txt got nothing more: {logged:?}"
+    );
+    let robots: Vec<&LoggedRequest> = logged.iter().filter(|r| r.path == "/robots.txt").collect();
+    assert_eq!(robots.len(), 1, "{logged:?}");
+    assert!(!carries_access(robots[0]), "{:?}", robots[0]);
     assert!(
         site2
             .logged()

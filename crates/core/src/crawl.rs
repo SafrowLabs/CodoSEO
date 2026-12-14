@@ -17,6 +17,39 @@ pub const BOT_NAME: &str = "CodoSEObot";
 /// no difference.
 pub const USER_AGENT: &str = "Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)";
 
+/// CodoSEObot for an owner who asked for the mobile view of their site: a phone browser's user
+/// agent with the CodoSEObot token, signed like [`USER_AGENT`].
+pub const USER_AGENT_MOBILE: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; CodoSEObot/1.0; \
+     +https://codoseo.com/bot)";
+
+/// The command line tool and the local MCP server: someone running CodoSEO on their own machine.
+/// Never signed, and not CodoSEObot, so a site can tell it from the hosted service.
+pub const CLI_USER_AGENT: &str =
+    "Mozilla/5.0 (compatible; CodoSEO-CLI/1.0; +https://codoseo.com/bot#other-agents)";
+
+/// A self-hosted CodoSEO server: someone else's copy of the app, on their own machines. Never
+/// signed with CodoSEO's keys, and not CodoSEObot.
+pub const SELF_HOSTED_USER_AGENT: &str =
+    "Mozilla/5.0 (compatible; CodoSEO-SelfHosted/1.0; +https://codoseo.com/bot#other-agents)";
+
+/// The headless browser that renders a sample page: a desktop browser's user agent, because pages
+/// are drawn for browsers, with its own token. Its requests can't be signed, so it is never
+/// CodoSEObot.
+pub const RENDER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
+     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 CodoSEO-Render/1.0 \
+     (+https://codoseo.com/bot#other-agents)";
+
+/// What a server process sends as itself: CodoSEObot from the hosted service (the only one that
+/// refuses private addresses and holds CodoSEO's signing keys), [`SELF_HOSTED_USER_AGENT`] from
+/// anyone else's copy.
+pub fn server_user_agent(policy: AddressPolicy) -> &'static str {
+    match policy {
+        AddressPolicy::Public => USER_AGENT,
+        AddressPolicy::AllowPrivate => SELF_HOSTED_USER_AGENT,
+    }
+}
+
 /// The `From` header (RFC 9110 §10.1.2) on every synthetic AI fetch probe and its baseline, so a
 /// site owner who sees a bot's user agent from our address can reach us.
 pub const PROBE_FROM: &str = "hello@codoseo.com";
@@ -99,11 +132,13 @@ impl Default for CrawlLimits {
 pub struct Politeness {
     pub requests_per_sec: f32,
     pub per_site_connections: u32,
+    /// The longest `Crawl-delay` a crawl keeps to. The delay is always kept in full; a site
+    /// asking for more stops the crawl instead.
     pub max_crawl_delay: Duration,
     pub max_in_flight: u32,
     /// Errors in a row (no response, or a 5xx) that stop a crawl as unreachable.
     pub max_consecutive_failures: u32,
-    /// 401, 403 or 429 responses in a row that stop a crawl as blocked.
+    /// 429 responses in a row that stop a crawl as blocked. A single 401 or 403 stops it at once.
     #[serde(default = "default_max_blocked_responses")]
     pub max_blocked_responses: u32,
 }
@@ -117,7 +152,7 @@ impl Default for Politeness {
         Politeness {
             requests_per_sec: 5.0,
             per_site_connections: 2,
-            max_crawl_delay: Duration::from_secs(10),
+            max_crawl_delay: Duration::from_secs(60),
             max_in_flight: 64,
             max_consecutive_failures: 20,
             max_blocked_responses: default_max_blocked_responses(),
@@ -130,7 +165,7 @@ impl Politeness {
     /// for any domain, and, on the cloud, an account's site that isn't verified. It fetches more
     /// gently than a verified site's crawl (2 requests a second over one connection: about a
     /// minute for a free audit's 100 pages) and gives up sooner on a site that is down or
-    /// turning us away (5 errors or 4 refusals in a row). A robots.txt `Crawl-delay` still
+    /// turning us away (5 errors or 4 answers of 429 in a row; a 401 or 403 stops any crawl at once). A robots.txt `Crawl-delay` still
     /// slows it further.
     pub fn unproven() -> Politeness {
         Politeness {

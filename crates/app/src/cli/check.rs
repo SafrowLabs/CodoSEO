@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use codoseo_checks::{Thresholds, check_page_with, def, title_for};
-use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, CLI_USER_AGENT, CrawlConfig, CrawlLimits, Politeness};
 use codoseo_core::page::PageRecord;
 use codoseo_crawler::crawl::inspect_page;
 use url::Url;
@@ -38,7 +38,7 @@ pub async fn run(args: CheckArgs) -> Outcome {
         limits: CrawlLimits::default(),
         politeness: Politeness::default(),
         address_policy: AddressPolicy::AllowPrivate,
-        user_agent: USER_AGENT.to_owned(),
+        user_agent: CLI_USER_AGENT.to_owned(),
         site_signals: true,
         extra_seeds: Vec::new(),
         settings: Default::default(),

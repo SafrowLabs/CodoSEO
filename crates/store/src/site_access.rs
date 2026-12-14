@@ -1,5 +1,6 @@
-//! A site's access settings (basic auth, custom headers, robots.txt ignored for crawling, a user
-//! agent preset) and the proof that its account controls it.
+//! A site's access settings (basic auth, custom headers, CodoSEObot on a computer or a phone) and
+//! the proof that its account controls it. robots.txt is always kept: the `ignore_robots` column
+//! is no longer read, and every save writes it false.
 //!
 //! The credentials (username, password, header names and values) are one sealed value
 //! ([`AccessKey`], bound to the site ID) in `site_access.credentials_sealed`. They are opened only
@@ -65,7 +66,6 @@ impl SavedCredentials {
 /// A site's access settings and verification.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SiteAccess {
-    pub ignore_robots: bool,
     pub user_agent: UserAgentChoice,
     pub credentials: SavedCredentials,
     pub verification: Verification,
@@ -74,8 +74,7 @@ pub struct SiteAccess {
 impl SiteAccess {
     /// Nothing that would change a crawl is saved.
     pub fn is_empty(&self) -> bool {
-        !self.ignore_robots
-            && self.user_agent == UserAgentChoice::Codoseobot
+        self.user_agent == UserAgentChoice::Codoseobot
             && match &self.credentials {
                 SavedCredentials::None => true,
                 SavedCredentials::Readable(c) => c.is_empty(),
@@ -92,13 +91,12 @@ struct Row {
     verify_seen_at: Option<OffsetDateTime>,
     verify_checked_at: Option<OffsetDateTime>,
     verify_error: Option<String>,
-    ignore_robots: Option<bool>,
     user_agent: Option<String>,
     credentials_sealed: Option<Vec<u8>>,
 }
 
 const SELECT: &str = "SELECT s.verify_token, s.verified_at, s.verify_method, s.verify_seen_at, \
-            s.verify_checked_at, s.verify_error, a.ignore_robots, a.user_agent, \
+            s.verify_checked_at, s.verify_error, a.user_agent, \
             a.credentials_sealed \
      FROM sites s LEFT JOIN site_access a ON a.site_id = s.id";
 
@@ -112,7 +110,6 @@ fn from_row(key: &AccessKey, site_id: Uuid, r: Row) -> SiteAccess {
             .map_or(SavedCredentials::Unreadable, SavedCredentials::Readable),
     };
     SiteAccess {
-        ignore_robots: r.ignore_robots.unwrap_or(false),
         user_agent: r
             .user_agent
             .as_deref()
@@ -179,7 +176,6 @@ pub async fn save(
     key: &AccessKey,
     account_id: Uuid,
     site_id: Uuid,
-    ignore_robots: bool,
     user_agent: UserAgentChoice,
     credentials: &Credentials,
 ) -> Result<bool, sqlx::Error> {
@@ -187,14 +183,13 @@ pub async fn save(
         .then(|| key.seal(&credentials.to_sealed_json(), site_id.as_bytes()));
     let done = sqlx::query(
         "INSERT INTO site_access (site_id, ignore_robots, user_agent, credentials_sealed) \
-         SELECT id, $3, $4, $5 FROM sites WHERE id = $1 AND account_id = $2 \
-         ON CONFLICT (site_id) DO UPDATE SET ignore_robots = EXCLUDED.ignore_robots, \
+         SELECT id, false, $3, $4 FROM sites WHERE id = $1 AND account_id = $2 \
+         ON CONFLICT (site_id) DO UPDATE SET ignore_robots = false, \
            user_agent = EXCLUDED.user_agent, credentials_sealed = EXCLUDED.credentials_sealed, \
            updated_at = now()",
     )
     .bind(site_id)
     .bind(account_id)
-    .bind(ignore_robots)
     .bind(user_agent.slug())
     .bind(sealed)
     .execute(pool)

@@ -576,8 +576,9 @@ async fn ten_blocked_responses_stop_the_crawl() {
 async fn a_lower_blocked_limit_stops_the_crawl_sooner() {
     let links: Vec<String> = (0..30).map(|i| format!("/p/{i}")).collect();
     let site = SiteBuilder::new()
+        .robots(200, "User-agent: *\nAllow: /\n")
         .html("/", "Home", &refs(&links))
-        .every_path(Page::status(403, ""))
+        .every_path(Page::status(429, ""))
         .start()
         .await;
     let mut c = cfg(site.url("/"));
@@ -585,8 +586,59 @@ async fn a_lower_blocked_limit_stops_the_crawl_sooner() {
     c.politeness.per_site_connections = 1;
     let out = crawl(c, |_| {}).await.unwrap();
     assert_eq!(out.stop, StopReason::Blocked(BLOCKED_MSG.into()));
-    let refused = out.pages.iter().filter(|p| p.status == 403).count();
+    let refused = out.pages.iter().filter(|p| p.status == 429).count();
     assert!(refused <= 5, "{refused} refused pages recorded");
+}
+
+#[tokio::test]
+async fn a_single_403_stops_the_crawl_and_nothing_more_is_sent() {
+    let links: Vec<String> = (0..30).map(|i| format!("/p/{i}")).collect();
+    let site = SiteBuilder::new()
+        .robots(200, "User-agent: *\nAllow: /\n")
+        .html("/", "Home", &refs(&links))
+        .every_path(Page::status(403, ""))
+        .start()
+        .await;
+    let mut c = cfg(site.url("/"));
+    c.politeness.per_site_connections = 1;
+    let out = crawl(c, |_| {}).await.unwrap();
+    let StopReason::Blocked(why) = &out.stop else {
+        panic!("{:?}", out.stop)
+    };
+    assert!(why.starts_with("HTTP 403 at "), "{why}");
+    // The first 403 (a file read before the pages) ends it: no page past the home page is asked
+    // for, and nothing is sent after the refusal.
+    let logged = site.logged();
+    assert!(
+        logged.iter().all(|r| !r.path.starts_with("/p/")),
+        "{logged:?}"
+    );
+    let refused = url::Url::parse(why.trim_start_matches("HTTP 403 at ")).unwrap();
+    assert_eq!(
+        logged.last().map(|r| r.path.as_str()),
+        Some(refused.path()),
+        "{logged:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_crawl_delay_longer_than_we_keep_to_stops_before_any_page() {
+    let site = SiteBuilder::new()
+        .robots(200, "User-agent: *\nCrawl-delay: 120\nAllow: /\n")
+        .html("/", "Home", &["/a"])
+        .html("/a", "A", &[])
+        .start()
+        .await;
+    let out = crawl(cfg(site.url("/")), |_| {}).await.unwrap();
+    let StopReason::Blocked(why) = &out.stop else {
+        panic!("{:?}", out.stop)
+    };
+    assert!(why.contains("Crawl-delay of 120 s"), "{why}");
+    assert!(
+        site.logged().iter().all(|r| r.path != "/a"),
+        "{:?}",
+        site.requests()
+    );
 }
 
 #[tokio::test]

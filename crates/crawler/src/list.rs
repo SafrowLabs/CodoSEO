@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use codoseo_core::access::AccessScope;
-use codoseo_core::crawl::CrawlConfig;
+use codoseo_core::crawl::{CrawlConfig, Politeness};
 use codoseo_core::list_check::Ending;
 use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::url::normalize;
@@ -33,7 +33,7 @@ use url::Url;
 
 use crate::crawl::{CrawlError, fetcher_with, host_of};
 use crate::fetch::{FetchError, FetchResult, Fetcher, Hop};
-use crate::politeness::{Limiter, retry_after_of};
+use crate::politeness::{Limiter, retry_after_of, unsupported_delay};
 use crate::record;
 use crate::robots::{RobotsRules, fetch_robots};
 use crate::scope::SiteScope;
@@ -452,6 +452,7 @@ async fn run_list(
         consecutive_failures: 0,
         max_failures: cfg.politeness.max_consecutive_failures.max(1),
         max_blocked: cfg.politeness.max_blocked_responses.max(1),
+        politeness: cfg.politeness.clone(),
         stopped: None,
     };
     let cancelled = || hooks.cancel.is_some_and(|c| c.load(Ordering::Relaxed));
@@ -510,7 +511,7 @@ async fn run_list(
             Some((i, res)) = in_flight.next() => {
                 if Instant::now() >= deadline {
                     run.stopped = Some(TIME_LIMIT_NOTE);
-                } else if let Some(fetch) = run.on_result(&limiter, i, &urls[i], res, hooks.judge) {
+                } else if let Some(fetch) = run.on_result(fetcher, &limiter, i, &urls[i], res, hooks.judge) {
                     run.settle(i, fetch);
                     progress(&run);
                 } else {
@@ -573,10 +574,11 @@ struct ListState {
     blocked_streak: u32,
     consecutive_failures: u32,
     max_failures: u32,
-    /// `Politeness::max_blocked_responses`: this many 401/403/429 responses in a row stop the
-    /// check.
+    /// `Politeness::max_blocked_responses`: this many 429 responses in a row stop the check.
     max_blocked: u32,
     stopped: Option<&'static str>,
+    /// The check's pacing settings: a host asking for a longer `Crawl-delay` is not checked.
+    politeness: Politeness,
 }
 
 impl ListState {
@@ -625,7 +627,18 @@ impl ListState {
                     file.status
                 ))
             }
-            Ok(Ok((rules, _))) => HostRobots::Rules(Arc::new(rules.ignoring(ignore))),
+            Ok(Ok((_, file))) if matches!(file.status, 401 | 403) => HostRobots::Failed(format!(
+                "robots.txt answered HTTP {}, so nothing on this host is requested",
+                file.status
+            )),
+            Ok(Err(FetchError::Halted(h))) => HostRobots::Failed(format!(
+                "Not requested: robots.txt was refused ({})",
+                h.describe()
+            )),
+            Ok(Ok((rules, _))) => match unsupported_delay(&self.politeness, rules.crawl_delay()) {
+                Some(msg) => HostRobots::Failed(msg),
+                None => HostRobots::Rules(Arc::new(rules.ignoring(ignore))),
+            },
             Ok(Err(FetchError::Blocked(_))) => {
                 HostRobots::Failed("The address is not allowed".to_owned())
             }
@@ -643,6 +656,7 @@ impl ListState {
     /// for a first 429 or 503, which is tried once more.
     fn on_result(
         &mut self,
+        fetcher: &Fetcher,
         limiter: &Limiter,
         i: usize,
         url: &Url,
@@ -651,7 +665,9 @@ impl ListState {
     ) -> Option<ListFetch> {
         match &res {
             Ok(r) => {
-                if matches!(r.status, 401 | 403 | 429) {
+                // A 401 or 403 stops requests to that host at once (the fetcher sends it nothing
+                // more); a run of 429s stops the whole check.
+                if r.status == 429 {
                     self.blocked_streak += 1;
                 } else {
                     self.blocked_streak = 0;
@@ -662,7 +678,10 @@ impl ListState {
                     self.consecutive_failures = 0;
                 }
                 limiter.on_response(r.status, retry_after_of(&r.headers));
-                if matches!(r.status, 429 | 503) && self.retried.insert(i) {
+                if matches!(r.status, 429 | 503)
+                    && fetcher.halt_for(&r.final_url).is_none()
+                    && self.retried.insert(i)
+                {
                     self.check_stops();
                     return None;
                 }
@@ -737,6 +756,11 @@ fn fetched(
                     Ending::Failed,
                     Vec::new(),
                     "The address, or one it redirects to, is not allowed",
+                ),
+                FetchError::Halted(_) => (
+                    Ending::Failed,
+                    Vec::new(),
+                    "Not requested: the site refused an earlier request",
                 ),
                 FetchError::InvalidRedirect { .. } => (
                     Ending::Failed,

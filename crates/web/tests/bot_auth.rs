@@ -35,10 +35,7 @@ fn verify_directory(headers: &axum::http::HeaderMap, body: &str, authority: &str
         header("content-type"),
         "application/http-message-signatures-directory+json"
     );
-    assert_eq!(
-        header("cache-control"),
-        "public, max-age=86400, no-transform"
-    );
+    assert_eq!(header("cache-control"), "no-store, no-transform");
     assert_eq!(header("access-control-allow-origin"), "*");
     assert!(headers.get("set-cookie").is_none());
     let digest = header("content-digest");
@@ -146,22 +143,22 @@ async fn the_directory_publishes_the_key_with_its_own_signature() {
     assert!(!page.body.contains("CodoSEObot's requests are not signed."));
     // The list of signed requests is complete.
     assert!(page.body.contains("list checks, AI access rechecks"));
-    // With signing on, the access facts include the signature.
-    assert!(page.body.contains("and, over https, its own signature"));
-    assert!(
-        page.body
-            .contains("no one else can send a request signed as CodoSEObot")
-    );
-    // Every unsigned request that carries the name is listed, and unsigned is not called fake.
+    // Every CodoSEObot request is signed, under the origin, against a never-cached key set.
     for needle in [
-        "Only requests over https are signed",
-        "the AI access check's comparison request as CodoSEObot",
-        "the requests the headless browser makes while it renders a page",
-        "the search engine look-alikes",
-        "Don't treat every unsigned CodoSEObot request as fake",
+        "and signs every request with Web Bot Auth",
+        "no one else can send a request signed as CodoSEObot",
+        r#"Signature-Agent: "https://codoseo.com""#,
+        "every request with a CodoSEObot user agent, whether over https or plain http",
+        "<code>Cache-Control: no-store</code>",
+        "carries no valid signature is not from CodoSEO",
     ] {
         assert!(page.body.contains(needle), "{needle}");
     }
+    assert!(
+        !page
+            .body
+            .contains("Don't treat every unsigned CodoSEObot request as fake")
+    );
     // HEAD answers too, for verifiers that check before fetching.
     let head = app
         .send(

@@ -163,8 +163,14 @@ async fn the_access_settings_get_the_check_into_a_protected_site() {
         .html("/a", "A", &[])
         .start()
         .await;
+    // Without them robots.txt answers 401: the host refused us, so the page is never asked for.
     let out = run(&cfg(site.url("/")), &site, &["/a"]).await;
-    assert_eq!(out.fetches[0].ending, Ending::Answered { status: 401 });
+    assert_eq!(out.fetches[0].ending, Ending::Failed);
+    assert!(
+        site.logged().iter().all(|r| r.path != "/a"),
+        "{:?}",
+        site.requests()
+    );
 
     let mut with_auth = cfg(site.url("/"));
     with_auth.access = Access {
@@ -408,7 +414,7 @@ async fn access_settings_stay_on_the_sites_own_host_and_scheme() {
         .html("/own", "Own", &[])
         .start()
         .await;
-    let preset = UserAgentChoice::Googlebot.user_agent();
+    let preset = UserAgentChoice::CodoseobotMobile.user_agent();
     let access = Access {
         credentials: Credentials {
             basic_auth: Some(BasicAuth {

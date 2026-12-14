@@ -14,7 +14,7 @@ CodoSEO is a fast, polite, open-source SEO crawler and site auditor written in R
 - **A web app** with scheduled crawls, a URL explorer, change tracking and email, Slack, Discord and webhook alerts. Self-host it with Docker, or use the hosted version at [codoseo.com](https://codoseo.com).
 - **A REST API and a hosted MCP server** at codoseo.com for your monitored sites: read health and AI access, queue a crawl, and fix, recheck, snooze or accept AI access incidents.
 
-It also watches **AI access**: whether OpenAI, Anthropic, Google, Perplexity and the other AI crawlers can reach your site, and whether your pages' own controls keep them out of AI answers. A synthetic fetch check requests a few pages with the AI bots' documented user agents to catch a CDN or firewall that turns them away. It also checks that your important pages' content is in their HTML as served, since GPTBot, ClaudeBot and PerplexityBot don't run JavaScript (Vercel and MERJ, 2024), and reports on your `/llms.txt` (informational, never scored). Every finding says how to fix it (a robots.txt snippet, a ticket or a coding-agent prompt to copy), can be rechecked without a crawl: a fix seen by a recheck is verified after the operator's wait (documented where they publish it), and a crawl that no longer sees the problem resolves it directly; incidents can be snoozed or accepted and exported as CSV or JSON. See [docs/ai-access.md](docs/ai-access.md).
+It also watches **AI access**: whether OpenAI, Anthropic, Google, Perplexity and the other AI crawlers can reach your site, and whether your pages' own controls keep them out of AI answers. The hosted service judges this from robots.txt and page directives alone and never sends another bot's user agent; a self-hosted install or the CLI can also run a synthetic fetch check that requests a few pages with the AI bots' documented user agents, to catch a CDN or firewall that turns them away. It also checks that your important pages' content is in their HTML as served, since GPTBot, ClaudeBot and PerplexityBot don't run JavaScript (Vercel and MERJ, 2024), and reports on your `/llms.txt` (informational, never scored). Every finding says how to fix it (a robots.txt snippet, a ticket or a coding-agent prompt to copy), can be rechecked without a crawl: a fix seen by a recheck is verified after the operator's wait (documented where they publish it), and a crawl that no longer sees the problem resolves it directly; incidents can be snoozed or accepted and exported as CSV or JSON. See [docs/ai-access.md](docs/ai-access.md).
 
 
 <p align="center">
@@ -37,7 +37,7 @@ It also watches **AI access**: whether OpenAI, Anthropic, Google, Perplexity and
   </tr>
 </table>
 
-It respects `robots.txt` and `Crawl-delay`, backs off on `429` and `503`, and ships as one static binary. AGPL-3.0.
+It respects `robots.txt` and the full `Crawl-delay`, stops on a `401`, `403` or bot challenge, waits out `Retry-After`, and ships as one static binary. AGPL-3.0.
 
 CodoSEO is built by SafrowLabs, the team behind RankOrg.
 
@@ -153,7 +153,7 @@ codoseo diff baseline.json audit.json
 | `--basic-auth USER:PASS` | none | HTTP basic auth for a site behind a password (a staging site, say). Sent only to the start host, its `www.` twin and, with `--subdomains`, the hosts below it; never to another site, never across a redirect to another host, never over plain `http` when the start address is `https`. Set `CODOSEO_BASIC_AUTH=USER:PASS` instead to keep it out of your shell history |
 | `--header 'Name: value'` | none | A request header for the site, such as a preview bypass token (`x-vercel-protection-bypass: ...`); repeatable, up to 5. Sent where `--basic-auth` is. `Host`, `Authorization`, `User-Agent`, `Proxy-*`, `Sec-*` and other framing headers are refused |
 | `--ignore-robots` | off | Fetch the pages robots.txt disallows (a staging site that blocks every robot). robots.txt is still read, and the report still lists every page it would block (`blocked_by_robots`, `robots_blocks_site`) so you know what to change before launch |
-| `--user-agent STRING` | CodoSEObot | The user agent sent to the site's own hosts; link checks on other sites keep CodoSEObot |
+| `--user-agent STRING` | CodoSEO-CLI | The user agent sent to the site's own hosts; link checks on other sites keep CodoSEO-CLI |
 | `--format table\|json\|md\|csv\|sarif\|github` | table | Output format (`sarif`: SARIF 2.1.0 for code scanning; `github`: GitHub Actions annotations) |
 | `-o FILE` | — | Write output to a file |
 | `--save FILE` | — | Also write the report to FILE in the format its extension names (`.json`, `.sarif`, `.md`, `.csv`, `.txt`); repeatable |
@@ -540,16 +540,17 @@ The score is 0–100 and reads only the SEO checks: the 115 standard ones and th
 
 ## Crawler behaviour
 
-CodoSEO identifies itself as `Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)` (before December 2026 it sent `CodoSEObot/0.1 (+https://codoseo.com/bot)`; robots.txt groups and rules that match on `CodoSEObot` cover both). It:
+The hosted service crawls as CodoSEObot: `Mozilla/5.0 (compatible; CodoSEObot/1.0; +https://codoseo.com/bot)`, or its phone variant when a site's owner picks it (before December 2026 it sent `CodoSEObot/0.1 (+https://codoseo.com/bot)`; robots.txt groups and rules that match on `CodoSEObot` cover every one). The CLI and the local MCP server send `CodoSEO-CLI/1.0`, a self-hosted server `CodoSEO-SelfHosted/1.0` and the rendered sample's headless browser `CodoSEO-Render/1.0`: never CodoSEObot, never signed. Every one of them reads the `CodoSEObot` group of robots.txt. It:
 
-- Fetches and obeys `robots.txt` before starting the crawl (unless you pass `--ignore-robots` for a site you own; the hosted app offers the same only on a site you have verified)
-- Respects the `Crawl-delay` directive
-- Slows down automatically on `429 Too Many Requests` and `503 Service Unavailable`
+- Fetches and obeys `robots.txt` before starting the crawl, and before a link check on another site (only the CLI's `--ignore-robots`, for a site you own, skips it; the hosted service never does)
+- Keeps to the whole `Crawl-delay`; a site asking for more than 60 seconds is not crawled rather than crawled faster
+- Stops at the first `401`, `403` or bot challenge, and sends that host nothing more in that run, under any user agent
+- Waits out the whole `Retry-After` on `429` and `503` (stopping when it asks for more than 60 seconds), and slows down
 - Refuses to crawl private/internal IP ranges (SSRF protection)
 - Caps HTML bodies at 5 MB and does not download non-HTML resources
 - Writes crawl progress to stderr, only when stderr is a terminal
 
-The hosted service also signs its requests with [Web Bot Auth](docs/web-bot-auth.md) so sites can verify them; the CLI never signs, and a self-hosted install signs only with a key its operator sets up.
+The hosted service also signs every CodoSEObot request with [Web Bot Auth](docs/web-bot-auth.md) so sites can verify them; the CLI and self-hosted servers send their own names and never sign as CodoSEObot.
 
 ---
 

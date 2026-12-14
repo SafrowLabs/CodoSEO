@@ -165,15 +165,40 @@ async fn robots_503_means_unreachable() {
 }
 
 #[tokio::test]
-async fn a_challenge_site_is_blocked_within_ten_requests() {
+async fn a_challenge_site_is_stopped_at_its_first_answer() {
     let site = SiteBuilder::new()
         .every_path(Page::status(403, "<title>Just a moment...</title>"))
         .start()
         .await;
     let p = preflight(site.url("/")).await;
-    assert_eq!(p.stop, Some(StopReason::Blocked(BLOCKED_MSG.into())));
-    assert!(site.hits() <= 10, "{} requests", site.hits());
-    assert_eq!(ok_status(&p), 403);
+    // The start page answered 403: the crawl stops there, with nothing more sent.
+    let Some(StopReason::Blocked(why)) = &p.stop else {
+        panic!("{:?}", p.stop)
+    };
+    assert_eq!(why, &format!("HTTP 403 at {}", site.url("/")));
+    assert_eq!(site.hits(), 2, "robots.txt and the start page");
+}
+
+#[tokio::test]
+async fn a_challenge_page_served_with_200_stops_the_crawl() {
+    let site = SiteBuilder::new()
+        .robots(200, "User-agent: *\nAllow: /\n")
+        .page(
+            "/",
+            Page::status(
+                200,
+                "<html><head><title>Just a moment...</title></head><body>cf-chl</body></html>",
+            )
+            .header("cf-mitigated", "challenge")
+            .header("content-type", "text/html"),
+        )
+        .start()
+        .await;
+    let p = preflight(site.url("/")).await;
+    let Some(StopReason::Blocked(why)) = &p.stop else {
+        panic!("{:?}", p.stop)
+    };
+    assert!(why.contains("bot challenge"), "{why}");
 }
 
 #[tokio::test]

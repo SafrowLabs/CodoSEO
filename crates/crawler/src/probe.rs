@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use codoseo_core::check::IssueBits;
-use codoseo_core::crawl::{AddressPolicy, PROBE_FROM, Politeness, SitemapSummary, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, PROBE_FROM, Politeness, SitemapSummary};
 use codoseo_core::output::{CrawlOutput, LinkGraph, SiteSignals, StopReason};
 use codoseo_core::page::{Indexability, PageFields, PageRecord};
 use codoseo_core::url::url_hash;
@@ -145,10 +145,10 @@ pub async fn run_probes_watched(
         connect_timeout: cfg.request_timeout.min(Duration::from_secs(10)),
         max_body_bytes: MAX_PROBE_BODY,
         access: cfg.access.clone(),
-        // Unsigned, the CodoSEObot baseline included: every request of a probe must carry the
-        // same headers apart from `User-Agent`, or the comparison would measure the signature
-        // instead of the user agent. Signing the probes is the owner's decision (see the
-        // Web Bot Auth docs); until then they go out exactly as before.
+        // Unsigned: probes run only from the command line tool and self-hosted copies, never
+        // as CodoSEObot, and their baseline is that process's own name. A refusal is what a
+        // probe measures, so it doesn't stop the others.
+        halt_on_refusal: false,
         bot_auth: None,
         ..FetcherConfig::new(cfg.address_policy)
     }) {
@@ -197,7 +197,10 @@ pub async fn run_probes_watched(
         }
 
         let mut left = wanted.len() as u16;
-        let Some(baseline) = run.fetch_by_deadline(url, USER_AGENT, left).await else {
+        let Some(baseline) = run
+            .fetch_by_deadline(url, crate::fetch::process_user_agent(), left)
+            .await
+        else {
             report.stop = Some(ProbeStop::Budget);
             break;
         };
@@ -437,7 +440,7 @@ fn probe_fetch(
                 FetchError::TooManyRedirects { chain } | FetchError::RedirectLoop { chain } => {
                     (FetchErrorKind::TooManyRedirects, chain.len())
                 }
-                FetchError::Blocked(_) => (FetchErrorKind::Blocked, 0),
+                FetchError::Blocked(_) | FetchError::Halted(_) => (FetchErrorKind::Blocked, 0),
                 FetchError::InvalidRedirect { .. }
                 | FetchError::RedirectTooLong { .. }
                 | FetchError::Client(_) => (FetchErrorKind::Other, 0),

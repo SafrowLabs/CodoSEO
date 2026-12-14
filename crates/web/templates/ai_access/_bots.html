@@ -3,7 +3,7 @@
     The toolbar's choices are links (?show=, ?group=, ?q=, ?bot=), so it works without JavaScript;
     app.js filters the rows as you type and htmx swaps only the panel when a row is picked. -#}
 {%- import "partials/operator_logo.html" as op -%}
-<p class="aia-tab-note">Fetch checks are synthetic: CodoSEO requests your pages with each bot's user agent, from its own address. The real bots may be treated differently.</p>
+<p class="aia-tab-note">Verdicts come from your robots.txt and page directives. CodoSEO doesn't send requests as AI bots, so firewall or CDN rules that treat those bots differently aren't tested. A fetch check marked Synthetic comes from a self-hosted copy of CodoSEO, which requests your pages with that bot's user agent from its own address.</p>
 {% if let Some(c) = v.robots_callout %}
 <section class="card aia-section aia-botcard" aria-labelledby="aia-bots">
   <div class="card-head"><h2 class="card-title" id="aia-bots">AI bots</h2></div>

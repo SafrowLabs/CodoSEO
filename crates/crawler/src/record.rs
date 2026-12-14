@@ -165,7 +165,7 @@ pub(crate) fn from_error(
 ) -> PageRecord {
     let mut record = base_record(url, depth, in_sitemap);
     let (failure, chain) = match err {
-        FetchError::Blocked(_) => (FetchFailure::Blocked, None),
+        FetchError::Blocked(_) | FetchError::Halted(_) => (FetchFailure::Blocked, None),
         FetchError::Timeout => (FetchFailure::Timeout, None),
         FetchError::Connect(_) => (FetchFailure::Connect, None),
         FetchError::TooManyRedirects { chain } => (FetchFailure::TooManyRedirects, Some(chain)),

@@ -58,8 +58,7 @@ async fn credentials_are_sealed_at_rest_and_open_for_the_owner() {
             &key,
             ana,
             s,
-            true,
-            UserAgentChoice::ChromeMobile,
+            UserAgentChoice::CodoseobotMobile,
             &creds()
         )
         .await
@@ -85,8 +84,7 @@ async fn credentials_are_sealed_at_rest_and_open_for_the_owner() {
         .unwrap()
         .unwrap();
     assert_eq!(got.credentials, SavedCredentials::Readable(creds()));
-    assert!(got.ignore_robots);
-    assert_eq!(got.user_agent, UserAgentChoice::ChromeMobile);
+    assert_eq!(got.user_agent, UserAgentChoice::CodoseobotMobile);
     assert_eq!(
         site_access::for_crawl(&db.pool, &key, s).await.unwrap(),
         got
@@ -122,7 +120,6 @@ async fn credentials_are_sealed_at_rest_and_open_for_the_owner() {
         &key,
         ana,
         s,
-        false,
         UserAgentChoice::Codoseobot,
         &Credentials::default(),
     )
@@ -147,7 +144,6 @@ async fn another_account_can_neither_read_nor_change_them() {
         &key,
         ana,
         s,
-        true,
         UserAgentChoice::Codoseobot,
         &creds(),
     )
@@ -164,8 +160,7 @@ async fn another_account_can_neither_read_nor_change_them() {
             &key,
             bob,
             s,
-            false,
-            UserAgentChoice::Bingbot,
+            UserAgentChoice::CodoseobotMobile,
             &Credentials::default()
         )
         .await
@@ -332,4 +327,43 @@ async fn deleting_and_adding_a_site_does_not_reset_the_hourly_cap() {
         CheckClaim::AccountCap,
         "the deleted site's checks still count"
     );
+}
+
+#[tokio::test]
+async fn robots_txt_is_never_skipped_and_retired_choices_read_as_codoseobot() {
+    let db = TestDb::new().await;
+    let key = AccessKey::derive("k");
+    let ana = account(&db, "ana@example.com").await;
+    let s = site(&db, ana).await;
+    // A row saved before the change, the way the old app wrote it.
+    sqlx::query(
+        "INSERT INTO site_access (site_id, ignore_robots, user_agent) VALUES ($1, true, 'googlebot_smartphone')",
+    )
+    .bind(s)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let got = site_access::get(&db.pool, &key, ana, s)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.user_agent, UserAgentChoice::CodoseobotMobile);
+    // Any save writes the column false.
+    site_access::save(
+        &db.pool,
+        &key,
+        ana,
+        s,
+        UserAgentChoice::Codoseobot,
+        &Credentials::default(),
+    )
+    .await
+    .unwrap();
+    let ignore: bool =
+        sqlx::query_scalar("SELECT ignore_robots FROM site_access WHERE site_id = $1")
+            .bind(s)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(!ignore);
 }

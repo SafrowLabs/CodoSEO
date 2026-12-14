@@ -122,8 +122,7 @@
         <div class="cs-acc-head">
           <div>
             <h2 class="cs-acc-title" id="h-cs-access">Access: sites that aren't public yet</h2>
-            <p class="pol-desc">For a staging or preview site behind a password, a protection page or a robots.txt that blocks every robot. Audit it before launch, then switch these off.</p>
-            <p class="pol-desc cs-acc-note">While these settings are on, our AI bot checks use the password and headers too, so on a staging site the AI access results describe staging, not production.</p>
+            <p class="pol-desc">For a staging or preview site behind a password or a protection page. Audit it before launch, then switch these off.</p>
           </div>
           <span class="badge cs-acc-status {% if access.status_tone == "ok" %}t-ok{% else if access.status_tone == "warn" %}t-warn{% else %}t-muted{% endif %}">{{ access.status }}</span>
         </div>
@@ -136,7 +135,7 @@
             <p class="pol-desc">{% if let Some(n) = access.verified_note %}{{ n }}.{% endif %} We look for your code again before each crawl that uses these settings. If it's gone, they switch off and your crawls carry on without them until you verify again.</p>
             {% else %}
             <h3 class="card-title" id="h-cs-verify">First, prove {{ access.host }} is yours</h3>
-            <p class="pol-desc">These settings make our crawler send passwords and headers to a site, or open pages its robots.txt blocks, so they only work on a site you control. Do one of these, then press Check now. You can save the settings below first: if your site asks for a password, we use it to read the file.</p>
+            <p class="pol-desc">These settings make our crawler send passwords and headers to a site, so they only work on a site you control. Do one of these, then press Check now. You can save the settings below first: if your site asks for a password, we use it to read the file.</p>
             <p class="pol-desc">Until the site is verified we send only the username and password with the check, never the extra headers. If your preview only opens with a header (like a Vercel or Cloudflare bypass token), serve the file without that protection, or protect the preview with a username and password instead.</p>
             <ol class="cs-acc-steps">
               <li><b>Upload a file.</b> Create a plain text file at <code class="cs-acc-code">{{ access.file_url }}</code> holding this line:
@@ -200,12 +199,10 @@
             <section class="card pol-purpose" aria-labelledby="h-cs-robots">
               <div class="aia-purpose-main">
                 <div class="aia-purpose-text">
-                  <h3 class="card-title" id="h-cs-robots">Ignore robots.txt</h3>
-                  <p>Staging sites often block every robot. Switch this on to crawl the pages your robots.txt blocks. We still read it, and the audit still lists every page it would block, so you know what to change before launch.</p>
-                  <p class="cs-example">Example: a staging robots.txt with <code>Disallow: /</code></p>
+                  <h3 class="card-title" id="h-cs-robots">robots.txt</h3>
+                  <p>CodoSEObot always follows your robots.txt, including its Crawl-delay. To audit a staging site that blocks every robot, let CodoSEObot in with its own group, and keep the block for everyone else.</p>
+                  <p class="cs-example">Example: <code>User-agent: CodoSEObot</code> then <code>Allow: /</code>, above your <code>User-agent: *</code> group</p>
                 </div>
-                <input type="hidden" name="ignore_robots" value="off">
-                <label class="pol-switch" for="cs-ignore-robots"><input class="check" type="checkbox" id="cs-ignore-robots" name="ignore_robots" value="on"{% if access.ignore_robots %} checked{% endif %}>Crawl past robots.txt</label>
               </div>
             </section>
 
@@ -213,8 +210,8 @@
               <div class="aia-purpose-main">
                 <div class="aia-purpose-text">
                   <h3 class="card-title" id="h-cs-ua">Crawl as</h3>
-                  <p>Some sites show different pages to phones or to search engines. Pick how our crawler introduces itself to your site. Every choice still names CodoSEObot, so your logs show it was us. Other sites always see CodoSEObot.</p>
-                  <p class="cs-example">Example: Like Googlebot on a phone, to see what Google's mobile crawler gets</p>
+                  <p>Some sites show different pages to phones. Pick whether CodoSEObot asks for your pages as a computer or as a phone. Both are CodoSEObot and both carry its signature. Other sites always see CodoSEObot on a computer.</p>
+                  <p class="cs-example">Example: CodoSEObot on a phone, to audit the mobile version of your pages</p>
                 </div>
                 <label class="pol-field" for="cs-ua"><span>User agent</span><select class="select" id="cs-ua" name="user_agent">{% for o in access.agents %}<option value="{{ o.slug }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
               </div>

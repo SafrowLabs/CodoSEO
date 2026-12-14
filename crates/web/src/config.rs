@@ -448,8 +448,12 @@ impl Config {
     }
 
     /// The pages a crawl on `plan` probes: the plan's own number, or `CODOSEO_PROBE_URLS` on the
-    /// `self_hosted` plan. 0 means the fetch checks are off on this install.
+    /// `self_hosted` plan. 0 means the fetch checks are off on this install. Always 0 in the
+    /// cloud: the hosted service never sends another bot's user agent.
     pub fn probe_urls_for(&self, plan: Plan) -> u8 {
+        if self.mode == Mode::Cloud {
+            return 0;
+        }
         match (plan, self.probe_urls) {
             (Plan::SelfHosted, Some(n)) => n,
             _ => codoseo_core::plan::PlanLimits::for_plan(plan).probe_urls,
@@ -737,6 +741,11 @@ mod tests {
             "cloud plans keep their caps"
         );
         assert_eq!(cfg(&[]).unwrap().probe_urls_for(Plan::SelfHosted), 5);
+        // The hosted service never probes, whatever the plan.
+        let cloud = cfg(&CLOUD).unwrap();
+        for plan in [Plan::Free, Plan::Lite, Plan::Pro] {
+            assert_eq!(cloud.probe_urls_for(plan), 0, "{plan:?}");
+        }
     }
 
     #[test]

@@ -571,8 +571,7 @@ async fn a_list_check_rechecks_ownership_like_a_crawl_and_touches_only_the_verif
             &key,
             account,
             site,
-            true,
-            UserAgentChoice::Googlebot,
+            UserAgentChoice::CodoseobotMobile,
             &Credentials {
                 basic_auth: Some(BasicAuth {
                     username: "preview".into(),

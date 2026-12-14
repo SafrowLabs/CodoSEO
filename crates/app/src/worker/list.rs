@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits};
 use codoseo_core::list_check::ListResult;
 use codoseo_crawler::list::{ListHooks, RobotsMode, check_list};
 use codoseo_crawler::scope::SiteScope;
@@ -134,7 +134,7 @@ async fn run_list_check(
         politeness: crawl_settings
             .politeness(crate::worker::run::base_pace(pool, claimed.site_id, policy, false).await),
         address_policy: policy,
-        user_agent: USER_AGENT.to_owned(),
+        user_agent: codoseo_crawler::fetch::process_user_agent().to_owned(),
         site_signals: false,
         extra_seeds: Vec::new(),
         settings: crawl_settings,

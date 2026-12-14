@@ -11,7 +11,7 @@ use codoseo_checks::{def, run_checks};
 use codoseo_core::audit::{AUDIT_FORMAT_VERSION, Audit};
 use codoseo_core::change::Change;
 use codoseo_core::check::CheckId;
-use codoseo_core::crawl::{AddressPolicy, CrawlConfig, CrawlLimits, Politeness, USER_AGENT};
+use codoseo_core::crawl::{AddressPolicy, CLI_USER_AGENT, CrawlConfig, CrawlLimits, Politeness};
 use codoseo_core::output::StopReason;
 use codoseo_core::page::PageRecord;
 use codoseo_core::snapshot::Snapshot;
@@ -84,7 +84,7 @@ impl Backend for LocalBackend {
             },
             politeness: Politeness::default(),
             address_policy: AddressPolicy::AllowPrivate,
-            user_agent: USER_AGENT.to_owned(),
+            user_agent: CLI_USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
             settings: Default::default(),
@@ -212,7 +212,7 @@ impl Backend for LocalBackend {
             limits: CrawlLimits::default(),
             politeness: Politeness::default(),
             address_policy: AddressPolicy::AllowPrivate,
-            user_agent: USER_AGENT.to_owned(),
+            user_agent: CLI_USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
             settings: Default::default(),
@@ -268,7 +268,7 @@ impl Backend for LocalBackend {
             limits: CrawlLimits::default(),
             politeness: Politeness::default(),
             address_policy: AddressPolicy::AllowPrivate,
-            user_agent: USER_AGENT.to_owned(),
+            user_agent: CLI_USER_AGENT.to_owned(),
             site_signals: true,
             extra_seeds: Vec::new(),
             settings: Default::default(),

@@ -64,7 +64,7 @@ async fn speed_halves_after_429_and_503() {
     for _ in 0..20 {
         l.on_response(429, None);
     }
-    assert_eq!(l.interval(), Duration::from_secs(10));
+    assert_eq!(l.interval(), Politeness::default().max_crawl_delay);
 }
 
 #[tokio::test(start_paused = true)]
@@ -79,15 +79,15 @@ async fn missing_retry_after_pauses_two_intervals() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn retry_after_is_capped_at_60s() {
+async fn retry_after_is_waited_out_in_full() {
     let l = lim(5.0, None);
     drop(l.acquire().await);
     let t = Instant::now();
-    l.on_response(503, Some(Duration::from_secs(3600)));
+    l.on_response(503, Some(Duration::from_secs(90)));
     drop(l.acquire().await);
     let waited = t.elapsed();
-    assert!(waited >= Duration::from_secs(60));
-    assert!(waited <= Duration::from_secs(60) + l.interval());
+    assert!(waited >= Duration::from_secs(90));
+    assert!(waited <= Duration::from_secs(90) + l.interval());
 }
 
 #[tokio::test(start_paused = true)]
@@ -178,13 +178,32 @@ async fn crawl_delay_can_be_set_after_creation() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn setting_crawl_delay_keeps_a_backoff_and_the_cap() {
+async fn setting_crawl_delay_keeps_a_backoff_and_the_whole_delay() {
     let l = lim(5.0, None);
     l.on_response(429, None); // 400 ms
     l.set_crawl_delay(Some(Duration::from_millis(300)));
     assert_eq!(l.interval(), Duration::from_millis(400));
     l.set_crawl_delay(None);
     assert_eq!(l.interval(), Duration::from_millis(400));
-    l.set_crawl_delay(Some(Duration::from_secs(60)));
-    assert_eq!(l.interval(), Duration::from_secs(10));
+    // Never shortened: a delay past the most a crawl keeps to is the crawl's to refuse.
+    l.set_crawl_delay(Some(Duration::from_secs(120)));
+    assert_eq!(l.interval(), Duration::from_secs(120));
+    l.on_response(429, None);
+    assert_eq!(
+        l.interval(),
+        Duration::from_secs(120),
+        "the back-off never undercuts it"
+    );
+}
+
+#[test]
+fn a_delay_past_the_most_we_keep_to_is_refused() {
+    use codoseo_crawler::politeness::unsupported_delay;
+    let p = Politeness::default();
+    assert_eq!(unsupported_delay(&p, None), None);
+    assert_eq!(unsupported_delay(&p, Some(Duration::from_secs(60))), None);
+    let why = unsupported_delay(&p, Some(Duration::from_secs(61))).unwrap();
+    assert!(why.contains("Crawl-delay of 61 s"), "{why}");
+    let why = unsupported_delay(&p, Some(Duration::from_millis(60_500))).unwrap();
+    assert!(why.contains("60.5 s"), "{why}");
 }

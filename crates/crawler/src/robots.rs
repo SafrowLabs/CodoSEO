@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use codoseo_core::crawl::{Politeness, RobotsFile};
+use codoseo_core::crawl::RobotsFile;
 use codoseo_geo::robots::{AgentRules, MAX_ROBOTS_BYTES, RobotsTxt};
 use url::Url;
 use xxhash_rust::xxh3::xxh3_64;
@@ -131,9 +131,16 @@ impl RobotsRules {
     }
 }
 
+/// The delay as asked, in full: a crawl that can't keep to it stops
+/// ([`crate::politeness::unsupported_delay`]). Bounded at a day only so the conversion can't
+/// overflow; anything near that stops the crawl all the same.
 fn cap_delay(secs: f64) -> Duration {
-    let max = Politeness::default().max_crawl_delay;
-    Duration::from_secs_f64(secs.min(max.as_secs_f64()))
+    const DAY: f64 = 24.0 * 60.0 * 60.0;
+    Duration::from_secs_f64(if secs.is_finite() {
+        secs.clamp(0.0, DAY)
+    } else {
+        DAY
+    })
 }
 
 /// Fetches `/robots.txt` for the site `url` belongs to. Connection-level failures

@@ -1887,6 +1887,7 @@ a.sc:hover { border-color: var(--ghost-2); background: var(--surface-hover); }
 .bt { padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; overflow: hidden; }
 .bt-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .bt-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.bt-note { margin: 10px 0 0; line-height: 1.45; }
 .bt-table th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--muted-2); padding: 4px 8px 6px; white-space: nowrap; }
 .bt-table td { padding: 6px 8px; border-top: 1px solid var(--line-soft); vertical-align: middle; }
 .bt-table th:first-child, .bt-table td:first-child { padding-left: 0; }
@@ -2654,6 +2655,7 @@ a.gsm-fix:hover { background: var(--surface-hover); }
 .gx-sub { color: var(--muted); font-size: 13.5px; max-width: 72ch; text-wrap: pretty; }
 .gx-canvas { padding: 16px; overflow-x: auto; }
 .gx-canvas svg { display: block; width: 100%; min-width: 720px; height: auto; font-family: var(--font); }
+.gx-foot { margin: 8px 2px 0; line-height: 1.45; }
 .gx-caption { margin-top: 8px; font-size: 12.5px; color: var(--faint); }
 .gx-note b { display: block; font-weight: 600; margin-bottom: 4px; }
 .gx-note p { color: var(--muted); font-size: 13.5px; max-width: 72ch; }

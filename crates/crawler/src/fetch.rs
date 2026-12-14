@@ -1,9 +1,9 @@
 //! HTTP fetching with hand-followed redirects, body caps and timeouts.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error as _;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -19,6 +19,7 @@ use url::Url;
 
 use crate::botauth::{self, BotAuth};
 use crate::guard::{GuardError, GuardedResolver, SystemLookup, check_url};
+use crate::politeness::{MAX_RETRY_AFTER, retry_after_of};
 
 #[derive(Debug, Clone)]
 pub struct FetcherConfig {
@@ -39,6 +40,50 @@ pub struct FetcherConfig {
     /// installed at startup ([`botauth::install`]), so no caller has to remember it; `None`
     /// (no key configured, or a caller that must not sign) sends requests exactly as before.
     pub bot_auth: Option<Arc<BotAuth>>,
+    /// Stop sending to a host once it refuses us: a 401 or 403, a bot challenge, or a
+    /// `Retry-After` longer than [`MAX_RETRY_AFTER`]. Every later request to that host fails with
+    /// [`FetchError::Halted`] before anything is sent, whatever its user agent. On by default;
+    /// only the command line's synthetic bot comparison, which expects refusals, turns it off.
+    pub halt_on_refusal: bool,
+}
+
+/// Why a host gets no more requests from a fetcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Halt {
+    /// The address whose answer stopped us.
+    pub url: Url,
+    /// The status of that answer.
+    pub status: u16,
+    pub kind: HaltKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HaltKind {
+    /// 401: a login, or the site's own username and password were refused.
+    Unauthorized,
+    /// 403.
+    Forbidden,
+    /// A bot challenge page, by its vendor's name.
+    Challenge(String),
+    /// A `Retry-After` longer than we wait, in seconds.
+    RetryLater(u64),
+}
+
+impl Halt {
+    /// One line for a stop reason or an error.
+    pub fn describe(&self) -> String {
+        match &self.kind {
+            HaltKind::Unauthorized => format!("HTTP 401 at {}", self.url),
+            HaltKind::Forbidden => format!("HTTP 403 at {}", self.url),
+            HaltKind::Challenge(vendor) => {
+                format!("a {vendor} bot challenge at {}", self.url)
+            }
+            HaltKind::RetryLater(secs) => format!(
+                "HTTP {} at {} asks us to wait {secs} s (Retry-After)",
+                self.status, self.url
+            ),
+        }
+    }
 }
 
 /// A site's access settings ready to send: the basic auth and custom headers, and the user agent
@@ -109,11 +154,27 @@ impl FetchAccess {
     }
 }
 
+static PROCESS_USER_AGENT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Sets who this process is on the wire: CodoSEObot for the hosted service's server roles, the
+/// command line's or a self-hosted copy's own name otherwise
+/// ([`codoseo_core::crawl::CLI_USER_AGENT`], [`codoseo_core::crawl::server_user_agent`]). Called
+/// once at startup; the first call wins. Returns whether this call set it.
+pub fn set_process_user_agent(ua: &'static str) -> bool {
+    PROCESS_USER_AGENT.set(ua).is_ok()
+}
+
+/// The user agent [`FetcherConfig::new`] starts from: what [`set_process_user_agent`] set, or
+/// CodoSEObot's own when nothing did (the library's default, and its tests').
+pub fn process_user_agent() -> &'static str {
+    PROCESS_USER_AGENT.get().copied().unwrap_or(USER_AGENT)
+}
+
 impl FetcherConfig {
     pub fn new(address_policy: AddressPolicy) -> Self {
         let limits = CrawlLimits::default();
         FetcherConfig {
-            user_agent: USER_AGENT.to_owned(),
+            user_agent: process_user_agent().to_owned(),
             address_policy,
             request_timeout: limits.request_timeout,
             connect_timeout: Duration::from_secs(10),
@@ -122,6 +183,7 @@ impl FetcherConfig {
             access: None,
             max_url_len: None,
             bot_auth: botauth::installed(),
+            halt_on_refusal: true,
         }
     }
 }
@@ -171,6 +233,9 @@ pub enum FetchError {
     Http(String),
     #[error("could not build HTTP client: {0}")]
     Client(String),
+    /// Not sent: the host refused an earlier request ([`FetcherConfig::halt_on_refusal`]).
+    #[error("not sent: the site stopped us earlier ({})", .0.describe())]
+    Halted(Halt),
 }
 
 impl From<GuardError> for FetchError {
@@ -184,6 +249,8 @@ pub struct Fetcher {
     cfg: FetcherConfig,
     /// Requests sent so far, every redirect hop counted.
     sent: AtomicU32,
+    /// Hosts that refused us, by `@authority`, with the first refusal.
+    halted: Mutex<HashMap<String, Halt>>,
 }
 
 enum BodyMode {
@@ -209,6 +276,7 @@ impl Fetcher {
             client,
             cfg,
             sent: AtomicU32::new(0),
+            halted: Mutex::new(HashMap::new()),
         })
     }
 
@@ -228,12 +296,64 @@ impl Fetcher {
             client,
             cfg,
             sent: AtomicU32::new(0),
+            halted: Mutex::new(HashMap::new()),
         })
     }
 
     /// Requests this fetcher has sent, every redirect hop counted.
     pub fn requests(&self) -> u32 {
         self.sent.load(Ordering::Relaxed)
+    }
+
+    /// Why the host of `url` gets no more requests, if it refused one.
+    pub fn halt_for(&self, url: &Url) -> Option<Halt> {
+        let host = botauth::authority(url)?;
+        self.halted_hosts().get(&host).cloned()
+    }
+
+    /// The first refusal of any host, earliest host name first: for a caller that stops as a
+    /// whole when any host it crawls refuses.
+    pub fn any_halt(&self) -> Option<Halt> {
+        let hosts = self.halted_hosts();
+        let mut all: Vec<_> = hosts.iter().collect();
+        all.sort_by(|a, b| a.0.cmp(b.0));
+        all.first().map(|(_, h)| (*h).clone())
+    }
+
+    fn halted_hosts(&self) -> std::sync::MutexGuard<'_, HashMap<String, Halt>> {
+        // Plain data, so a poisoned lock is still consistent.
+        self.halted.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records that the host of `url` refused us, unless it already had.
+    fn halt(&self, url: &Url, status: u16, kind: HaltKind) {
+        if !self.cfg.halt_on_refusal {
+            return;
+        }
+        let Some(host) = botauth::authority(url) else {
+            return;
+        };
+        self.halted_hosts().entry(host).or_insert(Halt {
+            url: url.clone(),
+            status,
+            kind,
+        });
+    }
+
+    /// What an answer's status and headers alone say about going on.
+    fn judge_head(&self, url: &Url, status: u16, headers: &HeaderMap) {
+        match status {
+            401 => self.halt(url, status, HaltKind::Unauthorized),
+            403 => self.halt(url, status, HaltKind::Forbidden),
+            429 | 503 => {
+                if let Some(wait) = retry_after_of(headers)
+                    && wait > MAX_RETRY_AFTER
+                {
+                    self.halt(url, status, HaltKind::RetryLater(wait.as_secs()));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Whether the site's access settings hold credentials (basic auth or a custom header): the
@@ -305,6 +425,9 @@ impl Fetcher {
         let mut seen: HashSet<String> = HashSet::new();
         loop {
             check_url(&current, self.cfg.address_policy)?;
+            if let Some(halt) = self.halt_for(&current) {
+                return Err(FetchError::Halted(halt));
+            }
             seen.insert(current.as_str().to_owned());
 
             let sent = Instant::now();
@@ -347,6 +470,7 @@ impl Fetcher {
             let resp = req.send().await.map_err(map_err)?;
             let response_ms = sent.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let status = resp.status().as_u16();
+            self.judge_head(&current, status, resp.headers());
 
             if follow
                 && resp.status().is_redirection()
@@ -441,9 +565,25 @@ impl Fetcher {
             }
         };
 
+        let status = resp.status().as_u16();
+        if let Some(body) = &body
+            && self.cfg.halt_on_refusal
+        {
+            let pairs: Vec<(String, String)> = headers
+                .iter()
+                .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+                .collect();
+            if let Some(c) = codoseo_geo::probe::detect_challenge(status, &pairs, body) {
+                self.halt(
+                    &final_url,
+                    status,
+                    HaltKind::Challenge(c.vendor.label().to_owned()),
+                );
+            }
+        }
         Ok(FetchResult {
             final_url,
-            status: resp.status().as_u16(),
+            status,
             chain,
             headers,
             content_type,

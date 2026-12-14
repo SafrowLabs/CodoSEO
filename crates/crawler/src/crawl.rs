@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use codoseo_core::access::AccessScope;
-use codoseo_core::crawl::{CrawlConfig, RobotsFile, SitemapSummary};
+use codoseo_core::crawl::{CrawlConfig, Politeness, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
     CrawlOutput, Dropped, Edge, LinkGraph, LiveFiles, LivePhase, MAX_EDGES_PER_PAGE, OutboundKind,
@@ -31,13 +31,13 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep_until, timeout_at};
 use url::Url;
 
-use crate::fetch::{FetchAccess, FetchError, FetchResult, Fetcher, FetcherConfig};
+use crate::fetch::{FetchAccess, FetchError, FetchResult, Fetcher, FetcherConfig, HaltKind};
 use crate::frontier::{Frontier, Queued};
 use crate::icon::fetch_icon;
 use crate::llms::{LinkCheck, check_links, fetch_llms_txt};
 use crate::markdown::fetch_markdown;
 use crate::outbound::{self, Targets};
-use crate::politeness::{Limiter, retry_after_of};
+use crate::politeness::{Limiter, retry_after_of, unsupported_delay};
 use crate::preflight::{
     AUTH_REJECTED_MSG, BLOCKED_MSG, LOGIN_MSG, Preflight, fetch_tdmrep, origin_of, preflight,
 };
@@ -173,6 +173,10 @@ pub async fn crawl_shared(
         mut files,
     } = pre?;
     limiter.set_crawl_delay(rules.crawl_delay());
+    // A site asking for a longer delay than we keep to gets no more requests.
+    let stop = stop.or_else(|| {
+        unsupported_delay(&cfg.politeness, rules.crawl_delay()).map(StopReason::Blocked)
+    });
     // After the crawl delay, so even this one extra request keeps to it.
     if stop.is_none() && cfg.site_signals {
         on_phase(LivePhase::LlmsTxt, files);
@@ -207,6 +211,8 @@ pub async fn crawl_shared(
 
     let mut run = Run::new(&cfg, &origin, rules, &sitemap_urls, started);
     run.stop = stop;
+    // A refusal during preflight's extra requests (llms.txt, the icon) ends the crawl too.
+    run.check_halt(&fetcher);
     run.too_long_untracked = sitemap_too_long;
     run.dropped.sitemap_seeds = sitemap_seeds_dropped;
     // The sitemaps' URLs are held for the whole crawl: they count against its allowance.
@@ -247,6 +253,7 @@ pub async fn crawl_shared(
     };
     if let Some((url, result)) = start {
         run.record_start(url, result);
+        run.check_halt(&fetcher);
         on_progress(run.progress(0), &run.pages);
     }
     if run.stop.is_none() {
@@ -281,6 +288,7 @@ pub async fn crawl_shared(
             scope: &run.scope,
             max_checks: cfg.limits.outbound_checks,
             deadline,
+            politeness: &cfg.politeness,
         };
         outbound::check(targets, check).await
     } else {
@@ -454,6 +462,8 @@ struct Run {
     access_scope: AccessScope,
     /// Basic auth is sent to the site, so a run of 401s means it was refused.
     basic_auth: bool,
+    /// The site's pacing settings: a subdomain's `Crawl-delay` is held to them too.
+    politeness: Politeness,
 }
 
 impl Run {
@@ -512,6 +522,7 @@ impl Run {
             ignore_robots: cfg.access.ignore_robots,
             access_scope: AccessScope::new(&cfg.start_url, cfg.settings.subdomains),
             basic_auth: cfg.access.has_basic_auth(),
+            politeness: cfg.politeness.clone(),
         }
     }
 
@@ -594,7 +605,7 @@ impl Run {
                     if Instant::now() >= deadline {
                         // Too late to count, and no new work may start.
                         self.stop = Some(StopReason::TimeLimit);
-                    } else if self.on_result(limiter, q, res) {
+                    } else if self.on_result(fetcher, limiter, q, res) {
                         on_progress(self.progress(in_flight.len()), &self.pages);
                     }
                 }
@@ -603,31 +614,59 @@ impl Run {
     }
 
     /// Handles one finished fetch. False when nothing was recorded (a first 429 or 503,
-    /// queued again for one retry).
+    /// queued again for one retry, or a request never sent because the site had refused us).
     fn on_result(
         &mut self,
+        fetcher: &Fetcher,
         limiter: &Limiter,
         q: Queued,
         res: Result<FetchResult, FetchError>,
     ) -> bool {
+        if let Err(FetchError::Halted(_)) = &res {
+            self.check_halt(fetcher);
+            return false;
+        }
         if let Ok(r) = &res {
-            // Counted before the retry, so a blocking site stops us after `max_blocked` responses.
-            if matches!(r.status, 401 | 403 | 429) {
+            // Counted before the retry, so a site that keeps answering 429 stops us after
+            // `max_blocked` responses. A 401 or 403 stops the crawl at once (below).
+            if r.status == 429 {
                 self.blocked_streak += 1;
                 self.blocked_status = r.status;
             } else {
                 self.blocked_streak = 0;
             }
             limiter.on_response(r.status, retry_after_of(&r.headers));
-            if matches!(r.status, 429 | 503) && self.retried.insert(url_hash(&q.url)) {
+            if matches!(r.status, 429 | 503)
+                && fetcher.halt_for(&r.final_url).is_none()
+                && self.retried.insert(url_hash(&q.url))
+            {
                 self.frontier.requeue_front(q);
                 self.check_stops();
                 return false;
             }
         }
         self.record_result(q, res);
+        self.check_halt(fetcher);
         self.check_stops();
         true
+    }
+
+    /// Stops the crawl when any host it fetches from refused a request: a 401 or 403, a bot
+    /// challenge, or a `Retry-After` longer than we wait. Nothing is retried, under this or any
+    /// other user agent.
+    fn check_halt(&mut self, fetcher: &Fetcher) {
+        if self.stop.is_some() {
+            return;
+        }
+        let Some(halt) = fetcher.any_halt() else {
+            return;
+        };
+        let msg = match halt.kind {
+            HaltKind::Unauthorized if self.basic_auth => AUTH_REJECTED_MSG.to_owned(),
+            HaltKind::Unauthorized => LOGIN_MSG.to_owned(),
+            _ => halt.describe(),
+        };
+        self.stop = Some(StopReason::Blocked(msg));
     }
 
     /// Builds the records of one result and updates the failure counter.
@@ -815,7 +854,11 @@ impl Run {
             _ => RobotsRules::from_status(404),
         }
         .ignoring(self.ignore_robots && self.access_scope.applies(url));
-        limiter.set_crawl_delay(rules.crawl_delay());
+        if let Some(msg) = unsupported_delay(&self.politeness, rules.crawl_delay()) {
+            self.stop.get_or_insert(StopReason::Blocked(msg));
+        } else {
+            limiter.set_crawl_delay(rules.crawl_delay());
+        }
         self.host_rules.insert(key, rules);
     }
 

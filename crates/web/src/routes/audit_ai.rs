@@ -4,7 +4,9 @@
 //! row covers the training crawlers, which feed no answer and so never count as "can reach".
 //!
 //! Everything is read from the latest access report, the registry and the owner's intent:
-//! robots.txt verdicts and the synthetic fetch, not traffic.
+//! robots.txt verdicts (and, from a self-hosted copy, its synthetic fetch), not traffic. When
+//! CodoSEObot's own crawl was refused, [`BotsTable::refused`] says the firewall or CDN may turn
+//! AI bots away too.
 
 use codoseo_geo::eligibility::{EngineId, engines};
 use codoseo_geo::probe::{ProbeReport, Verdict};
@@ -25,6 +27,9 @@ pub struct BotsTable {
     pub partly: usize,
     /// robots.txt gave no verdicts: every row is Unknown.
     pub unknown: bool,
+    /// The site refused CodoSEObot's own crawl (a 401, 403, challenge or long `Retry-After`):
+    /// what it answered. A site that turns a verified crawler away likely turns AI bots away too.
+    pub refused: Option<String>,
 }
 
 impl BotsTable {
@@ -267,7 +272,11 @@ pub fn bots_table(report: &AccessReport, intent: &Intent) -> BotsTable {
                 (
                     ProductStatus::Allowed,
                     format!("All {}", key_pages(total)),
-                    format!("{} reaches all {}.", e.crawler, key_pages(total)),
+                    format!(
+                        "robots.txt and your page directives allow {} on all {}.",
+                        e.crawler,
+                        key_pages(total)
+                    ),
                 )
             };
             ProductRow {
@@ -355,6 +364,7 @@ pub fn bots_table(report: &AccessReport, intent: &Intent) -> BotsTable {
             .count(),
         unknown: !verdicts,
         rows,
+        refused: None,
     }
 }
 

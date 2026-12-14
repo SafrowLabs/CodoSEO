@@ -1727,13 +1727,12 @@ async fn probe_urls_zero_turns_the_checks_off_for_the_whole_install() {
         "{body}"
     );
 
-    // The intent form can't switch them on, and saving it leaves the site's switch alone.
+    // The policy form has no switch for them, and saving it leaves the site's switch alone.
     let path = format!("/s/{}/ai-access/intent", site.id);
     let page = format!("/s/{}/policy?tab=ai", site.id);
     let form = app.get(&page, Some(&cookie)).await.body;
-    assert!(form.contains("turned off on this install"), "{form}");
-    assert!(!form.contains(r#"type="hidden" name="probes""#), "{form}");
-    assert!(form.contains(r#"value="on" checked disabled"#), "{form}");
+    assert!(!form.contains("Run fetch checks"), "{form}");
+    assert!(!form.contains(r#"name="probes""#), "{form}");
     app.post_hx(&path, "p.training=block", Some(&cookie)).await;
     assert!(geo::get_ai_probes(app.pool(), site.id).await.unwrap());
 }
