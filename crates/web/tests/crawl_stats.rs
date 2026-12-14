@@ -1,5 +1,5 @@
 //! The public "pages crawled" counter: every finished crawl adds to it, free audits included; the
-//! cloud landing shows it, read from the database at most once an hour; the website count is
+//! cloud landing shows it from memory, refreshed in the background every hour; the website count is
 //! stored but shown only on `/admin`.
 
 mod support;
@@ -74,7 +74,7 @@ async fn a_free_audit_on_its_own_counts() {
             .contains(r#"class="mono">5</b>"#)
     );
 
-    // Within the cache's hour, landing traffic doesn't go back to the database.
+    // Once read, landing traffic doesn't go back to the database; the background refresh does.
     free_audit(&app, "other.example", 2).await;
     let stored = codoseo_store::stats::totals(app.pool()).await.unwrap();
     assert_eq!(stored.pages_crawled, 7);
@@ -98,4 +98,43 @@ async fn self_hosted_has_no_public_counter() {
     assert_eq!(res.status, StatusCode::SEE_OTHER);
     let login = app.get("/login", None).await.body;
     assert!(!login.contains("pages-crawled"), "{login}");
+}
+
+#[tokio::test]
+async fn the_background_refresh_fills_the_counter_and_stops_at_shutdown() {
+    let app = TestApp::with_config(cloud_config()).await;
+    free_audit(&app, "bg.example", 4).await;
+    let cache = app.state.crawl_stats.clone();
+    assert!(cache.cached().is_none(), "nothing read yet");
+
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let task = codoseo_web::crawl_stats::spawn_refresh(
+        cache.clone(),
+        app.pool().clone(),
+        shutdown.clone(),
+    );
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = cache.cached() {
+                return t.pages_crawled;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first refresh runs at once");
+    assert_eq!(read, 4);
+    // The landing reads that number from memory.
+    assert!(
+        app.get("/", None)
+            .await
+            .body
+            .contains(r#"class="mono">4</b>"#)
+    );
+
+    shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("the refresh stops at shutdown")
+        .unwrap();
 }

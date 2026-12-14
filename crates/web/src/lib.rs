@@ -81,6 +81,10 @@ pub async fn serve(
     // The MCP service runs each call in its own task, which graceful shutdown can't see; its
     // token is cancelled as soon as shutdown begins so open calls finish instead of holding it.
     let token = state.shutdown.clone();
+    // The landing counter is read in the background, so no landing request waits on the database.
+    if state.config.mode == config::Mode::Cloud {
+        crawl_stats::spawn_refresh(state.crawl_stats.clone(), state.pool.clone(), token.clone());
+    }
     let shutdown = async move {
         shutdown.await;
         token.cancel();

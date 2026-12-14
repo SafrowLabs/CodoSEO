@@ -1,8 +1,9 @@
 //! The cloud landing page at `/`: the marketing page, with one URL box that starts a no-signup
 //! audit. Its numbers (checks per category, the plan limits, the size of the quick audit) come
 //! from the code, so the page can't promise something the app doesn't enforce. Its "pages
-//! crawled" counter is the stored running total (`codoseo_store::stats`), cached for an hour
-//! per process. The page is the same for every visitor, so it can be cached whole.
+//! crawled" counter is the stored running total (`codoseo_store::stats`), kept in memory and
+//! refreshed hourly in the background (`crate::crawl_stats`). The page is the same for every
+//! visitor, so it can be cached whole.
 
 use askama::Template;
 use axum::http::StatusCode;
