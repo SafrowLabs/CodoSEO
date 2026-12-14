@@ -658,7 +658,12 @@ impl Run {
         if self.stop.is_some() {
             return;
         }
-        let Some(halt) = fetcher.any_halt() else {
+        // Only the site's own hosts: a redirect to another site that refuses us ends nothing.
+        let Some(halt) = fetcher
+            .halts()
+            .into_iter()
+            .find(|h| self.scope.is_internal(&h.url))
+        else {
             return;
         };
         let msg = match halt.kind {

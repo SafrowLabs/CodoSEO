@@ -107,7 +107,7 @@ pub async fn recheck_fetch(cfg: RecheckFetch) -> Result<RecheckFetched, RecheckF
     // A site asking for a longer Crawl-delay than we keep to, or one that refused robots.txt
     // (401, 403, a challenge), gets no more requests.
     let delay_refused = unsupported_delay(&cfg.politeness, rules.crawl_delay()).is_some();
-    let stopped = |f: &Fetcher| delay_refused || f.any_halt().is_some();
+    let stopped = |f: &Fetcher| delay_refused || f.halt_for(&origin).is_some();
 
     let mut out = RecheckFetched {
         robots,

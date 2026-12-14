@@ -844,3 +844,44 @@ async fn without_a_signing_key_no_request_is_signed() {
         assert_eq!(r.header("user-agent"), Some(USER_AGENT));
     }
 }
+
+#[tokio::test]
+async fn another_sites_refusal_behind_a_redirect_does_not_stop_the_crawl() {
+    let other = SiteBuilder::new()
+        .every_path(Page::status(403, "no"))
+        .start()
+        .await;
+    let away = other.url("/x");
+    let site = SiteBuilder::new()
+        .robots(200, "User-agent: *\nAllow: /\n")
+        .html("/", "Home", &["/out", "/a", "/b"])
+        .page("/out", Page::redirect(301, away.as_str()))
+        .html("/a", "A", &[])
+        .html("/b", "B", &[])
+        .start()
+        .await;
+    let mut c = cfg(site.url("/"));
+    c.politeness.per_site_connections = 1;
+    let out = crawl(c, |_| {}).await.unwrap();
+    assert_eq!(out.stop, StopReason::Completed);
+    assert!(site.path_hits("/a") == 1 && site.path_hits("/b") == 1);
+}
+
+#[tokio::test]
+async fn an_ordinary_page_with_a_captcha_form_is_not_a_challenge() {
+    let site = SiteBuilder::new()
+        .robots(200, "User-agent: *\nAllow: /\n")
+        .html("/", "Home", &["/contact", "/a"])
+        .page(
+            "/contact",
+            Page::html(r#"<html><head><title>Contact</title></head><body><form><div class="g-recaptcha"></div></form></body></html>"#),
+        )
+        .html("/a", "A", &[])
+        .start()
+        .await;
+    let mut c = cfg(site.url("/"));
+    c.politeness.per_site_connections = 1;
+    let out = crawl(c, |_| {}).await.unwrap();
+    assert_eq!(out.stop, StopReason::Completed);
+    assert_eq!(site.path_hits("/a"), 1);
+}

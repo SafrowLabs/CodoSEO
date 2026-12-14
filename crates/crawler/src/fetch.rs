@@ -311,13 +311,13 @@ impl Fetcher {
         self.halted_hosts().get(&host).cloned()
     }
 
-    /// The first refusal of any host, earliest host name first: for a caller that stops as a
-    /// whole when any host it crawls refuses.
-    pub fn any_halt(&self) -> Option<Halt> {
+    /// Every host's refusal, host names in order: for a caller that stops as a whole when one of
+    /// its own hosts refuses (a redirect to someone else's site that refuses us is not one).
+    pub fn halts(&self) -> Vec<Halt> {
         let hosts = self.halted_hosts();
         let mut all: Vec<_> = hosts.iter().collect();
         all.sort_by(|a, b| a.0.cmp(b.0));
-        all.first().map(|(_, h)| (*h).clone())
+        all.into_iter().map(|(_, h)| h.clone()).collect()
     }
 
     fn halted_hosts(&self) -> std::sync::MutexGuard<'_, HashMap<String, Halt>> {
@@ -566,14 +566,18 @@ impl Fetcher {
         };
 
         let status = resp.status().as_u16();
-        if let Some(body) = &body
-            && self.cfg.halt_on_refusal
-        {
+        if self.cfg.halt_on_refusal {
+            // A 2xx page counts as a challenge by a vendor's header alone: an ordinary page may
+            // carry a CAPTCHA form or a bot vendor's script. An error page's body counts too.
+            let scan: &[u8] = match &body {
+                Some(b) if !(200..300).contains(&status) => b,
+                _ => &[],
+            };
             let pairs: Vec<(String, String)> = headers
                 .iter()
                 .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
                 .collect();
-            if let Some(c) = codoseo_geo::probe::detect_challenge(status, &pairs, body) {
+            if let Some(c) = codoseo_geo::probe::detect_challenge(status, &pairs, scan) {
                 self.halt(
                     &final_url,
                     status,

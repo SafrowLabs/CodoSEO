@@ -91,16 +91,16 @@ impl ReachView {
         if self.svg.site.cdn_from_crawl {
             let (cdn, note) = match refused {
                 Some(why) => (
-                    "CDN · refused CodoSEObot".to_owned(),
+                    "CDN · refused our crawler".to_owned(),
                     format!(
-                        "Your site refused CodoSEObot ({why}). A firewall or CDN that turns a \
-                         verified crawler away likely turns AI bots away too."
+                        "Your site refused our crawler ({why}). A firewall or CDN that turns a \
+                         known crawler away likely turns AI bots away too."
                     ),
                 ),
                 None => (
-                    "CDN · let CodoSEObot in".to_owned(),
-                    "CodoSEObot, a signed crawler, got your pages. Rules aimed at AI bots \
-                     themselves aren't tested."
+                    "CDN · let our crawler in".to_owned(),
+                    "Our crawler got your pages. Rules aimed at AI bots themselves aren't \
+                     tested."
                         .to_owned(),
                 ),
             };
