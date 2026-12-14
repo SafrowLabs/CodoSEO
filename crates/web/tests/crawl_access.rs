@@ -104,7 +104,7 @@ async fn an_unverified_cloud_site_shows_the_steps_and_keeps_saved_settings_inact
         "Example: username <code>preview</code>",
         "Extra request headers",
         "x-vercel-protection-bypass",
-        "CodoSEObot always follows your robots.txt",
+        "Our crawler always follows your robots.txt",
         "Crawl as",
         "CodoSEObot on a phone",
     ] {

@@ -79,10 +79,15 @@ pub struct ReachView {
     pub footnote: &'static str,
 }
 
-/// What the flow rests on, under every reach graph.
+/// What the flow rests on, under a reach graph with no fetch as AI bots (the hosted service).
 pub const FOOTNOTE: &str = "Based on your robots.txt and page directives. CodoSEO doesn't send \
      requests as AI bots, so firewall or CDN rules that treat those bots differently aren't \
      tested here.";
+
+/// The same, when a self-hosted copy fetched as the AI bots.
+pub const FOOTNOTE_SYNTHETIC: &str = "Based on your robots.txt and page directives, and on \
+     synthetic fetch checks: this server requested your pages with each bot's user agent from \
+     its own address. The real bots may be treated differently.";
 
 impl ReachView {
     /// The CDN step from CodoSEObot's own crawl, when it ran no fetch as AI bots (the hosted
@@ -700,6 +705,10 @@ pub fn build(domain: &str, base: &str, report: &AccessReport, intent: &Intent) -
         opted_out,
         robots_href: format!("{base}/ai-access/robots"),
         access_href: format!("{base}/ai-access"),
-        footnote: FOOTNOTE,
+        footnote: if report.probes.is_some() {
+            FOOTNOTE_SYNTHETIC
+        } else {
+            FOOTNOTE
+        },
     }
 }

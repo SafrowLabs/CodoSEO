@@ -122,7 +122,7 @@
           </table>
         </div>
         {% if let Some(why) = b.refused %}<p class="au-small c-warn bt-note">Your site refused our crawler ({{ why }}). A firewall or CDN that turns a known crawler away likely turns AI bots away too.</p>{% endif %}
-        <p class="au-small muted bt-note">Based on your robots.txt and page directives. CodoSEO doesn't send requests as AI bots, so firewall or CDN rules that treat those bots differently aren't tested here.</p>
+        <p class="au-small muted bt-note">{{ b.footnote }}</p>
         {% else %}
         <p class="au-empty">Each crawl checks robots.txt for every known AI bot and which AI products can use your pages. The table appears with the next crawl.</p>
         {% endif %}

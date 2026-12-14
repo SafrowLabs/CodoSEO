@@ -30,6 +30,8 @@ pub struct BotsTable {
     /// The site refused CodoSEObot's own crawl (a 401, 403, challenge or long `Retry-After`):
     /// what it answered. A site that turns a verified crawler away likely turns AI bots away too.
     pub refused: Option<String>,
+    /// What the verdicts rest on, under the table.
+    pub footnote: &'static str,
 }
 
 impl BotsTable {
@@ -365,6 +367,11 @@ pub fn bots_table(report: &AccessReport, intent: &Intent) -> BotsTable {
         unknown: !verdicts,
         rows,
         refused: None,
+        footnote: if report.probes.is_some() {
+            crate::routes::graph::reach::FOOTNOTE_SYNTHETIC
+        } else {
+            crate::routes::graph::reach::FOOTNOTE
+        },
     }
 }
 
