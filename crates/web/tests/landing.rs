@@ -53,7 +53,13 @@ async fn the_cloud_landing_renders_the_plans_from_the_code() {
         body.contains(&format!("<b>${pro}</b><span>a month</span>")),
         "{body}"
     );
-    assert!(body.contains(&format!("Watch every site you manage from ${lite}.")));
+    assert!(body.contains(&format!(
+        "Free for your first site. Watch every site you manage from ${lite}."
+    )));
+    // The comparison leads with the free plan, not the Lite price.
+    assert!(body.contains(&format!(
+        r#"<td class="us"><span class="y">Free</span><small>1 site; 5 sites for ${lite}</small></td>"#
+    )));
     for plan in [Plan::Free, Plan::Lite, Plan::Pro] {
         for line in plan_features(plan) {
             assert!(body.contains(&format!("<span>{line}</span>")), "{line}");
