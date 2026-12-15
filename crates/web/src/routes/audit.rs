@@ -163,6 +163,8 @@ pub struct DoneAudit {
     pub rich: Option<RichCard>,
     /// The rendered JavaScript sample; `None` when the install has no browser.
     pub render: Option<crate::routes::rendering::RenderCard>,
+    /// The Page speed section; `None` when the install has no PageSpeed Insights key.
+    pub speed: Option<crate::routes::pagespeed::SpeedSection>,
     /// The accessibility section; `None` for a crawl from before the accessibility checks.
     pub a11y: Option<A11ySection>,
 }
@@ -481,6 +483,7 @@ async fn load_body(state: &AppState, site: &Site, plan: Plan) -> Result<AuditBod
                 newest.filter(|c| c.status == CrawlStatus::Failed && c.number > crawl.number);
             let mut done = done_audit(state, site, &crawl, failed.as_ref()).await?;
             done.render = crate::routes::rendering::card(state, site.id, crawl.id, plan).await?;
+            done.speed = crate::routes::pagespeed::section(state, site.id, crawl.id, plan).await?;
             done.interest_link = state.config.mode == crate::config::Mode::Cloud
                 && crawl
                     .summary()
@@ -543,7 +546,13 @@ async fn done_audit(
 ) -> Result<DoneAudit, AppError> {
     let pool = &state.pool;
     // Oldest first, ending with `crawl` (both are the latest finished crawl, chosen alike).
-    let recent = crawls::recent_done(pool, site.id, TREND_CRAWLS).await?;
+    let mut recent = crawls::recent_done(pool, site.id, TREND_CRAWLS).await?;
+    // The speed score shows only while the install tests page speed.
+    if !state.config.psi {
+        for c in &mut recent {
+            c.speed_score = None;
+        }
+    }
     let times = reports::response_time_buckets(pool, crawl.id).await?;
     let next = sites::next_crawl_at(pool, site.id).await?;
     let ids: Vec<Uuid> = recent.iter().map(|c| c.id).collect();
@@ -719,6 +728,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
                 geo: c.geo_score,
                 overall: c.overall_score,
                 a11y: c.a11y_score,
+                speed: c.speed_score,
                 changes: changes.get(&c.id).cloned().unwrap_or_default(),
                 policy: policy_pins.get(&c.id).cloned().unwrap_or_default(),
             })
@@ -795,6 +805,7 @@ pub(crate) fn done_view(input: DoneInput<'_>) -> DoneAudit {
             .filter(|s| s.ran(CheckId::SchemaTypeUnknown))
             .map(|_| rich_card(&base, demo, &summary)),
         render: None,
+        speed: None,
         a11y,
     }
 }

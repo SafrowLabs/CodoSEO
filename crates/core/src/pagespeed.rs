@@ -295,7 +295,10 @@ pub fn parse(v: &Value) -> Result<PsiResult, String> {
             .and_then(Value::as_str)
             .unwrap_or(code)
             .trim();
-        return Err(format!("Lighthouse could not test the page: {}", clip(msg, 160)));
+        return Err(format!(
+            "Lighthouse could not test the page: {}",
+            clip(msg, 160)
+        ));
     }
     let category = |id: &str| -> Option<u8> {
         lh.pointer(&format!("/categories/{id}/score"))
@@ -325,9 +328,11 @@ pub fn parse(v: &Value) -> Result<PsiResult, String> {
     };
     // With too few visits to the URL Google fills `loadingExperience` with the origin's data
     // and says so: that is not the URL's own.
-    let url_level = v
-        .get("loadingExperience")
-        .filter(|l| !l.get("origin_fallback").and_then(Value::as_bool).unwrap_or(false));
+    let url_level = v.get("loadingExperience").filter(|l| {
+        !l.get("origin_fallback")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
     Ok(PsiResult {
         scores,
         lab,
@@ -343,7 +348,10 @@ fn field(v: &Value) -> Option<FieldData> {
     let metric = |key: &str, scale: f64| -> Option<FieldMetric> {
         let m = metrics.get(key)?;
         let p75 = m.get("percentile").and_then(Value::as_f64)? / scale;
-        let rating = m.get("category").and_then(Value::as_str).and_then(Rating::from_crux)?;
+        let rating = m
+            .get("category")
+            .and_then(Value::as_str)
+            .and_then(Rating::from_crux)?;
         Some(FieldMetric { p75, rating })
     };
     let data = FieldData {
@@ -405,11 +413,16 @@ fn opportunities(lh: &Value) -> Vec<Opportunity> {
         })
         .collect();
     out.sort_by(|a, b| {
-        (Reverse(a.savings_ms.unwrap_or(0)), Reverse(a.savings_bytes.unwrap_or(0)), &a.id).cmp(&(
-            Reverse(b.savings_ms.unwrap_or(0)),
-            Reverse(b.savings_bytes.unwrap_or(0)),
-            &b.id,
-        ))
+        (
+            Reverse(a.savings_ms.unwrap_or(0)),
+            Reverse(a.savings_bytes.unwrap_or(0)),
+            &a.id,
+        )
+            .cmp(&(
+                Reverse(b.savings_ms.unwrap_or(0)),
+                Reverse(b.savings_bytes.unwrap_or(0)),
+                &b.id,
+            ))
     });
     out.truncate(MAX_OPPORTUNITIES);
     out

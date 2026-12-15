@@ -196,7 +196,11 @@ fn one_bad_lab_run_never_alerts() {
     let tests = [point(1, 90, 2000.0), point(2, 60, 5000.0)];
     assert!(speed_alerts(&tests).is_empty());
     // pass, fail, pass: no alert either.
-    let tests = [point(1, 90, 2000.0), point(2, 60, 5000.0), point(3, 90, 2000.0)];
+    let tests = [
+        point(1, 90, 2000.0),
+        point(2, 60, 5000.0),
+        point(3, 90, 2000.0),
+    ];
     assert!(speed_alerts(&tests).is_empty());
 }
 

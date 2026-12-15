@@ -132,12 +132,7 @@ async fn new_site(db: &TestDb, plan: Option<&str>) -> (Uuid, Option<Uuid>) {
 }
 
 /// Crawls `site` once with `psi` and returns the crawl.
-async fn crawl(
-    db: &TestDb,
-    site: Uuid,
-    psi: Option<&PsiSettings>,
-    trigger: CrawlTrigger,
-) -> Uuid {
+async fn crawl(db: &TestDb, site: Uuid, psi: Option<&PsiSettings>, trigger: CrawlTrigger) -> Uuid {
     let crawl_queue = CrawlQueue::new(db.pool.clone());
     let job_queue = JobQueue::new(db.pool.clone());
     let id = crawl_queue
@@ -246,7 +241,11 @@ async fn plans_get_their_pages_and_devices() {
             .filter(|t| t.strategy == codoseo_core::pagespeed::Strategy::Mobile)
             .collect();
         assert_eq!(mobile.len(), pages, "{plan}");
-        assert_eq!(tests.len(), if desktop { pages * 2 } else { pages }, "{plan}");
+        assert_eq!(
+            tests.len(),
+            if desktop { pages * 2 } else { pages },
+            "{plan}"
+        );
         // The home page first.
         assert!(mobile[0].url.ends_with('/') && mobile[0].n == 1, "{plan}");
         assert_eq!(url::Url::parse(&mobile[0].url).unwrap().path(), "/");
@@ -274,7 +273,10 @@ async fn a_run_is_tested_scored_and_kept_apart_from_the_health_score() {
         .filter(|(k, _)| k == "category")
         .map(|(_, v)| v.as_str())
         .collect();
-    assert_eq!(cats, ["performance", "accessibility", "best-practices", "seo"]);
+    assert_eq!(
+        cats,
+        ["performance", "accessibility", "best-practices", "seo"]
+    );
     assert!(q.contains(&("strategy".to_owned(), "mobile".to_owned())));
     assert!(q.contains(&("key".to_owned(), "test-key-123".to_owned())));
 
@@ -348,7 +350,9 @@ async fn the_daily_budgets_stop_calls_plainly() {
     assert_eq!(run.status, "done");
     assert_eq!(run.score, Some(72));
     assert_eq!(
-        store::usage_today(&db.pool, account.unwrap()).await.unwrap(),
+        store::usage_today(&db.pool, account.unwrap())
+            .await
+            .unwrap(),
         (2, 2)
     );
 
@@ -381,7 +385,10 @@ async fn a_429_is_retried_and_each_try_counted() {
     assert_eq!(fake.calls(), 3);
     assert_eq!(tests_of(&db, c).await[0].status, "done");
     assert_eq!(
-        store::usage_today(&db.pool, account.unwrap()).await.unwrap().1,
+        store::usage_today(&db.pool, account.unwrap())
+            .await
+            .unwrap()
+            .1,
         3
     );
 }
@@ -503,7 +510,10 @@ async fn a_newer_crawl_supersedes_an_unfinished_run() {
     let (site, _) = new_site(&db, Some("lite")).await;
     let first = crawl(&db, site, Some(&settings), CrawlTrigger::Manual).await;
     let second = crawl(&db, site, Some(&settings), CrawlTrigger::Manual).await;
-    let old = store::run_for_crawl(&db.pool, first).await.unwrap().unwrap();
+    let old = store::run_for_crawl(&db.pool, first)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(old.status, "superseded");
     assert!(
         tests_of(&db, first)
@@ -512,6 +522,9 @@ async fn a_newer_crawl_supersedes_an_unfinished_run() {
             .all(|t| t.status == "failed" && t.error.as_deref() == Some(store::SUPERSEDED))
     );
     drain(&db, &settings).await;
-    let new = store::run_for_crawl(&db.pool, second).await.unwrap().unwrap();
+    let new = store::run_for_crawl(&db.pool, second)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(new.status, "done");
 }

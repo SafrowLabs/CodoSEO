@@ -1,0 +1,105 @@
+{#- The Page speed section (`routes::pagespeed::SpeedSection`), on the site audit and polled
+    on its own while the crawl's PageSpeed Insights run is under way. -#}
+{% macro cell(c) %}{% if c.value.is_empty() %}<span class="muted">No data</span>{% else %}<span class="mono sp-v">{{ c.value }}</span>{% if let Some(r) = c.rating %}<span class="sp-pill is-{{ r.0 }}">{{ r.1 }}</span>{% endif %}{% endif %}{% endmacro %}
+<section id="speed" class="card fx speed" aria-labelledby="speed-h"{% if polls() %} hx-get="{{ base }}/audit/speed?n={{ poll + 1 }}" hx-trigger="every 10s" hx-swap="outerHTML"{% endif %}>
+  <div class="fx-top">
+    <div class="fx-title-block">
+      <h2 id="speed-h">Page speed</h2>
+      <p class="muted">{{ line }}</p>
+    </div>
+    {% if let Some(sc) = score %}
+    <div class="a11y-score"><span class="a11y-num"><b>{{ sc }}</b><small>/100</small></span><span class="muted">Speed score, mean mobile Performance</span></div>
+    {% endif %}
+  </div>
+  {% if !progress.is_empty() %}
+  <div class="sp-progress" role="status">{% if kind == "running" %}<span class="spinner on" aria-hidden="true"></span>{% endif %}<span>{{ progress }}</span></div>
+  {% endif %}
+  {% if let Some(h) = home %}
+  <div class="sp-home">
+    <div class="sp-block">
+      <div class="sp-h"><h3>Lighthouse</h3><span class="sp-src is-lab">Lab test by Google</span><span class="muted sp-where" title="{{ h.url }}">{{ h.label }} · mobile</span></div>
+      <div class="sp-gauges">
+        {% for g in h.gauges %}
+        <div class="sp-gauge is-{{ g.tone }}">
+          <span class="sp-ring"><svg viewBox="0 0 36 36" aria-hidden="true"><circle class="sp-track" cx="18" cy="18" r="15.9"/><circle class="sp-arc" cx="18" cy="18" r="15.9" pathLength="100" stroke-dasharray="{{ g.pct }} 100"/></svg><b>{{ g.value }}</b></span>
+          <span class="sp-gl">{{ g.label }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% if !h.lab_extra.is_empty() %}
+      <ul class="sp-lab">{% for x in h.lab_extra %}<li><span class="muted">{{ x.0 }}</span><span class="mono">{{ x.1 }}</span></li>{% endfor %}</ul>
+      {% endif %}
+      <p class="sp-note muted">Scores 90 and up are good, 50 to 89 need improvement, under 50 are poor. A lab test runs once on an emulated phone and network, so scores move a little from run to run.</p>
+    </div>
+    <div class="sp-block">
+      <div class="sp-h"><h3>Core Web Vitals</h3>{% if let Some(a) = h.assessment %}<span class="badge {% if a.0 %}t-ok{% else %}sev-critical{% endif %}">{{ a.1 }}</span>{% endif %}</div>
+      <div class="sp-scroll">
+        <table class="sp-cwv">
+          <thead><tr>
+            <th scope="col">Metric</th>
+            <th scope="col"><span class="sp-src is-field">Real users, last 28 days</span><small>this page</small></th>
+            <th scope="col"><span class="sp-src is-field">Real users, last 28 days</span><small>whole site</small></th>
+            <th scope="col"><span class="sp-src is-lab">Lab test by Google</span><small>this page</small></th>
+          </tr></thead>
+          <tbody>
+            {% for v in h.vitals %}
+            <tr>
+              <th scope="row"><b>{{ v.short }}</b><small>{{ v.name }}</small></th>
+              <td>{% call cell(v.field) %}{% endcall %}</td>
+              <td>{% call cell(v.origin) %}{% endcall %}</td>
+              <td>{% if v.short == "INP" %}<span class="muted">Not in a lab test</span>{% else %}{% call cell(v.lab) %}{% endcall %}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if h.no_field %}
+      <p class="sp-note sp-nofield">No real-user data yet: the Chrome UX Report has too few Chrome visits to this page and to your site over the last 28 days. Google judges Core Web Vitals on real users once there are enough; until then the lab test is the guide.</p>
+      {% else if h.origin_only %}
+      <p class="sp-note">This page has too few visits for real-user data of its own, so the whole site's is shown.</p>
+      {% endif %}
+      <p class="sp-note muted">Google's thresholds at the 75th percentile: LCP 2.5 s, INP 200 ms, CLS 0.1. A lab test has no visitor, so it has no INP.</p>
+    </div>
+  </div>
+  {% endif %}
+  {% if !fixes.is_empty() %}
+  <div class="sp-fixes">
+    <h3>Top fixes</h3>
+    <ul class="au-list">
+      {% for f in fixes %}<li><span><span class="k">{{ f.title }}</span>{% if !f.saving.is_empty() %}<span class="mono sp-save">{{ f.saving }}</span>{% endif %}<span class="mono num">{{ f.pages }}</span></span></li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  {% if !rows.is_empty() %}
+  <div class="sp-scroll sp-pages">
+    <table class="sp-table">
+      <thead><tr><th scope="col">Page</th><th scope="col">Device</th><th scope="col" title="Performance">Perf.</th><th scope="col" title="Accessibility">A11y</th><th scope="col" title="Best Practices">Best pr.</th><th scope="col">SEO</th><th scope="col">LCP</th><th scope="col">CLS</th><th scope="col" title="Total Blocking Time">TBT</th><th scope="col">Vitals</th></tr></thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td class="sp-url"><span class="mono" title="{{ r.url }}">{{ r.label }}</span>{% if r.reused %} <span class="tag" title="Reused from a test of this page under 24 hours old">reused</span>{% endif %}</td>
+          <td>{{ r.device }}</td>
+          {% if let Some(e) = r.error %}
+          <td colspan="8" class="sp-err">{{ e }}</td>
+          {% else if r.pending %}
+          <td colspan="8" class="muted">Waiting for its test</td>
+          {% else %}
+          {% for s in r.scores %}<td><span class="sp-score is-{{ s.1 }}">{{ s.0 }}</span></td>{% endfor %}
+          <td>{% call cell(r.lcp) %}{% endcall %}</td>
+          <td>{% call cell(r.cls) %}{% endcall %}</td>
+          <td>{% call cell(r.tbt) %}{% endcall %}</td>
+          <td>{% if let Some(v) = r.vitals %}<span class="sp-pill is-{{ v.0 }}">{{ v.1 }}</span>{% else %}<span class="muted">No data</span>{% endif %}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% if !meta.is_empty() || upsell.is_some() %}
+  <div class="fx-foot sp-foot">
+    {% if !meta.is_empty() %}<span class="muted">{{ meta }}. Vitals per page: real users of the page when Google has enough data, else the lab test.</span>{% endif %}
+    {% if let Some(u) = upsell %}<span>{{ u }} <a class="au-link" href="/billing">See plans</a></span>{% endif %}
+  </div>
+  {% endif %}
+</section>

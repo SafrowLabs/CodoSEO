@@ -258,7 +258,7 @@ async fn setup(plan: Plan) -> Fixture {
     }
 }
 
-const KEYED_TOOLS: [&str; 17] = [
+const KEYED_TOOLS: [&str; 18] = [
     "accept_incident",
     "compare_policy",
     "get_ai_access",
@@ -266,6 +266,7 @@ const KEYED_TOOLS: [&str; 17] = [
     "get_fix",
     "get_issue_urls",
     "get_page",
+    "get_page_speed",
     "get_policy",
     "get_site_health",
     "list_sites",
@@ -333,6 +334,7 @@ async fn with_a_key_the_tool_list_is_exactly_the_keyed_tools() {
                 | "get_changes"
                 | "get_site_health"
                 | "get_ai_access"
+                | "get_page_speed"
                 | "get_fix"
                 // These return the incident, with the site's strings in it.
                 | "recheck_incident"
@@ -1622,6 +1624,13 @@ impl CloudBackend for Faulty {
         unimplemented!()
     }
     async fn run_crawl(&self, _: &ApiCaller, _: &str) -> Result<CrawlQueued, String> {
+        unimplemented!()
+    }
+    async fn page_speed(
+        &self,
+        _: &ApiCaller,
+        _: &str,
+    ) -> Result<codoseo_mcp::cloud::types::PageSpeedInfo, String> {
         unimplemented!()
     }
     async fn policy(

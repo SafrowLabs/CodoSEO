@@ -112,11 +112,18 @@ impl PsiSettings {
                 }
             }
         };
-        s.install_daily = number("CODOSEO_PSI_DAILY_BUDGET", DEFAULT_INSTALL_DAILY, 10_000_000);
-        s.account_daily = number("CODOSEO_PSI_ACCOUNT_DAILY", DEFAULT_ACCOUNT_DAILY, 10_000_000);
-        s.self_hosted_pages = var("CODOSEO_PSI_PAGES").map(|_| {
-            number("CODOSEO_PSI_PAGES", 10, u32::from(MAX_PAGES)) as u8
-        });
+        s.install_daily = number(
+            "CODOSEO_PSI_DAILY_BUDGET",
+            DEFAULT_INSTALL_DAILY,
+            10_000_000,
+        );
+        s.account_daily = number(
+            "CODOSEO_PSI_ACCOUNT_DAILY",
+            DEFAULT_ACCOUNT_DAILY,
+            10_000_000,
+        );
+        s.self_hosted_pages = var("CODOSEO_PSI_PAGES")
+            .map(|_| number("CODOSEO_PSI_PAGES", 10, u32::from(MAX_PAGES)) as u8);
         if let Some(endpoint) = var("CODOSEO_PSI_ENDPOINT") {
             match Url::parse(&endpoint) {
                 Ok(u) if matches!(u.scheme(), "http" | "https") => s.endpoint = u,
@@ -270,10 +277,8 @@ pub async fn call(
 }
 
 /// What the plain failure for a spent budget says.
-pub const INSTALL_FULL: &str =
-    "Not tested: today's page speed budget for this install is used up. The next crawl tries again.";
-pub const ACCOUNT_FULL: &str =
-    "Not tested: your account's page speed tests for today are used up. The next crawl tries again.";
+pub const INSTALL_FULL: &str = "Not tested: today's page speed budget for this install is used up. The next crawl tries again.";
+pub const ACCOUNT_FULL: &str = "Not tested: your account's page speed tests for today are used up. The next crawl tries again.";
 
 /// Runs one claimed test: reuse, else budget, call and retries (see the module doc).
 pub async fn test_one(
@@ -526,7 +531,11 @@ mod tests {
             (Plan::Pro, (10, true)),
             (Plan::SelfHosted, (3, true)),
         ] {
-            assert_eq!(s.plan_for(plan, &PlanLimits::for_plan(plan)), want, "{plan:?}");
+            assert_eq!(
+                s.plan_for(plan, &PlanLimits::for_plan(plan)),
+                want,
+                "{plan:?}"
+            );
         }
     }
 }

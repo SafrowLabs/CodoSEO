@@ -23,9 +23,9 @@ use codoseo_mcp::cloud::types::{
     AiIncidentInfo, AiLagInfo, AiLlmsTxtInfo, AiNotProbedInfo, AiProbeBotInfo, AiProbesInfo,
     AiRecheckInfo, AiRecheckQueued, AiRemedyInfo, AiRobotsInfo, AiSnippetInfo, ChangeInfo,
     ChangesPage, CrawlHealth, CrawlQueued, GapChange, IssueUrlsPage, MAX_AI_CONTENT_PAGES,
-    PageInfo, PageIssue, PolicyComparison, PolicyInfo, PolicyKeyChange, PolicyPreview,
-    PolicySaveOutcome, RedirectHop, RuleChange, ScoreChange, SiteHealth, SiteInfo, Usage, clip,
-    clip_change_text,
+    PageInfo, PageIssue, PageSpeedInfo, PageSpeedTest, PolicyComparison, PolicyInfo,
+    PolicyKeyChange, PolicyPreview, PolicySaveOutcome, RedirectHop, RuleChange, ScoreChange,
+    SiteHealth, SiteInfo, Usage, clip, clip_change_text,
 };
 use codoseo_mcp::local::{stop_reason_code, stop_reason_words};
 use codoseo_mcp::types::{FailingCheck, MAX_FAILING_CHECKS, UrlRow, rank_failing};
@@ -42,6 +42,47 @@ use url::Url;
 use uuid::Uuid;
 
 use super::auth::ApiCaller;
+
+/// What the page speed routes and tool say on an install without a PageSpeed Insights key.
+pub const PAGE_SPEED_OFF: &str = "Page speed is not switched on for this install: it needs a \
+     Google PageSpeed Insights API key (CODOSEO_PSI_KEY).";
+
+/// One stored test as the API shows it.
+fn page_speed_test(t: codoseo_store::pagespeed::StoredTest) -> PageSpeedTest {
+    use codoseo_core::pagespeed::Metric;
+    use codoseo_mcp::cloud::types::VitalInfo;
+    let vitals = t
+        .result
+        .as_ref()
+        .map(|r| {
+            Metric::ALL
+                .iter()
+                .filter_map(|m| {
+                    r.verdict(*m).map(|v| VitalInfo {
+                        metric: *m,
+                        pass: v.pass,
+                        value: v.value,
+                        source: v.source,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    PageSpeedTest {
+        url: t.url,
+        strategy: t.strategy,
+        status: t.status,
+        fetched_at: t.fetched_at,
+        reused: t.reused,
+        scores: t.result.as_ref().map(|r| r.scores),
+        lab: t.result.as_ref().map(|r| r.lab),
+        field_url: t.result.as_ref().and_then(|r| r.field_url.clone()),
+        field_origin: t.result.as_ref().and_then(|r| r.field_origin.clone()),
+        vitals,
+        opportunities: t.result.map(|r| r.opportunities).unwrap_or_default(),
+        error: t.error,
+    }
+}
 use super::error::AgentError;
 use crate::ai_incident::{self, IncidentRecord, Phase};
 use crate::crawl_policy::{limit_message, manual_priority};
@@ -183,6 +224,12 @@ impl<'a> AgentService<'a> {
             self.changes_work(caller, site, severity, limit, offset),
         )
         .await
+    }
+
+    /// The site's newest page speed run; refused when the install has no PageSpeed Insights key.
+    pub async fn page_speed(&self, caller: &ApiCaller, site: &str) -> Reply<PageSpeedInfo> {
+        self.metered(caller, self.page_speed_work(caller, site))
+            .await
     }
 
     pub async fn ai_access(&self, caller: &ApiCaller, site: &str) -> Reply<AiAccessInfo> {
@@ -839,6 +886,41 @@ impl<'a> AgentService<'a> {
                 sources: r.sources.clone(),
                 grade: r.grade,
             },
+        })
+    }
+
+    async fn page_speed_work(
+        &self,
+        caller: &ApiCaller,
+        site: &str,
+    ) -> Result<PageSpeedInfo, AgentError> {
+        if !self.state.config.psi {
+            return Err(AgentError::NotFound(PAGE_SPEED_OFF.to_owned()));
+        }
+        let pool = &self.state.pool;
+        let site = self.site(caller, site).await?;
+        let Some(run) = codoseo_store::pagespeed::latest_run(pool, site.id).await? else {
+            return Ok(PageSpeedInfo {
+                site_id: site.id,
+                crawl_id: None,
+                status: None,
+                speed_score: None,
+                note: Some(
+                    "No page speed test yet: the main pages are tested after the site's next \
+                     crawl."
+                        .to_owned(),
+                ),
+                tests: Vec::new(),
+            });
+        };
+        let tests = codoseo_store::pagespeed::tests(pool, run.id).await?;
+        Ok(PageSpeedInfo {
+            site_id: site.id,
+            crawl_id: Some(run.crawl_id),
+            status: Some(run.status.clone()),
+            speed_score: run.score.and_then(|s| u8::try_from(s).ok()),
+            note: None,
+            tests: tests.into_iter().map(page_speed_test).collect(),
         })
     }
 

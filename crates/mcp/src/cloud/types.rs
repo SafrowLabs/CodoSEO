@@ -945,3 +945,76 @@ pub struct PolicyComparison {
     pub health: ScoreChange,
     pub geo: ScoreChange,
 }
+
+/// `get_page_speed` and `GET /api/v1/sites/{site}/pagespeed`: the site's newest Google
+/// PageSpeed Insights run (the newest with a finished test). The speed score is the mean mobile
+/// Lighthouse Performance score of the run's pages, and never part of the health score.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageSpeedInfo {
+    pub site_id: Uuid,
+    /// The crawl the run followed; absent before the first run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_id: Option<Uuid>,
+    /// `queued` (tests still running), `done` or `superseded` (a newer crawl started its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_score: Option<u8>,
+    /// Why there is nothing to show yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Home page first, mobile before desktop.
+    pub tests: Vec<PageSpeedTest>,
+}
+
+/// One PageSpeed Insights test of one page on one device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageSpeedTest {
+    pub url: String,
+    pub strategy: codoseo_core::pagespeed::Strategy,
+    /// `queued`, `running`, `done` or `failed`.
+    pub status: String,
+    /// When Google ran the test.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fetched_at: Option<OffsetDateTime>,
+    /// The result of a test of the same page under 24 hours old, reused instead of a new call.
+    pub reused: bool,
+    /// Lighthouse's four category scores (lab test by Google).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores: Option<codoseo_core::pagespeed::Scores>,
+    /// What the lab test measured: `lcp_ms`, `cls`, `tbt_ms`, `fcp_ms`, `si_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lab: Option<codoseo_core::pagespeed::LabData>,
+    /// Real Chrome users of this page over the last 28 days (Chrome UX Report); absent with too
+    /// few visits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_url: Option<codoseo_core::pagespeed::FieldData>,
+    /// Real Chrome users of the whole origin over the last 28 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_origin: Option<codoseo_core::pagespeed::FieldData>,
+    /// Per vital (`lcp`, `inp`, `cls`): passes Google's threshold or not, judged on this page's
+    /// field data when it has some, else the lab test (no INP in a lab test).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vitals: Vec<VitalInfo>,
+    /// Lighthouse's suggestions with the largest estimated savings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opportunities: Vec<codoseo_core::pagespeed::Opportunity>,
+    /// Why the test failed, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One Core Web Vital's verdict on a test.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VitalInfo {
+    pub metric: codoseo_core::pagespeed::Metric,
+    pub pass: bool,
+    /// Milliseconds for LCP and INP, unitless for CLS.
+    pub value: f64,
+    /// `field` (real users of the page) or `lab`.
+    pub source: codoseo_core::pagespeed::VitalsSource,
+}

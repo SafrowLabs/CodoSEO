@@ -347,7 +347,11 @@ pub async fn finish(
 }
 
 /// Hands a claimed test back to the queue, untried (the worker is shutting down).
-pub async fn unclaim(pool: &PgPool, test: &ClaimedTest, worker_id: &str) -> Result<(), sqlx::Error> {
+pub async fn unclaim(
+    pool: &PgPool,
+    test: &ClaimedTest,
+    worker_id: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE psi_results SET status = 'queued', worker_id = NULL, started_at = NULL \
          WHERE run_id = $1 AND n = $2 AND strategy = $3 AND status = 'running' \
@@ -488,7 +492,11 @@ pub async fn settle(pool: &PgPool, run_id: Uuid) -> Result<Option<Settled>, sqlx
     .collect();
     let scores: Vec<(Strategy, Option<u8>)> = tests
         .iter()
-        .filter_map(|t| t.result.as_ref().map(|r| (t.strategy, r.scores.performance)))
+        .filter_map(|t| {
+            t.result
+                .as_ref()
+                .map(|r| (t.strategy, r.scores.performance))
+        })
         .collect();
     let score = summary_score(&scores);
     sqlx::query(

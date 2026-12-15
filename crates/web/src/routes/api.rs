@@ -37,6 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/sites/{site}/page", get(page))
         .route("/sites/{site}/changes", get(changes))
         .route("/sites/{site}/ai-access", get(ai_access))
+        .route("/sites/{site}/pagespeed", get(page_speed))
         .route("/sites/{site}/policy", get(get_policy).put(put_policy))
         .route("/sites/{site}/policy/preview", post(preview_policy))
         .route("/sites/{site}/ai-access/incidents", get(incident_export))
@@ -229,6 +230,17 @@ async fn changes(
             .await
     })
     .await
+}
+
+async fn page_speed(
+    State(state): State<AppState>,
+    caller: ApiCaller,
+    Path(site): Path<String>,
+) -> Response {
+    respond(
+        StatusCode::OK,
+        AgentService::new(&state).page_speed(&caller, &site).await,
+    )
 }
 
 async fn ai_access(

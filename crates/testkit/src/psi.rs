@@ -24,8 +24,8 @@ pub fn mobile_with(performance: f64, lcp_ms: f64) -> String {
 
 /// [`mobile_with`] without any field data, so the vitals are judged on the lab values.
 pub fn lab_only(performance: f64, lcp_ms: f64) -> String {
-    let mut v: serde_json::Value = serde_json::from_str(&mobile_with(performance, lcp_ms))
-        .expect("fixture parses");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&mobile_with(performance, lcp_ms)).expect("fixture parses");
     let o = v.as_object_mut().expect("an object");
     o.remove("loadingExperience");
     o.remove("originLoadingExperience");

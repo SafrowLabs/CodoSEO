@@ -38,6 +38,9 @@ pub struct TrendPoint {
     pub overall: Option<i16>,
     /// `None` for a crawl from before the accessibility score was kept.
     pub a11y: Option<i16>,
+    /// The page speed score (`crawls.speed_score`): `None` without a PageSpeed Insights run.
+    /// Drawn, but never a move in a pin or the sentence: lab tests vary from run to run.
+    pub speed: Option<i16>,
     pub changes: ChangeCounts,
     /// The policy changes that judged this crawl again, oldest first.
     pub policy: Vec<PolicyPin>,
@@ -54,7 +57,7 @@ pub struct PolicyPin {
 
 /// One score of one crawl, as a bar from 0.
 pub struct Bar {
-    /// `overall`, `seo`, `geo` or `a11y`.
+    /// `overall`, `seo`, `geo`, `a11y` or `speed`.
     pub key: &'static str,
     pub x: f64,
     pub y: f64,
@@ -185,6 +188,10 @@ pub fn trend(points: &[TrendPoint], next: Option<OffsetDateTime>, now: OffsetDat
     ];
     if points.iter().any(|p| p.a11y.is_some()) {
         series.push(("a11y", "Accessibility", |p| p.a11y));
+    }
+    // Page speed likewise, once a crawl on the chart has a PageSpeed Insights run.
+    if points.iter().any(|p| p.speed.is_some()) {
+        series.push(("speed", "Speed", |p| p.speed));
     }
     let group = slot(n).min((X1 - X0) / MIN_SLOTS) * GROUP;
     let w = group / series.len() as f64;
@@ -420,6 +427,7 @@ mod tests {
             geo,
             overall: geo.map(|g| (0.6 * f64::from(seo) + 0.4 * f64::from(g)).round() as i16),
             a11y: None,
+            speed: None,
             changes,
             policy: Vec::new(),
         }
