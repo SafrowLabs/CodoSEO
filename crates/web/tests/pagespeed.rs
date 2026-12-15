@@ -318,12 +318,14 @@ async fn the_api_returns_the_newest_run() {
     assert_eq!(home["field_origin"]["lcp"]["rating"], "needs_improvement");
     assert_eq!(home["vitals"][0]["metric"], "lcp");
     assert_eq!(home["vitals"][0]["source"], "field");
-    assert_eq!(
-        home["opportunities"][0]["id"],
-        "render-blocking-resources"
-    );
+    assert_eq!(home["opportunities"][0]["id"], "render-blocking-resources");
     assert!(tests[1].get("field_url").is_none());
     assert_eq!(tests[1]["vitals"][0]["source"], "lab");
     assert_eq!(tests[2]["status"], "failed");
-    assert!(tests[2]["error"].as_str().unwrap().contains("could not test"));
+    assert!(
+        tests[2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not test")
+    );
 }

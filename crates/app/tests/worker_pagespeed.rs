@@ -28,13 +28,16 @@ use support::TestDb;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// The query strings of the calls made, in order.
+type Calls = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
 /// The stand-in API: answers from a queue of (status, body), then with the default; counts
 /// calls and keeps the query strings.
 #[derive(Clone)]
 struct FakePsi {
     answers: Arc<Mutex<VecDeque<(u16, String)>>>,
     default: Arc<Mutex<String>>,
-    calls: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    calls: Calls,
 }
 
 impl FakePsi {
@@ -85,7 +88,6 @@ async fn fake_psi() -> (FakePsi, PsiSettings) {
     settings.endpoint = server.url("/runPagespeed");
     settings.retry_pause = Duration::from_millis(10);
     settings.timeout = Duration::from_secs(5);
-    std::mem::forget(server);
     (fake, settings)
 }
 
@@ -267,7 +269,7 @@ async fn a_run_is_tested_scored_and_kept_apart_from_the_health_score() {
     drain(&db, &settings).await;
     assert_eq!(fake.calls(), 5);
     // Every call asks for the four categories on mobile, with the key.
-    let q = &fake.calls.lock().unwrap()[0];
+    let q = fake.calls.lock().unwrap()[0].clone();
     let cats: Vec<&str> = q
         .iter()
         .filter(|(k, _)| k == "category")
