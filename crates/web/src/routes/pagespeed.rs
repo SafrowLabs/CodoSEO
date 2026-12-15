@@ -535,11 +535,17 @@ async fn partial(
     Query(q): Query<PollQuery>,
 ) -> Result<Response, AppError> {
     let site = load_site(&state, &user, site_id(&site)?).await?;
+    // 286 tells htmx to stop polling: nothing (more) to show here.
+    let stop = || {
+        axum::http::StatusCode::from_u16(286)
+            .unwrap_or(axum::http::StatusCode::NO_CONTENT)
+            .into_response()
+    };
     let Some(crawl) = codoseo_store::crawls::latest_done(&state.pool, site.id).await? else {
-        return Err(AppError::NotFound);
+        return Ok(stop());
     };
     let Some(mut s) = section(&state, site.id, crawl.id, user.account.plan).await? else {
-        return Err(AppError::NotFound);
+        return Ok(stop());
     };
     s.poll = q.n.unwrap_or(1).min(MAX_POLLS + 1);
     Ok(html(&s)?.into_response())
