@@ -83,3 +83,22 @@ pub async fn sitemap(State(state): State<AppState>) -> Result<Response, AppError
     )
         .into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LLMS_TXT;
+
+    /// llms.txt checkers (Lighthouse's included) want one H1 first and Markdown links, not bare URLs.
+    #[test]
+    fn llms_txt_has_h1_and_markdown_links() {
+        assert!(LLMS_TXT.starts_with("# CodoSEO\n"));
+        assert!(LLMS_TXT.matches("](https://").count() >= 10);
+        let bare = LLMS_TXT
+            .lines()
+            .filter(|l| !l.starts_with("    "))
+            .flat_map(|l| l.match_indices("https://").map(move |(i, _)| &l[..i]))
+            .filter(|before| !before.ends_with("]("))
+            .count();
+        assert_eq!(bare, 0, "every URL in llms.txt should be a Markdown link");
+    }
+}
