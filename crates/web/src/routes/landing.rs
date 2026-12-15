@@ -734,17 +734,26 @@ mod tests {
 
     #[test]
     fn page_speed_is_on_the_cards_only_with_a_key() {
-        assert_eq!(plan_features_for(Plan::Free, false), plan_features(Plan::Free));
         assert_eq!(
-            plan_features_for(Plan::Free, true).last().map(String::as_str),
+            plan_features_for(Plan::Free, false),
+            plan_features(Plan::Free)
+        );
+        assert_eq!(
+            plan_features_for(Plan::Free, true)
+                .last()
+                .map(String::as_str),
             Some("Page speed and Core Web Vitals of your home page, on mobile")
         );
         assert_eq!(
-            plan_features_for(Plan::Lite, true).last().map(String::as_str),
+            plan_features_for(Plan::Lite, true)
+                .last()
+                .map(String::as_str),
             Some("Page speed and Core Web Vitals of 5 main pages, on mobile")
         );
         assert_eq!(
-            plan_features_for(Plan::Pro, true).last().map(String::as_str),
+            plan_features_for(Plan::Pro, true)
+                .last()
+                .map(String::as_str),
             Some("Page speed and Core Web Vitals of 10 main pages, on mobile and desktop")
         );
     }
