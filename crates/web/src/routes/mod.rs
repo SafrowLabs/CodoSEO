@@ -32,6 +32,7 @@ pub mod legal;
 pub mod list_checks;
 pub mod mcp;
 pub mod monitoring;
+pub mod pagespeed;
 pub mod policy;
 pub mod policy_seo;
 pub mod quick;
@@ -67,6 +68,7 @@ pub fn router() -> Router<AppState> {
         .merge(graph::routes())
         .merge(audit::routes())
         .merge(rendering::routes())
+        .merge(pagespeed::routes())
         .merge(changes::routes())
         .merge(ai_access::routes())
         .merge(policy::routes())

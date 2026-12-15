@@ -5,6 +5,7 @@ pub mod access;
 pub mod budget;
 pub mod list;
 pub mod live;
+pub mod pagespeed;
 pub mod probes;
 pub mod prune;
 pub mod render;

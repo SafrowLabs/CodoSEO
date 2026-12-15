@@ -2,6 +2,7 @@
 //! builder for small generated sites. Not published.
 
 pub mod cdp;
+pub mod psi;
 mod server;
 mod site;
 

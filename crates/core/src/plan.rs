@@ -62,6 +62,14 @@ pub struct PlanLimits {
     /// none. Only used when the install has a browser configured.
     #[serde(default)]
     pub render_pages: u8,
+    /// Main pages tested with Google PageSpeed Insights after each monitored crawl (the home
+    /// page first, see `codoseo_core::pagespeed::main_pages`); 0 means none. Only used when
+    /// the install has a PageSpeed Insights key (`CODOSEO_PSI_KEY`).
+    #[serde(default)]
+    pub psi_pages: u8,
+    /// Whether those pages are also tested on desktop (always on mobile).
+    #[serde(default)]
+    pub psi_desktop: bool,
 }
 
 const HOUR: u64 = 3600;
@@ -86,6 +94,8 @@ impl PlanLimits {
                 ai_rechecks_per_day: Some(3),
                 max_must_work: Some(5),
                 render_pages: 0,
+                psi_pages: 1,
+                psi_desktop: false,
             },
             Plan::Lite => PlanLimits {
                 max_sites: Some(5),
@@ -104,6 +114,8 @@ impl PlanLimits {
                 ai_rechecks_per_day: Some(20),
                 max_must_work: Some(20),
                 render_pages: 10,
+                psi_pages: 5,
+                psi_desktop: false,
             },
             Plan::Pro => PlanLimits {
                 max_sites: Some(10),
@@ -122,6 +134,8 @@ impl PlanLimits {
                 ai_rechecks_per_day: Some(60),
                 max_must_work: Some(50),
                 render_pages: 20,
+                psi_pages: 10,
+                psi_desktop: true,
             },
             // No plan caps, but finite defaults so a calendar or faceted search
             // can't crawl forever. Self-hosters can raise them in config.
@@ -143,6 +157,8 @@ impl PlanLimits {
                 ai_rechecks_per_day: None,
                 max_must_work: None,
                 render_pages: 20,
+                psi_pages: 10,
+                psi_desktop: true,
             },
         }
     }
@@ -169,6 +185,9 @@ impl PlanLimits {
             // A no-signup audit is judged under the default policy, which lists none.
             max_must_work: Some(0),
             render_pages: 0,
+            // A no-signup audit never spends the PageSpeed Insights quota.
+            psi_pages: 0,
+            psi_desktop: false,
         }
     }
 }

@@ -1,0 +1,38 @@
+{
+  "captchaResult": "CAPTCHA_NOT_NEEDED",
+  "kind": "pagespeedonline#result",
+  "id": "https://example.com/blog/post",
+  "loadingExperience": {
+    "initial_url": "https://example.com/blog/post"
+  },
+  "lighthouseResult": {
+    "requestedUrl": "https://example.com/blog/post",
+    "finalUrl": "https://example.com/blog/post",
+    "finalDisplayedUrl": "https://example.com/blog/post",
+    "lighthouseVersion": "12.6.0",
+    "fetchTime": "2026-12-14T09:14:02.118Z",
+    "runWarnings": [],
+    "audits": {
+      "first-contentful-paint": {"id": "first-contentful-paint", "title": "First Contentful Paint", "score": 0.4, "numericValue": 3211.0, "displayValue": "3.2 s"},
+      "largest-contentful-paint": {"id": "largest-contentful-paint", "title": "Largest Contentful Paint", "score": 0.12, "numericValue": 6120.4, "displayValue": "6.1 s"},
+      "total-blocking-time": {"id": "total-blocking-time", "title": "Total Blocking Time", "score": 0.3, "numericValue": 910.0, "displayValue": "910 ms"},
+      "cumulative-layout-shift": {"id": "cumulative-layout-shift", "title": "Cumulative Layout Shift", "score": 0.45, "numericValue": 0.31, "displayValue": "0.31"},
+      "speed-index": {"id": "speed-index", "title": "Speed Index", "score": 0.3, "numericValue": 7012.9, "displayValue": "7.0 s"},
+      "unminified-javascript": {
+        "id": "unminified-javascript",
+        "title": "Minify JavaScript",
+        "score": 0.5,
+        "scoreDisplayMode": "metricSavings",
+        "metricSavings": {"FCP": 150, "LCP": 150},
+        "details": {"type": "opportunity", "headings": [], "items": [], "overallSavingsMs": 150, "overallSavingsBytes": 40960}
+      }
+    },
+    "categories": {
+      "performance": {"id": "performance", "title": "Performance", "score": 0.38},
+      "accessibility": {"id": "accessibility", "title": "Accessibility", "score": 0.79},
+      "best-practices": {"id": "best-practices", "title": "Best Practices", "score": 0.78},
+      "seo": {"id": "seo", "title": "SEO", "score": 1}
+    }
+  },
+  "analysisUTCTimestamp": "2026-12-14T09:14:02.118Z"
+}

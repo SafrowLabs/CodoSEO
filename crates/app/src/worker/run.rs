@@ -90,6 +90,8 @@ pub struct WorkerSettings {
     pub access_key: Option<AccessKey>,
     /// The rendered JavaScript sample: `None` (off) unless `CODOSEO_RENDER_CDP_URL` is set.
     pub render: Option<std::sync::Arc<crate::worker::render::RenderSettings>>,
+    /// Page speed (Google PageSpeed Insights): `None` (off) unless `CODOSEO_PSI_KEY` is set.
+    pub psi: Option<std::sync::Arc<crate::worker::pagespeed::PsiSettings>>,
     /// How long the process has from SIGTERM until it is killed (`CODOSEO_STOP_BUDGET_SECS`,
     /// [`DEFAULT_STOP_BUDGET`] unset). A shutting-down [`worker_loop`] fits in it: a crawl still
     /// fetching pages is handed back after [`CRAWLING_DRAIN`]; one past that (its probes or its
@@ -105,6 +107,7 @@ impl Default for WorkerSettings {
             liveness_interval: LIVENESS_INTERVAL,
             access_key: None,
             render: None,
+            psi: None,
             stop_budget: DEFAULT_STOP_BUDGET,
         }
     }
@@ -119,11 +122,26 @@ impl WorkerSettings {
             probes: ProbeSettings::from_env(),
             access_key: Some(AccessKey::derive(secret_key)),
             render: crate::worker::render::RenderSettings::from_env().map(std::sync::Arc::new),
+            psi: crate::worker::pagespeed::PsiSettings::from_env().map(std::sync::Arc::new),
             stop_budget: stop_budget_from(
                 std::env::var("CODOSEO_STOP_BUDGET_SECS").ok().as_deref(),
             ),
             ..WorkerSettings::default()
         }
+    }
+
+    /// Turns page speed on with `key` (the `--psi-key` flag), over `CODOSEO_PSI_KEY`; the
+    /// budgets and page count still come from the environment.
+    pub fn with_psi_key(mut self, key: Option<&str>) -> WorkerSettings {
+        if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
+            let psi = crate::worker::pagespeed::PsiSettings::from_vars(|n| match n {
+                "CODOSEO_PSI_KEY" => Some(key.to_owned()),
+                _ => std::env::var(n).ok(),
+            })
+            .expect("a key is set");
+            self.psi = Some(std::sync::Arc::new(psi));
+        }
+        self
     }
 }
 
@@ -793,6 +811,17 @@ async fn run_one_crawl(
             &site_policy.starred,
         )
         .await;
+    }
+
+    // Page speed of the crawl's main pages, when the install has a PageSpeed Insights key (and
+    // never for a no-signup audit). Best effort: queuing it never fails the crawl, and the tests
+    // run later in the page speed loop. Not after the site refused the crawl: there is nothing
+    // to test.
+    if let Some(psi) = &settings.psi
+        && claimed.trigger != CrawlTrigger::Quick
+        && !matches!(out.stop, StopReason::Blocked(_))
+    {
+        crate::worker::pagespeed::enqueue_run(pool, psi, claimed.id, plan, &limits, &out).await;
     }
 
     tracing::info!(pages = out.pages.len(), "crawl finished");

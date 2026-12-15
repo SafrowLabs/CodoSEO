@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": 429,
+    "message": "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute' of service 'pagespeedonline.googleapis.com'.",
+    "errors": [{"message": "Quota exceeded", "domain": "global", "reason": "rateLimitExceeded"}],
+    "status": "RESOURCE_EXHAUSTED"
+  }
+}

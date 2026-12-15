@@ -189,6 +189,10 @@ pub struct Config {
     /// The rendered JavaScript sample is on (`CODOSEO_RENDER_CDP_URL` is set, as the worker
     /// reads it). Off, the audit shows nothing of it and reads none of its tables.
     pub render: bool,
+    /// Page speed (Google PageSpeed Insights) is on: `CODOSEO_PSI_KEY` is set, as the worker
+    /// reads it (`codoseo all --psi-key` turns it on too). Off, nothing of it shows: no audit
+    /// section, no trend series, no alert kinds, and the API and MCP say it is off.
+    pub psi: bool,
     /// Web Bot Auth: the keys in `CODOSEO_BOT_SIGNING_KEY` that sign CodoSEObot's requests and
     /// are published at `/.well-known/http-message-signatures-directory`. `None` (unset, or a
     /// value that can't be used) signs nothing and the directory answers 404.
@@ -255,6 +259,7 @@ impl std::fmt::Debug for Config {
             .field("mcp", &self.mcp)
             .field("probe_urls", &self.probe_urls)
             .field("render", &self.render)
+            .field("psi", &self.psi)
             .field("bot_auth", &self.bot_auth)
             .field("bot_auth_error", &self.bot_auth_error)
             .finish()
@@ -442,6 +447,7 @@ impl Config {
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .map(|n| n.min(u32::from(MAX_PROBE_URLS)) as u8),
             render: get("CODOSEO_RENDER_CDP_URL").is_some_and(|v| !v.trim().is_empty()),
+            psi: get("CODOSEO_PSI_KEY").is_some_and(|v| !v.trim().is_empty()),
             bot_auth,
             bot_auth_error,
         })

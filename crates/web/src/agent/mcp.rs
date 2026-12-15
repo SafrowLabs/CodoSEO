@@ -120,6 +120,14 @@ impl CloudBackend for AgentBackend {
         outcome(self.service().run_crawl(who, site_id).await)
     }
 
+    async fn page_speed(
+        &self,
+        who: &ApiCaller,
+        site_id: &str,
+    ) -> Result<codoseo_mcp::cloud::types::PageSpeedInfo, String> {
+        outcome(self.service().page_speed(who, site_id).await)
+    }
+
     async fn policy(&self, who: &ApiCaller, site_id: &str) -> Result<PolicyInfo, String> {
         outcome(self.service().policy(who, site_id).await)
     }

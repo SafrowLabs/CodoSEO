@@ -131,6 +131,7 @@
   </div>
 
   {% call ax::section(d.a11y, "The accessibility checks run from the next crawl on.") %}{% endcall %}
+  {% if let Some(sp) = d.speed %}{{ sp|safe }}{% endif %}
 
   <div class="au-below">
     <section class="card au-card" aria-labelledby="rc-h">

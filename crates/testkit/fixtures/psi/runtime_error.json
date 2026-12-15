@@ -1,0 +1,24 @@
+{
+  "captchaResult": "CAPTCHA_NOT_NEEDED",
+  "kind": "pagespeedonline#result",
+  "id": "https://example.com/broken",
+  "lighthouseResult": {
+    "requestedUrl": "https://example.com/broken",
+    "finalUrl": "https://example.com/broken",
+    "lighthouseVersion": "12.6.0",
+    "fetchTime": "2026-12-14T09:15:40.000Z",
+    "runtimeError": {
+      "code": "ERRORED_DOCUMENT_REQUEST",
+      "message": "Lighthouse was unable to reliably load the page you requested. Make sure you are testing the correct URL and that the server is properly responding to all requests. (Status code: 500)"
+    },
+    "runWarnings": [],
+    "audits": {},
+    "categories": {
+      "performance": {"id": "performance", "title": "Performance", "score": null},
+      "accessibility": {"id": "accessibility", "title": "Accessibility", "score": null},
+      "best-practices": {"id": "best-practices", "title": "Best Practices", "score": null},
+      "seo": {"id": "seo", "title": "SEO", "score": null}
+    }
+  },
+  "analysisUTCTimestamp": "2026-12-14T09:15:40.000Z"
+}

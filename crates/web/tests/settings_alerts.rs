@@ -37,6 +37,14 @@ fn key() -> ChannelKey {
     ChannelKey::derive("test-secret")
 }
 
+/// The default instant rules the grid shows without a PageSpeed Insights key.
+fn shown_defaults() -> usize {
+    alert_rules::DEFAULT_INSTANT
+        .iter()
+        .filter(|k| !k.is_speed())
+        .count()
+}
+
 async fn cloud() -> TestApp {
     let http = GuardedHttp::with_lookup(AddressPolicy::Public, Public).unwrap();
     TestApp::with_notify_http(cloud_config(), http).await
@@ -123,9 +131,11 @@ async fn the_page_lists_the_default_email_channel_and_the_default_rules() {
             vec![email]
         );
     }
+    // The page speed kinds have their default rules but no row without a PageSpeed Insights
+    // key.
     assert_eq!(
         res.body.matches(" checked").count(),
-        alert_rules::DEFAULT_INSTANT.len(),
+        shown_defaults(),
         "{}",
         res.body
     );
@@ -672,10 +682,7 @@ async fn grid_toggles_persist() {
 
     // And the page shows it: one default off, one other kind on, so as many boxes as defaults.
     let page = app.get("/settings/alerts", Some(&cookie)).await;
-    assert_eq!(
-        page.body.matches(" checked").count(),
-        alert_rules::DEFAULT_INSTANT.len()
-    );
+    assert_eq!(page.body.matches(" checked").count(), shown_defaults());
     // Back on.
     app.post_hx(
         "/settings/alerts/rules",

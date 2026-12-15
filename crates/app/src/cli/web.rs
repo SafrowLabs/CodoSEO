@@ -15,6 +15,10 @@ pub struct WebArgs {
     /// Address to listen on (overrides CODOSEO_BIND, default 0.0.0.0:8080)
     #[arg(long)]
     pub bind: Option<SocketAddr>,
+    /// Google PageSpeed Insights API key (overrides CODOSEO_PSI_KEY): shows page speed. The
+    /// worker tests the pages, so give it the key too.
+    #[arg(long, value_name = "KEY")]
+    pub psi_key: Option<String>,
 }
 
 /// The warning for a process running on the built-in development `SECRET_KEY`, if it is.
@@ -73,9 +77,12 @@ pub fn bot_auth_status(config: &Config) -> Result<String, String> {
 
 /// Reads the web configuration and opens a lazy pool, so the web role starts (and serves its
 /// 503 page) even while Postgres is down.
-pub fn prepare(bind: Option<SocketAddr>) -> Result<AppState, CliError> {
+pub fn prepare(bind: Option<SocketAddr>, psi_key: Option<&str>) -> Result<AppState, CliError> {
     let mut config = Config::from_env().map_err(|e| CliError::msg(e.to_string()))?;
     warn_if_dev_secret_key();
+    if psi_key.is_some_and(|k| !k.trim().is_empty()) {
+        config.psi = true;
+    }
     if let Some(bind) = bind {
         config.bind = bind;
         if std::env::var("BASE_URL").is_err() {
@@ -163,7 +170,7 @@ pub fn cancel_on_signal(token: CancellationToken) {
 }
 
 pub async fn run(args: WebArgs) -> Outcome {
-    let state = prepare(args.bind)?;
+    let state = prepare(args.bind, args.psi_key.as_deref())?;
     let shutdown = CancellationToken::new();
     cancel_on_signal(shutdown.clone());
     start_metrics(&state.pool, &shutdown, None).await?;

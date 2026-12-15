@@ -15,9 +15,14 @@ use super::web::{install_bot_auth, mailer_for, start_metrics, warn_if_dev_secret
 use super::{CliError, EXIT_OK, Outcome};
 
 #[derive(Debug, Args)]
-pub struct WorkerArgs {}
+pub struct WorkerArgs {
+    /// Google PageSpeed Insights API key (overrides CODOSEO_PSI_KEY): tests the main pages of
+    /// each monitored crawl for page speed and Core Web Vitals.
+    #[arg(long, value_name = "KEY")]
+    pub psi_key: Option<String>,
+}
 
-pub async fn run(_args: WorkerArgs) -> Outcome {
+pub async fn run(args: WorkerArgs) -> Outcome {
     let database_url =
         std::env::var("DATABASE_URL").map_err(|_| CliError::msg("DATABASE_URL is not set"))?;
     let pool = codoseo_store::pool::connect(&database_url)
@@ -68,7 +73,9 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         worker_id.clone(),
         shutdown.clone(),
     ));
-    let settings = WorkerSettings::from_env(&config.secret_key);
+    let settings =
+        WorkerSettings::from_env(&config.secret_key).with_psi_key(args.psi_key.as_deref());
+    let psi = crate::worker::pagespeed::spawn(&pool, &worker_id, &settings, &shutdown);
     let render = crate::worker::render::spawn(
         &pool,
         &worker_id,
@@ -87,7 +94,7 @@ pub async fn run(_args: WorkerArgs) -> Outcome {
         shutdown,
     )
     .await;
-    for task in render {
+    for task in render.into_iter().chain(psi) {
         let _ = task.await;
     }
     sweep.abort();

@@ -50,6 +50,12 @@ pub enum ChangeKind {
     H1Changed,
     /// The page is listed in the sitemap and was not on the earlier crawl.
     AddedToSitemap,
+    /// A Core Web Vital of a main page passed and now fails, on two page speed tests in a row
+    /// (`codoseo_core::pagespeed::speed_alerts`).
+    SpeedVitalFailed,
+    /// A main page's Lighthouse Performance score dropped by 10 points or more, on two page
+    /// speed tests in a row.
+    SpeedPerformanceDropped,
 }
 
 impl ChangeKind {
@@ -81,6 +87,8 @@ impl ChangeKind {
             ChangeKind::DescriptionChanged => "description_changed",
             ChangeKind::H1Changed => "h1_changed",
             ChangeKind::AddedToSitemap => "added_to_sitemap",
+            ChangeKind::SpeedVitalFailed => "speed_vital_failed",
+            ChangeKind::SpeedPerformanceDropped => "speed_performance_dropped",
         }
     }
 
@@ -112,7 +120,18 @@ impl ChangeKind {
             ChangeKind::DescriptionChanged => "Meta description changed",
             ChangeKind::H1Changed => "H1 changed",
             ChangeKind::AddedToSitemap => "Added to sitemap",
+            ChangeKind::SpeedVitalFailed => "Core Web Vital failing",
+            ChangeKind::SpeedPerformanceDropped => "Performance score dropped",
         }
+    }
+
+    /// The page speed kinds (Google PageSpeed Insights), recorded only on an install with a
+    /// PageSpeed Insights key.
+    pub fn is_speed(self) -> bool {
+        matches!(
+            self,
+            ChangeKind::SpeedVitalFailed | ChangeKind::SpeedPerformanceDropped
+        )
     }
 
     /// The AI access kinds (findings of `codoseo-geo` and the declared preferences): they live on
@@ -173,6 +192,8 @@ mod tests {
             ChangeKind::DescriptionChanged,
             ChangeKind::H1Changed,
             ChangeKind::AddedToSitemap,
+            ChangeKind::SpeedVitalFailed,
+            ChangeKind::SpeedPerformanceDropped,
         ];
         for kind in all {
             assert_eq!(

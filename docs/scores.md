@@ -8,6 +8,8 @@ Every finished crawl of a monitored site has three scores out of 100, and an acc
 
 The **accessibility** score is apart from all three: automated checks of the HTML for some common problems, never blended into Overall ([details](#accessibility)).
 
+On an install with a PageSpeed Insights key, a crawl can also have a **speed score**, apart from all of them: the mean mobile Lighthouse Performance score of its main pages ([details](#speed)).
+
 No-signup audits have only the SEO score: they have no AI access evaluation. Crawls finished before GEO and Overall were introduced have no GEO or Overall score, so the trend skips them.
 
 ## SEO
@@ -84,6 +86,10 @@ The accessibility score reads 10 checks: the 9 accessibility checks (`a11y_*`, l
 All 10 are Notices, so each weighs the same, 10 points. A failing check loses `10 × (0.25 + 0.75 × share)`, the SEO score's formula, where the share is the part of the crawled pages it fails on: one failing page costs 2.5 points, every page all 10. The score is 100 minus everything lost, rounded. "7 of 10 checks pass" counts the checks with no failing page.
 
 The accessibility checks never change the SEO score or its check count, and they are not part of Overall. The site audit lists them in their own section, each with the WCAG criterion, the pages, a few of the elements found and the points fixing it gives back. The site policy's thresholds and exceptions do not apply to it (a policy that turns the alt text check off leaves `images_missing_alt` passing). The site audit draws it from the crawl's stored check counts; each crawl also keeps the score beside its SEO and GEO scores, for the score trend, the sites list and `list_sites` in the API and MCP. The free audit shows the same card and section. A crawl from before the checks has no accessibility score, and a crawl finished before the score was kept shows no point for it in the trend. The weekly digest and the alerts never compare accessibility scores.
+
+## Speed
+
+The speed score is the mean Lighthouse Performance score (0 to 100) of a crawl's main pages tested on mobile with Google PageSpeed Insights, rounded; desktop tests (Pro) are shown but not averaged in, so every plan's trend compares like with like. It is written when the crawl's tests finish, a few minutes after the crawl, and drawn in the score trend beside the other scores. It never changes the SEO health score, its check count, the GEO score or Overall, and the weekly digest never compares it. Lab tests move a little from run to run, so the trend's sentence and pins leave it out; alerts on page speed need two tests in a row that agree ([pagespeed.md](pagespeed.md#alerts)). A crawl without tests (no key, a crawl from before, or every test failed) has no speed score.
 
 ## When the scores are computed
 

@@ -47,6 +47,10 @@ pub struct Crawl {
     /// The accessibility score (`codoseo_checks::accessibility`), kept beside the others for the
     /// score trend and the sites list; `None` for crawls finished before it was kept.
     pub a11y_score: Option<i16>,
+    /// The page speed score (`codoseo_core::pagespeed::summary_score`), written when the
+    /// crawl's PageSpeed Insights run settles; `None` without one. Never part of the health
+    /// score.
+    pub speed_score: Option<i16>,
     pub progress: Option<serde_json::Value>,
     pub summary: Option<serde_json::Value>,
     pub failure_reason: Option<String>,
@@ -130,7 +134,7 @@ const SELECT: &str = "SELECT * FROM ( \
        SELECT id, site_id, row_number() OVER (PARTITION BY site_id ORDER BY created_at, id) AS number, \
               status, trigger, queued_at, started_at, finished_at, health_score, checks_passed, \
               checks_total, geo_score, geo_checks_passed, geo_checks_applicable, overall_score, \
-              a11y_score, progress, summary, failure_reason, created_at \
+              a11y_score, speed_score, progress, summary, failure_reason, created_at \
        FROM crawls WHERE site_id = $1) c";
 
 /// A crawl's live rows after the `after`th page, in crawl order, at most `limit`.

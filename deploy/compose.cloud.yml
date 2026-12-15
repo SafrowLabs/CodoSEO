@@ -49,6 +49,11 @@ x-app-env: &app-env
   DODO_PRODUCT_AGENCY: ${DODO_PRODUCT_AGENCY:-}
   SCHEDULER_HEARTBEAT_URL: ${SCHEDULER_HEARTBEAT_URL:-}
   CODOSEO_SCHEDULER: ${CODOSEO_SCHEDULER:-}
+  # Page speed (Google PageSpeed Insights): off while CODOSEO_PSI_KEY is empty. Set it on the
+  # web app and the worker alike.
+  CODOSEO_PSI_KEY: ${CODOSEO_PSI_KEY:-}
+  CODOSEO_PSI_DAILY_BUDGET: ${CODOSEO_PSI_DAILY_BUDGET:-}
+  CODOSEO_PSI_ACCOUNT_DAILY: ${CODOSEO_PSI_ACCOUNT_DAILY:-}
   # Logs are JSON lines on stderr in the cloud. Prometheus metrics are served on an internal
   # port only (never on 8080): scrape web:9090 and worker:9090 from inside the Docker network.
   CODOSEO_METRICS_BIND: ${CODOSEO_METRICS_BIND:-0.0.0.0:9090}

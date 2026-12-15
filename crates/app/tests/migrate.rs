@@ -44,9 +44,32 @@ async fn migrate_creates_every_table() {
     // email_suppressions from 0025, broken_targets from 0028, crawl_interest from 0031,
     // site_access and site_verify_checks from 0033, list_checks, list_check_urls and
     // list_check_starts from 0034, structured_items from 0035, render_samples, render_pages and
-    // render_accounts from 0036, audit_records from 0037, crawl_detail_prunes from 0039, and
-    // sqlx's own _sqlx_migrations bookkeeping table.
-    assert_eq!(count, 42);
+    // render_accounts from 0036, audit_records from 0037, crawl_detail_prunes from 0039,
+    // psi_runs, psi_results and psi_usage from 0044, and sqlx's own _sqlx_migrations
+    // bookkeeping table.
+    assert_eq!(count, 45);
+
+    // 0044: the crawl's speed score, nullable with no default (catalog-only), and the page
+    // speed change kinds.
+    let (kind, nullable, default): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT data_type::text, is_nullable::text, column_default::text \
+         FROM information_schema.columns \
+         WHERE table_name = 'crawls' AND column_name = 'speed_score'",
+    )
+    .fetch_one(&mut check)
+    .await
+    .expect("crawls.speed_score exists");
+    assert_eq!(kind, "smallint");
+    assert_eq!(nullable, "YES");
+    assert_eq!(default, None);
+    let speed_kinds: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM unnest(enum_range(NULL::change_kind)) k \
+         WHERE k::text IN ('speed_vital_failed', 'speed_performance_dropped')",
+    )
+    .fetch_one(&mut check)
+    .await
+    .expect("count change kinds");
+    assert_eq!(speed_kinds, 2);
 
     // 0042: the crawl's accessibility score, nullable with no default (catalog-only; older
     // crawls stay NULL).
