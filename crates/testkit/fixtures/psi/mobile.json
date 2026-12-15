@@ -1,0 +1,155 @@
+{
+  "captchaResult": "CAPTCHA_NOT_NEEDED",
+  "kind": "pagespeedonline#result",
+  "id": "https://example.com/",
+  "loadingExperience": {
+    "id": "https://example.com/",
+    "metrics": {
+      "CUMULATIVE_LAYOUT_SHIFT_SCORE": {
+        "percentile": 5,
+        "distributions": [
+          {"min": 0, "max": 10, "proportion": 0.91},
+          {"min": 10, "max": 25, "proportion": 0.05},
+          {"min": 25, "proportion": 0.04}
+        ],
+        "category": "FAST"
+      },
+      "EXPERIMENTAL_TIME_TO_FIRST_BYTE": {
+        "percentile": 620,
+        "distributions": [
+          {"min": 0, "max": 800, "proportion": 0.81},
+          {"min": 800, "max": 1800, "proportion": 0.15},
+          {"min": 1800, "proportion": 0.04}
+        ],
+        "category": "FAST"
+      },
+      "FIRST_CONTENTFUL_PAINT_MS": {
+        "percentile": 1500,
+        "distributions": [
+          {"min": 0, "max": 1800, "proportion": 0.82},
+          {"min": 1800, "max": 3000, "proportion": 0.12},
+          {"min": 3000, "proportion": 0.06}
+        ],
+        "category": "FAST"
+      },
+      "INTERACTION_TO_NEXT_PAINT": {
+        "percentile": 240,
+        "distributions": [
+          {"min": 0, "max": 200, "proportion": 0.7},
+          {"min": 200, "max": 500, "proportion": 0.22},
+          {"min": 500, "proportion": 0.08}
+        ],
+        "category": "AVERAGE"
+      },
+      "LARGEST_CONTENTFUL_PAINT_MS": {
+        "percentile": 2100,
+        "distributions": [
+          {"min": 0, "max": 2500, "proportion": 0.8},
+          {"min": 2500, "max": 4000, "proportion": 0.13},
+          {"min": 4000, "proportion": 0.07}
+        ],
+        "category": "FAST"
+      }
+    },
+    "overall_category": "AVERAGE",
+    "initial_url": "https://example.com/"
+  },
+  "originLoadingExperience": {
+    "id": "https://example.com",
+    "metrics": {
+      "CUMULATIVE_LAYOUT_SHIFT_SCORE": {"percentile": 8, "category": "FAST"},
+      "FIRST_CONTENTFUL_PAINT_MS": {"percentile": 1700, "category": "FAST"},
+      "INTERACTION_TO_NEXT_PAINT": {"percentile": 180, "category": "FAST"},
+      "LARGEST_CONTENTFUL_PAINT_MS": {"percentile": 2600, "category": "AVERAGE"}
+    },
+    "overall_category": "AVERAGE",
+    "initial_url": "https://example.com/"
+  },
+  "lighthouseResult": {
+    "requestedUrl": "https://example.com/",
+    "finalUrl": "https://example.com/",
+    "finalDisplayedUrl": "https://example.com/",
+    "lighthouseVersion": "12.6.0",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/137.0.0.0 Safari/537.36",
+    "fetchTime": "2026-12-14T09:12:31.204Z",
+    "environment": {
+      "networkUserAgent": "Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36 Chrome-Lighthouse",
+      "hostUserAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/137.0.0.0 Safari/537.36",
+      "benchmarkIndex": 1580
+    },
+    "runWarnings": [],
+    "configSettings": {"emulatedFormFactor": "mobile", "formFactor": "mobile", "locale": "en-US", "onlyCategories": ["performance", "accessibility", "best-practices", "seo"], "channel": "lr"},
+    "audits": {
+      "first-contentful-paint": {"id": "first-contentful-paint", "title": "First Contentful Paint", "score": 0.82, "scoreDisplayMode": "numeric", "numericValue": 1834.2, "numericUnit": "millisecond", "displayValue": "1.8 s"},
+      "largest-contentful-paint": {"id": "largest-contentful-paint", "title": "Largest Contentful Paint", "score": 0.61, "scoreDisplayMode": "numeric", "numericValue": 3412.8, "numericUnit": "millisecond", "displayValue": "3.4 s"},
+      "total-blocking-time": {"id": "total-blocking-time", "title": "Total Blocking Time", "score": 0.79, "scoreDisplayMode": "numeric", "numericValue": 268.5, "numericUnit": "millisecond", "displayValue": "270 ms"},
+      "cumulative-layout-shift": {"id": "cumulative-layout-shift", "title": "Cumulative Layout Shift", "score": 0.99, "scoreDisplayMode": "numeric", "numericValue": 0.0213, "numericUnit": "unitless", "displayValue": "0.021"},
+      "speed-index": {"id": "speed-index", "title": "Speed Index", "score": 0.74, "scoreDisplayMode": "numeric", "numericValue": 4210.4, "numericUnit": "millisecond", "displayValue": "4.2 s"},
+      "render-blocking-resources": {
+        "id": "render-blocking-resources",
+        "title": "Eliminate render-blocking resources",
+        "score": 0.5,
+        "scoreDisplayMode": "metricSavings",
+        "numericValue": 760,
+        "numericUnit": "millisecond",
+        "displayValue": "Potential savings of 760 ms",
+        "metricSavings": {"FCP": 750, "LCP": 760},
+        "details": {"type": "opportunity", "headings": [], "items": [{"url": "https://example.com/assets/app.css", "totalBytes": 48211, "wastedMs": 760}], "overallSavingsMs": 760, "overallSavingsBytes": 0}
+      },
+      "unused-javascript": {
+        "id": "unused-javascript",
+        "title": "Reduce unused JavaScript",
+        "score": 0.5,
+        "scoreDisplayMode": "metricSavings",
+        "numericValue": 450,
+        "displayValue": "Potential savings of 182 KiB",
+        "metricSavings": {"FCP": 0, "LCP": 450},
+        "details": {"type": "opportunity", "headings": [], "items": [{"url": "https://example.com/assets/vendor.js", "totalBytes": 302144, "wastedBytes": 186221}], "overallSavingsMs": 450, "overallSavingsBytes": 186221}
+      },
+      "modern-image-formats": {
+        "id": "modern-image-formats",
+        "title": "Serve images in next-gen formats",
+        "score": 0.5,
+        "scoreDisplayMode": "metricSavings",
+        "displayValue": "Potential savings of 96 KiB",
+        "metricSavings": {"FCP": 0, "LCP": 300},
+        "details": {"type": "opportunity", "headings": [], "items": [], "overallSavingsMs": 300, "overallSavingsBytes": 98304}
+      },
+      "uses-text-compression": {
+        "id": "uses-text-compression",
+        "title": "Enable text compression",
+        "score": 1,
+        "scoreDisplayMode": "metricSavings",
+        "metricSavings": {"FCP": 0, "LCP": 0},
+        "details": {"type": "opportunity", "headings": [], "items": [], "overallSavingsMs": 0, "overallSavingsBytes": 0}
+      },
+      "document-write": {
+        "id": "no-document-write",
+        "title": "Avoid `document.write()`",
+        "score": 0,
+        "scoreDisplayMode": "metricSavings",
+        "metricSavings": {"LCP": 120},
+        "details": {"type": "table", "headings": [], "items": []}
+      },
+      "color-contrast": {
+        "id": "color-contrast",
+        "title": "Background and foreground colors do not have a sufficient contrast ratio.",
+        "score": 0,
+        "scoreDisplayMode": "binary",
+        "details": {"type": "table", "headings": [], "items": []}
+      },
+      "mainthread-work-breakdown": {"id": "mainthread-work-breakdown", "title": "Minimize main-thread work", "score": null, "scoreDisplayMode": "informative", "numericValue": 2380.2, "displayValue": "2.4 s"}
+    },
+    "categories": {
+      "performance": {"id": "performance", "title": "Performance", "score": 0.72, "auditRefs": []},
+      "accessibility": {"id": "accessibility", "title": "Accessibility", "score": 0.88, "auditRefs": []},
+      "best-practices": {"id": "best-practices", "title": "Best Practices", "score": 0.96, "auditRefs": []},
+      "seo": {"id": "seo", "title": "SEO", "score": 0.92, "auditRefs": []}
+    },
+    "categoryGroups": {},
+    "timing": {"total": 14211.6},
+    "i18n": {"rendererFormattedStrings": {}}
+  },
+  "analysisUTCTimestamp": "2026-12-14T09:12:31.204Z",
+  "version": {"major": 1, "minor": 15}
+}

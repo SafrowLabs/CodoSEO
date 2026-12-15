@@ -25,6 +25,7 @@ pub mod issues;
 pub mod jobs;
 pub mod list_checks;
 pub mod plans;
+pub mod pagespeed;
 pub mod policy;
 pub mod pool;
 pub mod prune;

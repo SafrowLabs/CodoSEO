@@ -393,6 +393,8 @@ fn title(c: &ChangeRow) -> String {
         ChangeKind::DescriptionChanged => "Meta description changed".to_owned(),
         ChangeKind::H1Changed => "H1 changed".to_owned(),
         ChangeKind::AddedToSitemap => "Added to sitemap".to_owned(),
+        ChangeKind::SpeedVitalFailed => "Core Web Vital failing".to_owned(),
+        ChangeKind::SpeedPerformanceDropped => "Performance score dropped".to_owned(),
     }
 }
 

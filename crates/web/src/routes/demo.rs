@@ -124,6 +124,7 @@ fn crawl(
         geo_checks_applicable: None,
         overall_score: None,
         a11y_score,
+        speed_score: None,
         progress: None,
         summary: Some(summary),
         failure_reason: None,

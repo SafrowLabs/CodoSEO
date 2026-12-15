@@ -62,6 +62,8 @@ pub(crate) fn ordinal(kind: ChangeKind) -> u8 {
         ChangeKind::DescriptionChanged => 22,
         ChangeKind::H1Changed => 23,
         ChangeKind::AddedToSitemap => 24,
+        ChangeKind::SpeedVitalFailed => 25,
+        ChangeKind::SpeedPerformanceDropped => 26,
     }
 }
 

@@ -21,10 +21,14 @@ pub struct AllArgs {
     /// Address to listen on (overrides CODOSEO_BIND, default 0.0.0.0:8080)
     #[arg(long)]
     pub bind: Option<SocketAddr>,
+    /// Google PageSpeed Insights API key (overrides CODOSEO_PSI_KEY): tests the main pages of
+    /// each monitored crawl for page speed and Core Web Vitals.
+    #[arg(long, value_name = "KEY")]
+    pub psi_key: Option<String>,
 }
 
 pub async fn run(args: AllArgs) -> Outcome {
-    let state = prepare(args.bind)?;
+    let state = prepare(args.bind, args.psi_key.as_deref())?;
     codoseo_store::pool::migrate(&state.pool)
         .await
         .map_err(|e| CliError::msg(format!("migration failed: {e}")))?;
@@ -58,7 +62,9 @@ pub async fn run(args: AllArgs) -> Outcome {
     let sweep = tokio::spawn(requeue_stale_sweep(crawl_queue.clone(), shutdown.clone()));
     // Deletes older crawls' per-page rows that finalize queued; a batch cut off rolls back.
     let prune = tokio::spawn(prune_loop(pool.clone(), shutdown.clone()));
-    let worker_settings = WorkerSettings::from_env(&state.config.secret_key);
+    let worker_settings =
+        WorkerSettings::from_env(&state.config.secret_key).with_psi_key(args.psi_key.as_deref());
+    let psi = crate::worker::pagespeed::spawn(&pool, &worker_id, &worker_settings, &shutdown);
     let render = crate::worker::render::spawn(
         &pool,
         &worker_id,
@@ -91,7 +97,7 @@ pub async fn run(args: AllArgs) -> Outcome {
         let _ = scheduler.await;
     }
     let _ = worker.await;
-    for task in render {
+    for task in render.into_iter().chain(psi) {
         let _ = task.await;
     }
     let _ = job_runner.await;

@@ -1359,6 +1359,7 @@ mod tests {
             geo_checks_applicable: geo.map(|_| 11),
             overall_score: geo.map(|g| (0.6 * 80.0 + 0.4 * f64::from(g)).round() as i16),
             a11y_score: audit_a11y::score_of(s).map(|a| i16::from(a.score)),
+            speed_score: None,
             progress: None,
             summary: Some(serde_json::json!({
                 "stop_reason": s.stop_reason,

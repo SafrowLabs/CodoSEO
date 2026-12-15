@@ -10,6 +10,7 @@ pub mod graph;
 pub mod list_check;
 pub mod output;
 pub mod page;
+pub mod pagespeed;
 pub mod pattern;
 pub mod plan;
 pub mod report;

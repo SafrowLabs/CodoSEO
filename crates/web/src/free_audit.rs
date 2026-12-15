@@ -553,6 +553,7 @@ mod tests {
             geo_checks_applicable: None,
             overall_score: None,
             a11y_score: None,
+            speed_score: None,
             progress: Some(serde_json::to_value(live).unwrap()),
             summary: None,
             failure_reason: None,

@@ -240,15 +240,25 @@ fn note(kind: ChangeKind) -> &'static str {
         ChangeKind::MustWorkFailed => {
             "a page your site policy says must always work failed, on every crawl it fails"
         }
+        ChangeKind::SpeedVitalFailed => {
+            "LCP, INP or CLS of a main page passed and now fails, on two speed tests in a row"
+        }
+        ChangeKind::SpeedPerformanceDropped => {
+            "a main page's Performance score fell 10 points or more, on two speed tests in a row"
+        }
         _ => "",
     }
 }
 
 /// The grid's rows: site changes first, then AI access, each in `ALL_KINDS` order, with the
-/// section heading on the first row of each.
-fn grid_kinds() -> Vec<(Option<&'static str>, ChangeKind)> {
-    let (ai, site): (Vec<ChangeKind>, Vec<ChangeKind>) =
-        ALL_KINDS.iter().copied().partition(|k| k.is_ai());
+/// section heading on the first row of each. The page speed kinds only when the install tests
+/// page speed (`psi`).
+fn grid_kinds(psi: bool) -> Vec<(Option<&'static str>, ChangeKind)> {
+    let (ai, site): (Vec<ChangeKind>, Vec<ChangeKind>) = ALL_KINDS
+        .iter()
+        .copied()
+        .filter(|k| psi || !k.is_speed())
+        .partition(|k| k.is_ai());
     let section = |name: &'static str, kinds: Vec<ChangeKind>| {
         kinds
             .into_iter()
@@ -295,7 +305,7 @@ async fn render_page(
         .map(|site| SiteRules {
             id: site.id,
             domain: site.domain.clone(),
-            rows: grid_kinds()
+            rows: grid_kinds(state.config.psi)
                 .into_iter()
                 .map(|(section, kind)| RuleRow {
                     section,
