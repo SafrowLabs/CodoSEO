@@ -111,6 +111,18 @@ Off unless `CODOSEO_BOT_SIGNING_KEY` is set. Set it on the web app and the worke
 
 Off unless `CODOSEO_RENDER_CDP_URL` is set. `CODOSEO_RENDER_CDP_URL`, `CODOSEO_RENDER_TOKEN` and `CODOSEO_RENDER_PROXY` go on the web app and the worker with the same values; the browser and the render gateway have their own. Every variable, the deploy file and the switch-on checklist are in [rendering.md](rendering.md).
 
+## Page speed
+
+Off unless `CODOSEO_PSI_KEY` is set. Set the key on the web app and the worker alike: the web app shows the feature, the worker runs the tests. The whole feature is described in [pagespeed.md](pagespeed.md).
+
+| Variable | Default | Roles | Meaning |
+|---|---|---|---|
+| `CODOSEO_PSI_KEY` | none | web, worker, all | A Google PageSpeed Insights API key. Set, the main pages of every monitored crawl are tested with PageSpeed Insights (Free the home page on mobile, Lite 5 pages on mobile, Pro 10 on mobile and desktop) and the audit shows a Page speed section. `codoseo all`, `worker` and `web` take `--psi-key` instead. Never logged. |
+| `CODOSEO_PSI_DAILY_BUDGET` | `20000` | worker, all | Calls to the API the whole install may make per UTC day, retries included. Keep it under the key's quota (25,000 a day by default). A whole number from 1. |
+| `CODOSEO_PSI_ACCOUNT_DAILY` | `300` | worker, all | Calls one account may make per UTC day, so one account can't use up the install's budget. A Pro account's 10 sites crawled daily need 200. A whole number from 1. |
+| `CODOSEO_PSI_PAGES` | `10` | worker, all | Main pages tested per crawl on a self-hosted install (plan `self_hosted`), 1 to 20. Cloud plans keep their own. |
+| `CODOSEO_PSI_ENDPOINT` | Google's `runPagespeed` URL | worker, all | Where the API is called. Meant for tests against a stand-in server; leave unset. The key is sent to it. |
+
 ## Not read by the app
 
 `POSTGRES_PASSWORD`, `CODOSEO_VERSION`, `CODOSEO_PORT` and `CODOSEO_IMAGE` appear in the compose files and `.env.example` only. Compose uses them to build the image name, the port mapping and the database password.

@@ -111,7 +111,7 @@ async fn render_page(
         slug,
         name,
         price: landing::monthly_price(p).unwrap_or(0),
-        features: landing::plan_features(p),
+        features: landing::plan_features_for(p, state.config.psi),
         action: if plan == p {
             "current"
         } else if paid {

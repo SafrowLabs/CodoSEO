@@ -265,6 +265,35 @@ pub fn plan_features(plan: Plan) -> Vec<String> {
     out
 }
 
+/// [`plan_features`], with the plan's page speed tests when the install has a PageSpeed
+/// Insights key (`psi`); without one the feature is off and the cards don't mention it.
+pub fn plan_features_for(plan: Plan, psi: bool) -> Vec<String> {
+    let mut out = plan_features(plan);
+    if let Some(line) = psi.then(|| page_speed_feature(plan)).flatten() {
+        out.push(line);
+    }
+    out
+}
+
+/// The page speed line of a plan's card: what Google PageSpeed Insights tests after each crawl.
+pub fn page_speed_feature(plan: Plan) -> Option<String> {
+    let l = PlanLimits::for_plan(plan);
+    let devices = if l.psi_desktop {
+        "on mobile and desktop"
+    } else {
+        "on mobile"
+    };
+    match l.psi_pages {
+        0 => None,
+        1 => Some(format!(
+            "Page speed and Core Web Vitals of your home page, {devices}"
+        )),
+        n => Some(format!(
+            "Page speed and Core Web Vitals of {n} main pages, {devices}"
+        )),
+    }
+}
+
 // ---- Hosted vs self-hosted ----
 //
 // What it costs to run CodoSEO yourself at the size of the Lite and Pro plans. Every price
@@ -555,9 +584,9 @@ fn view(state: &AppState, url: &str, error: Option<String>, pages: Option<i64>) 
         categories: categories(),
         quick_pages: PlanLimits::quick_audit().max_pages.unwrap_or(100),
         free_pages: PlanLimits::for_plan(Plan::Free).max_pages.unwrap_or(500),
-        free: plan_features(Plan::Free),
-        lite: plan_features(Plan::Lite),
-        pro: plan_features(Plan::Pro),
+        free: plan_features_for(Plan::Free, state.config.psi),
+        lite: plan_features_for(Plan::Lite, state.config.psi),
+        pro: plan_features_for(Plan::Pro, state.config.psi),
         lite_price: monthly_price(Plan::Lite).unwrap_or(0),
         pro_price: monthly_price(Plan::Pro).unwrap_or(0),
         billing: state.config.billing.is_some(),
@@ -701,6 +730,23 @@ mod tests {
         assert_eq!(dollars(900), "$9");
         assert_eq!(dollars(454), "$4.54");
         assert_eq!(dollars(1005), "$10.05");
+    }
+
+    #[test]
+    fn page_speed_is_on_the_cards_only_with_a_key() {
+        assert_eq!(plan_features_for(Plan::Free, false), plan_features(Plan::Free));
+        assert_eq!(
+            plan_features_for(Plan::Free, true).last().map(String::as_str),
+            Some("Page speed and Core Web Vitals of your home page, on mobile")
+        );
+        assert_eq!(
+            plan_features_for(Plan::Lite, true).last().map(String::as_str),
+            Some("Page speed and Core Web Vitals of 5 main pages, on mobile")
+        );
+        assert_eq!(
+            plan_features_for(Plan::Pro, true).last().map(String::as_str),
+            Some("Page speed and Core Web Vitals of 10 main pages, on mobile and desktop")
+        );
     }
 
     #[test]
