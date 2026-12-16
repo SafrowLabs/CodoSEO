@@ -293,7 +293,7 @@ pub struct MainPartial {
 }
 
 #[derive(Template)]
-#[template(path = "quick/unlock.html")]
+#[template(path = "quick/unlock_form.html")]
 pub struct UnlockPartial {
     pub unlock: UnlockCard,
 }

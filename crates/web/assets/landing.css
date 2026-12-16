@@ -249,6 +249,7 @@
 .q-key-cap { width: 2px !important; height: 12px !important; border-radius: 0 !important; background: var(--cv-ink); }
 .q-key-free { border: 1px solid var(--cv-muted); }
 .q-unlock { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.q-unlock-in { display: flex; flex-direction: column; gap: 10px; }
 .q-unlock form { display: flex; flex-direction: column; gap: 6px; }
 .q-unlock form label { font-size: 12.5px; color: var(--cv-muted); }
 .q-unlock-row { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -317,3 +318,6 @@
 .q-reach .gr-legend { padding-top: 0; }
 .q-reach-score { min-width: 200px; display: flex; flex-direction: column; }
 .q-reach .gr-svg { max-width: 920px; margin: 0 auto; }
+/* The coverage card's Turnstile shows only when Cloudflare needs a click; until then it takes no room. */
+.q-unlock .ts-quiet { margin: 0; }
+.q-unlock .ts-quiet:empty { display: none; }

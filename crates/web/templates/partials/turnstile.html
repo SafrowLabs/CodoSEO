@@ -2,3 +2,7 @@
     widget it finds when it loads; a widget that arrives later (an htmx swap of the form) is
     rendered here, once, if the script is already there. -#}
 {% macro widget(key, action) %}<div class="cf-turnstile ts" data-sitekey="{{ key }}" data-action="{{ action }}"></div><script>(function(){var e=document.currentScript.previousElementSibling,t=document.documentElement.dataset.theme==="dark"?"dark":"light";e.dataset.theme=t;if(window.turnstile&&!e.children.length)turnstile.render(e,{sitekey:e.dataset.sitekey,action:e.dataset.action,theme:t})})()</script>{% endmacro %}
+
+{#- The same widget for a form on a dark card, out of the way: Cloudflare shows it only when it
+    needs the visitor to do something, and dark when it does. The check itself is the same. -#}
+{% macro quiet(key, action) %}<div class="cf-turnstile ts ts-quiet" data-sitekey="{{ key }}" data-action="{{ action }}" data-theme="dark" data-appearance="interaction-only"></div><script>(function(){var e=document.currentScript.previousElementSibling;if(window.turnstile&&!e.children.length)turnstile.render(e,{sitekey:e.dataset.sitekey,action:e.dataset.action,theme:"dark",appearance:"interaction-only"})})()</script>{% endmacro %}

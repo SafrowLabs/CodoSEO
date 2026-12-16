@@ -724,6 +724,15 @@ async fn unlocking_emails_a_link_that_attaches_the_audit_and_queues_the_first_cr
     let res = unlock(&app, crawl, "Ana@Example.com").await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.body.contains("Check your email"), "{}", res.body);
+    // The answer fills the form's inside, never the preserved box: htmx keeps a preserved box
+    // over an answer that carries one, and the visitor would see nothing.
+    assert!(
+        res.body
+            .starts_with(r#"<div id="unlock-form" class="q-unlock-in">"#),
+        "{}",
+        res.body
+    );
+    assert!(!res.body.contains("hx-preserve"), "{}", res.body);
     {
         let mail = app.mail.lock().unwrap();
         assert_eq!(mail.len(), 1);
