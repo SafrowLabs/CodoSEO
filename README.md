@@ -39,7 +39,7 @@ It also watches **AI access**: whether OpenAI, Anthropic, Google, Perplexity and
 
 It respects `robots.txt` and the full `Crawl-delay`, stops on a `401`, `403` or bot challenge, waits out `Retry-After`, and ships as one static binary. AGPL-3.0.
 
-CodoSEO is built by the team behind SafrowLabs and RankOrg.
+CodoSEO is built by SafrowLabs, the team behind RankOrg.
 
 ---
 
@@ -708,4 +708,4 @@ CodoSEO is dual-licensed:
 
 Terms: [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md). Questions and answers: [docs/licensing.md](docs/licensing.md) and [codoseo.com/license](https://codoseo.com/license). To buy, email [contact@codoseo.com](mailto:contact@codoseo.com). Hosted version: [codoseo.com](https://codoseo.com).
 
-Copyright © 2026 CodoSEO. CodoSEO is built by the team behind SafrowLabs and RankOrg.
+Copyright © 2026 CodoSEO.

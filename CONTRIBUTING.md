@@ -35,4 +35,4 @@ For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a publ
 
 Email [contact@codoseo.com](mailto:contact@codoseo.com).
 
-Copyright © 2026 CodoSEO. CodoSEO is built by the team behind SafrowLabs and RankOrg.
+Copyright © 2026 CodoSEO.

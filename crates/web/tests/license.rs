@@ -37,7 +37,7 @@ async fn the_licence_page_shows_the_tiers_and_how_to_buy() {
         "mailto:contact@codoseo.com?subject=CodoSEO%20commercial%20licence",
         r#"href="/license/faq""#,
         "https://github.com/SafrowLabs/CodoSEO/blob/main/COMMERCIAL-LICENSE.md",
-        "built by the team behind",
+        "Copyright © 2026 CodoSEO.",
     ] {
         assert!(res.body.contains(needle), "{needle}: {}", res.body);
     }
@@ -112,5 +112,20 @@ async fn a_self_hosted_install_serves_neither() {
             StatusCode::NOT_FOUND,
             "{path}"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_licensing_pages_name_codoseo_only() {
+    let app = cloud().await;
+    for path in ["/license", "/license/faq"] {
+        let body = app.get(path, None).await.body;
+        // The footer's own links aside, the page names neither company.
+        // The repository's address (github.com/SafrowLabs/CodoSEO) is not a mention.
+        let main = body[body.find("<main").unwrap()..body.find("</main>").unwrap()]
+            .replace("github.com/SafrowLabs/CodoSEO", "");
+        for name in ["SafrowLabs", "RankOrg", "safrow.com", "rankorg.com"] {
+            assert!(!main.contains(name), "{path} mentions {name}");
+        }
     }
 }

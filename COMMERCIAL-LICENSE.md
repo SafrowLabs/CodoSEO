@@ -137,4 +137,4 @@ Commercial licensing: [contact@codoseo.com](mailto:contact@codoseo.com)
 
 Website: [codoseo.com](https://codoseo.com)
 
-Copyright © 2026 CodoSEO. CodoSEO is built by the team behind SafrowLabs and RankOrg.
+Copyright © 2026 CodoSEO.

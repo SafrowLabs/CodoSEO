@@ -84,12 +84,8 @@ Replace every link, endpoint, API key and contact detail that points to CodoSEO 
 
 Yes. Contributors sign our [Contributor Licence Agreement](../CLA.md) once, keep the copyright in their code, and are not paid. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-### Who is behind CodoSEO?
-
-CodoSEO is built by the team behind [SafrowLabs](https://safrow.com) and [RankOrg](https://rankorg.com).
-
 ---
 
 The full terms are in [COMMERCIAL-LICENSE.md](../COMMERCIAL-LICENSE.md). If this page and the terms differ, the terms apply.
 
-Copyright © 2026 CodoSEO. CodoSEO is built by the team behind SafrowLabs and RankOrg.
+Copyright © 2026 CodoSEO.
