@@ -57,4 +57,4 @@ CodoSEO may transfer this agreement and the rights You grant in it to a successo
 - If any part of this agreement is found unenforceable, the rest stays in force.
 - Questions: [contact@codoseo.com](mailto:contact@codoseo.com)
 
-Copyright © 2026 CodoSEO. CodoSEO is built by the team behind SafrowLabs and RankOrg.
+Copyright © 2026 CodoSEO.

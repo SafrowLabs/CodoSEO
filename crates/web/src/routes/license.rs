@@ -55,7 +55,7 @@ pub const TIERS: [Tier; 3] = [
 
 /// The licensing questions, answered in plain text: shown on `/license/faq` and repeated in its
 /// FAQPage structured data, so the two never drift apart.
-pub const FAQ: [(&str, &str); 16] = [
+pub const FAQ: [(&str, &str); 15] = [
     (
         "What licence is CodoSEO released under?",
         "The GNU Affero General Public License v3.0 (AGPL-3.0). CodoSEO is also available under the CodoSEO Commercial Licence, for people who want to run it as a closed-source SaaS.",
@@ -115,10 +115,6 @@ pub const FAQ: [(&str, &str); 16] = [
     (
         "Is it cheaper to buy a licence than to build my own SEO crawler?",
         "For most teams, yes. A licence gives you a working crawler written in Rust, 115 SEO checks across 9 categories, accessibility checks, change detection between crawls, scheduled crawls with alerts, AI crawler access checks, a web app, a REST API, an MCP server for AI assistants and a command-line tool, for a one-time price from USD 1,500.",
-    ),
-    (
-        "Who is behind CodoSEO?",
-        "CodoSEO is built by the team behind SafrowLabs and RankOrg.",
     ),
 ];
 

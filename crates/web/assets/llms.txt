@@ -2,7 +2,7 @@
 
 > Open-source SEO crawler and site monitor built in Rust. Know the moment your SEO breaks.
 
-CodoSEO is a command-line tool, web app and MCP server for technical SEO auditing and monitoring. Current release: 0.1.0-rc.1. It crawls a website, runs 115 SEO checks across 9 categories, scores the site 0–100, and can diff two audits to catch regressions in CI. Built by the team behind SafrowLabs and RankOrg. Free and open source under AGPL-3.0, with a one-time white-label commercial licence for running it as your own branded SaaS.
+CodoSEO is a command-line tool, web app and MCP server for technical SEO auditing and monitoring. Current release: 0.1.0-rc.1. It crawls a website, runs 115 SEO checks across 9 categories, scores the site 0–100, and can diff two audits to catch regressions in CI. Built by SafrowLabs (the team behind RankOrg). Free and open source under AGPL-3.0, with a one-time white-label commercial licence for running it as your own branded SaaS.
 
 ## Install
 
@@ -101,5 +101,5 @@ Prices exclude taxes. Support is not included (GitHub issues, best effort); paid
 - [Terms of Service](https://codoseo.com/terms)
 - [Privacy Policy](https://codoseo.com/privacy)
 - [Refund Policy](https://codoseo.com/refunds)
-- [SafrowLabs](https://safrow.com): the team behind CodoSEO, together with RankOrg ([GitHub](https://github.com/SafrowLabs))
+- [SafrowLabs](https://safrow.com): the team behind CodoSEO ([GitHub](https://github.com/SafrowLabs))
 - [RankOrg](https://rankorg.com): sister product, SEO and GEO blog content on autopilot
