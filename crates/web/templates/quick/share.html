@@ -1,0 +1,34 @@
+{%- import "partials/mascot.html" as m -%}
+{#- The finished audit's corner: links to the bubble map, the AI reach flow and the fix list,
+    and the share menu. `sh` is a `quick::Share`. Shown once the audit is done, when nothing
+    polls, so an open menu stays open. -#}
+<nav class="q-jumps" aria-label="On this page">
+  {% if main.graphs.is_some() %}
+  <a class="q-jump" href="#q-map" data-tip="Your site at a glance" aria-label="Your site at a glance: bubble map"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="qj-line-ok" d="M15 15.5l4.5 3M15.5 11l4-1.5M8.3 19.3l-1.4 3"/><circle class="qj-ok" cx="10" cy="13" r="6.5"/><circle class="qj-ok-pupil" cx="11.6" cy="13" r="2.6"/><circle class="qj-ok" cx="24" cy="8.5" r="3.6"/><circle class="qj-ok" cx="23" cy="22.5" r="5.2"/><circle class="qj-ok-pupil" cx="24.4" cy="22.5" r="2.1"/><circle class="qj-ok" cx="5.8" cy="25.6" r="3.2"/></svg></a>
+  {% if let Some(g) = main.graphs %}{% if g.reach.is_some() %}
+  <a class="q-jump" href="#q-reach" data-tip="Which AI answers can read you" aria-label="Which AI answers can read you: AI reach"><svg viewBox="0 0 32 32" aria-hidden="true"><circle class="qj-ai" cx="9.5" cy="19" r="6"/><circle class="qj-ai" cx="22.5" cy="19" r="6"/><circle class="qj-ai-pupil" cx="11" cy="17.5" r="2.5"/><circle class="qj-ai-pupil" cx="24" cy="17.5" r="2.5"/><path class="qj-ai qj-spark" d="M26 2.5l1.1 3 3 1.1-3 1.1-1.1 3-1.1-3-3-1.1 3-1.1z"/></svg></a>
+  {% endif %}{% endif %}
+  {% endif %}
+  <a class="q-jump" href="#fix" data-tip="Fix these, in order" aria-label="Fix these, in order"><svg viewBox="0 0 32 32" aria-hidden="true"><circle class="qj-fix" cx="16" cy="16" r="11"/><path class="qj-fix-check" d="M10.5 16.5l3.6 3.6 7.4-7.6"/></svg></a>
+  <span class="q-jumps-sep" aria-hidden="true"></span>
+  <button type="button" class="btn q-share-btn" popovertarget="q-share"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Share</button>
+</nav>
+<div id="q-share" popover class="pop q-share" aria-label="Share this audit">
+  <div class="q-share-h">
+    {% call m::eyes("rest", "q-share-eyes") %}{% endcall %}
+    <span><b>Share this audit</b><span>{{ sh.line }}</span></span>
+  </div>
+  <div class="q-share-nets">
+    <a class="q-net" href="{{ sh.x }}" target="_blank" rel="noopener" aria-label="Share on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.8 3h3.1l-6.8 7.7L22 21h-6.2l-4.9-6.3L5.3 21H2.2l7.2-8.3L1.8 3h6.4l4.4 5.8zm-1.1 16.2h1.7L7.4 4.7H5.6z"/></svg></a>
+    <a class="q-net" href="{{ sh.linkedin }}" target="_blank" rel="noopener" aria-label="Share on LinkedIn"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#0a66c2" d="M20.4 20.5h-3.6v-5.6c0-1.3 0-3-1.8-3s-2.1 1.4-2.1 2.9v5.7H9.3V9h3.4v1.6h.1c.5-.9 1.6-1.8 3.4-1.8 3.6 0 4.3 2.4 4.3 5.5zM5.3 7.4a2.1 2.1 0 1 1 0-4.2 2.1 2.1 0 0 1 0 4.2zm1.8 13.1H3.5V9h3.6zM22.2 0H1.8C.8 0 0 .8 0 1.7v20.6c0 .9.8 1.7 1.8 1.7h20.4c1 0 1.8-.8 1.8-1.7V1.7C24 .8 23.2 0 22.2 0z"/></svg></a>
+    <a class="q-net" href="{{ sh.facebook }}" target="_blank" rel="noopener" aria-label="Share on Facebook"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#1877f2" d="M24 12a12 12 0 1 0-13.9 11.9v-8.4H7.1V12h3V9.4c0-3 1.8-4.7 4.5-4.7 1.3 0 2.7.2 2.7.2v3h-1.5c-1.5 0-2 .9-2 1.9V12h3.4l-.5 3.5h-2.9v8.4A12 12 0 0 0 24 12z"/></svg></a>
+    <a class="q-net" href="{{ sh.whatsapp }}" target="_blank" rel="noopener" aria-label="Share on WhatsApp"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#25d366" d="M12 0a12 12 0 0 0-10.3 18.1L0 24l6.1-1.6A12 12 0 1 0 12 0zm6.9 17c-.3.8-1.7 1.6-2.4 1.7-.6.1-1.4.1-2.2-.1-.5-.2-1.2-.4-2-.8-3.6-1.5-5.9-5.1-6.1-5.4-.2-.2-1.4-1.9-1.4-3.6s.9-2.6 1.3-2.9c.3-.4.7-.5.9-.5h.7c.2 0 .5-.1.8.6.3.7 1 2.4 1 2.6.1.2.1.4 0 .6l-.4.6-.5.6c-.2.2-.4.4-.2.8.2.4 1 1.7 2.2 2.7 1.5 1.3 2.7 1.7 3.1 1.9.4.2.6.2.8-.1.2-.3.9-1.1 1.2-1.4.2-.4.5-.3.8-.2l2.6 1.2c.4.2.6.3.7.4.1.2.1.9-.1 1.7z"/></svg></a>
+    <a class="q-net" href="{{ sh.email }}" aria-label="Share by email"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m3 7 9 6 9-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+  </div>
+  <div class="q-share-link">
+    <label class="sr-only" for="q-share-url">Audit link</label>
+    <input id="q-share-url" class="input" readonly value="{{ sh.url }}">
+    <button type="button" class="btn q-share-copy" data-copy="{{ sh.url }}">Copy link</button>
+  </div>
+  <p class="q-share-note">Anyone with the link can see this audit for 7 days.</p>
+</div>

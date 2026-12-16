@@ -391,7 +391,7 @@ async fn the_report_page_walks_through_waiting_running_and_done() {
     );
     assert!(
         res.body
-            .contains(r#"id="q-cover-arc" class="q-cover-arc" d="M 16 104 A 84 84 0 0 1 184 104" pathLength="100" style="stroke-dasharray: 8 100""#),
+            .contains(r#"id="q-cover-arc" class="q-cover-arc" cx="62" cy="62" r="52" pathLength="100" transform="rotate(-90 62 62)" style="stroke-dasharray: 8 100""#),
         "{}",
         res.body
     );
@@ -399,7 +399,7 @@ async fn the_report_page_walks_through_waiting_running_and_done() {
     assert!(res.body.contains(r#"id="qm-seo""#), "{}", res.body);
     assert!(
         res.body
-            .contains(r#"<div class="qm-dial qm-dial-lg is-none""#),
+            .contains(r#"<div class="qm-ring qm-ring-lg is-none""#),
         "{}",
         res.body
     );
@@ -421,7 +421,7 @@ async fn the_report_page_walks_through_waiting_running_and_done() {
         "a finished audit stops polling"
     );
     assert!(
-        res.body.contains("We checked") && res.body.contains(r#"id="qm-overall""#),
+        res.body.contains("CodoSEObot checked") && res.body.contains(r#"id="qm-overall""#),
         "the last poll brings the finished coverage card and every score: {}",
         res.body
     );
@@ -479,6 +479,36 @@ async fn the_report_lists_every_fix_as_the_signed_in_audit_does() {
     assert!(body.contains("fx-gh is-critical"), "{body}");
     assert!(!body.contains("q-locked"), "{body}");
     assert!(body.contains("the whole result"), "{body}");
+    // The Overall card leads with the fixes worth the most points, each linking to its row,
+    // and the SEO card with its own.
+    assert!(
+        body.contains(r#"<ol class="qm-lines"><li><i class="sdot"#),
+        "{body}"
+    );
+    assert!(body.contains(r##"<a href="#fx-seo-"##), "{body}");
+    assert!(
+        body.contains(r##"<a class="qm-more" href="#fix">See all "##),
+        "{body}"
+    );
+    // The corner: the sections and the share menu, with this report's address in each link.
+    assert!(
+        body.contains(r##"<a class="q-jump" href="#q-map""##),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<div id="q-share" popover class="pop q-share""#),
+        "{body}"
+    );
+    let encoded = format!("audit%2F{crawl}");
+    assert!(
+        body.contains("https://x.com/intent/post?text=") && body.contains(&encoded),
+        "{body}"
+    );
+    assert!(
+        body.contains("https://www.linkedin.com/sharing/share-offsite/?url="),
+        "{body}"
+    );
+    assert!(body.contains(r#"data-copy="http"#), "{body}");
     // Each fix says how, hands over a prompt, and names the pages it is on.
     assert!(body.contains("How to fix"), "{body}");
     assert!(body.contains("Copy fix prompt"), "{body}");
@@ -532,7 +562,7 @@ async fn a_finished_audit_draws_the_bubble_map_and_the_ai_reach_flow_under_the_s
     assert!(body.contains("gr-bot is-err"), "{body}");
     assert!(!body.contains("/ai-access"), "{body}");
     // Both come right under the scores, before the fix list.
-    let scores = body.find("q-scores").expect("scores");
+    let scores = body.find("q-meters").expect("scores");
     let map = body.find("q-urls-map").expect("map");
     let reach = body.find("q-reach-title").expect("reach");
     let fixes = body.find("q-fixlist").expect("fixes");
@@ -724,6 +754,15 @@ async fn unlocking_emails_a_link_that_attaches_the_audit_and_queues_the_first_cr
     let res = unlock(&app, crawl, "Ana@Example.com").await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.body.contains("Check your email"), "{}", res.body);
+    // The answer fills the form's inside, never the preserved box: htmx keeps a preserved box
+    // over an answer that carries one, and the visitor would see nothing.
+    assert!(
+        res.body
+            .starts_with(r#"<div id="unlock-form" class="q-unlock-in">"#),
+        "{}",
+        res.body
+    );
+    assert!(!res.body.contains("hx-preserve"), "{}", res.body);
     {
         let mail = app.mail.lock().unwrap();
         assert_eq!(mail.len(), 1);

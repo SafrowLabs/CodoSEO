@@ -1,30 +1,8 @@
-{%- import "partials/turnstile.html" as ts -%}
 {#- The sign-in side of the coverage card. It sits inside the polled block, so `hx-preserve`
     keeps the one on the page across polls: what the visitor typed, the Turnstile widget and a
-    sent link all survive. The words that change as the audit runs are in quick/cover.html. -#}
+    sent link all survive. The form's own answers swap `#unlock-form` inside it, never the
+    preserved box itself: htmx would keep the old box and drop the answer. The words that change
+    as the audit runs are in quick/cover.html. -#}
 <div id="unlock-card" class="q-unlock" hx-preserve="true" aria-label="Sign in to carry on">
-{% if unlock.sent %}
-  <div class="q-unlock-sent" role="status">
-    <h3>Check your email</h3>
-    <p>We sent a link to <b>{{ unlock.email }}</b>. It works once and expires in 15 minutes. Opening it keeps this audit in your account and carries on to up to {{ unlock.limit.signed_in }} pages.</p>
-  </div>
-{% else %}
-  {% if unlock.google %}
-  <a class="btn btn-lg btn-block q-google" href="/auth/google?audit={{ unlock.id }}" hx-boost="false"><svg class="icon"><use href="#i-google"/></svg>Continue with Google</a>
-  {% endif %}
-  <form method="post" action="/audit/{{ unlock.id }}/unlock" hx-post="/audit/{{ unlock.id }}/unlock" hx-target="#unlock-card" hx-swap="outerHTML" hx-disabled-elt="find button">
-    <label for="unlock-email">{% if unlock.google %}Or get a sign-in link{% else %}Work email{% endif %}</label>
-    <span class="q-unlock-row">
-      <input id="unlock-email" class="input input-lg" name="email" type="email" value="{{ unlock.email }}" placeholder="you@company.com" autocomplete="email" required>
-      <button class="btn btn-primary btn-lg" type="submit">Sign in free<span class="spinner"></span></button>
-    </span>
-    {% if let Some(key) = unlock.turnstile_site_key %}{% call ts::widget(key, "unlock") %}{% endcall %}{% endif %}
-    {% if let Some(err) = unlock.error %}<p class="error-text" role="alert"><svg class="icon" style="width:14px;height:14px"><use href="#i-alert"/></svg>{{ err }}</p>{% endif %}
-    <span class="l-hint">Free. No card, no password. By continuing you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</span>
-  </form>
-  <details class="q-why">
-    <summary>Why do we ask you to sign in?</summary>
-    <p>Crawls hit real servers. Signing in stops people from flooding sites that aren't theirs, so anonymous audits stay small ({{ unlock.limit.cap }} pages, 3 an hour). Signed in, it's still free, up to {{ unlock.limit.signed_in }} pages.</p>
-  </details>
-{% endif %}
+{% include "quick/unlock_form.html" %}
 </div>

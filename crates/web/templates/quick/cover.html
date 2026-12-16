@@ -1,36 +1,47 @@
-{#- The coverage card at the top of the free audit: how much of the site the audit checks, as a
-    meter and a bar, beside the sign-in form. The meter's arc and the bar keep their ids across
-    polls, so htmx settles their `style` and the CSS eases them to the new value. -#}
+{%- import "partials/mascot.html" as m -%}
+{#- The pages card: how much of the site the free audit checked (a ring and a bar), and the
+    sign-in row under it. `v` is the `FreeView`, `unlock` the sign-in card's state. The ring and
+    the bar keep their ids across polls, so htmx settles their `style` and the CSS eases them to
+    the new value. -#}
 {%- let l = unlock.limit -%}
 <section class="q-cover" aria-labelledby="q-cover-title">
-  <div class="q-cover-meter">
-    <div class="q-cover-dial" role="meter" aria-label="Pages checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ l.pct }}" aria-valuetext="{{ l.under }}">
-      <svg viewBox="0 0 200 118" aria-hidden="true">
-        <path class="q-cover-track" d="M 16 104 A 84 84 0 0 1 184 104" pathLength="100"/>
-        <path id="q-cover-arc" class="q-cover-arc" d="M 16 104 A 84 84 0 0 1 184 104" pathLength="100" style="stroke-dasharray: {{ l.dash }}"/>
-      </svg>
-      <span class="q-cover-val"><b class="num">{{ l.center }}</b><span>{{ l.center_label }}</span></span>
+  <div class="q-cover-panels">
+    <div class="q-cover-panel q-cover-count">
+      <div class="q-cover-ring" role="meter" aria-label="Pages checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ l.pct }}" aria-valuetext="{{ l.under }}">
+        <svg viewBox="0 0 124 124" aria-hidden="true">
+          <circle class="q-cover-track" cx="62" cy="62" r="52"/>
+          <circle id="q-cover-arc" class="q-cover-arc" cx="62" cy="62" r="52" pathLength="100" transform="rotate(-90 62 62)" style="stroke-dasharray: {{ l.dash }}"/>
+        </svg>
+        <span class="q-cover-val"><b class="num">{{ l.center }}</b><span>{{ l.center_label }}</span></span>
+      </div>
+      <div class="q-cover-nums">
+        <span class="q-cover-h">Pages audited</span>
+        <span class="q-cover-big"><b class="num">{{ l.n("done") }}</b><span>{% if l.total.is_some() %}of {{ l.n("total") }}{% if l.from_sitemap %} in your sitemap{% else %} pages found{% endif %}{% else %}of the free {{ l.cap }} pages{% endif %}</span></span>
+        {% if let Some(c) = v.cards.first() %}<span class="la-tags">{% for t in c.tags %}<span class="ck {{ t.0 }}">{{ t.1 }}</span>{% endfor %}</span>{% endif %}
+      </div>
     </div>
-    <span class="q-cover-under">{{ l.under }}</span>
-  </div>
-  <div class="q-cover-text">
-    <h2 id="q-cover-title">{{ l.title }}</h2>
-    {% if l.more_pages %}
-    <p>The scores below cover the pages we checked. Sign in free to carry on to <b>up to {{ l.signed_in }} pages</b>, with <b>every page each fix is on</b>, the home page fetched as each AI bot, and a weekly re-check.</p>
-    {% else %}
-    <p>{% if l.finished %}Below is the whole result. Sign in free to keep it{% else %}Sign in free to keep this audit{% endif %}, with <b>every page each fix is on</b>, the home page fetched as each AI bot, and a weekly re-check that emails you when something breaks.</p>
-    {% endif %}
-    <div class="q-cover-bar" aria-hidden="true">
-      <span class="q-cover-site" style="width: {{ l.bar_site }}"></span>
-      <span id="q-cover-done" class="q-cover-done" style="width: {{ l.bar_done }}"></span>
-      <span class="q-cover-cap" style="left: {{ l.bar_cap }}"></span>
+    <div class="q-cover-panel q-cover-text">
+      <div class="q-cover-title">
+        {% call m::eyes(v.mood, "q-cover-eyes", "q-cover-eyes") %}{% endcall %}
+        <h2 id="q-cover-title">{{ l.title }}</h2>
+      </div>
+      {% if l.more_pages %}
+      <p>Sign in free to carry on to <b>up to {{ l.signed_in }} pages</b>, with every page each fix is on and a weekly re-check.</p>
+      {% else if l.finished %}
+      <p>Below is the whole result. Sign in free to keep it, with every page each fix is on and a weekly re-check.</p>
+      {% else %}
+      <p>Sign in free to keep this audit, with every page each fix is on and a weekly re-check.</p>
+      {% endif %}
+      <div class="q-cover-bar" aria-hidden="true">
+        <span class="q-cover-site" style="width: {{ l.bar_site }}"></span>
+        <span id="q-cover-done" class="q-cover-done" style="width: {{ l.bar_done }}"></span>
+      </div>
+      <dl class="q-cover-key">
+        <div><dt><i class="q-key-done" aria-hidden="true"></i>Checked</dt><dd class="num is-done">{{ l.n("done") }}</dd></div>
+        <div><dt><i class="q-key-rest" aria-hidden="true"></i>Not yet</dt><dd class="num">{{ l.n("rest") }}</dd></div>
+        <div><dt><i class="q-key-free" aria-hidden="true"></i>Signed in</dt><dd class="num">{{ l.n("signed") }}</dd></div>
+      </dl>
     </div>
-    <ul class="q-cover-key">
-      <li><i class="q-key-done" aria-hidden="true"></i><b class="num">{{ crate::fmt::thousands(*l.done) }}</b> checked</li>
-      {% if l.rest > 0 %}<li><i class="q-key-rest" aria-hidden="true"></i><b class="num">{{ crate::fmt::thousands(*l.rest) }}</b> not checked yet</li>{% endif %}
-      <li><i class="q-key-cap" aria-hidden="true"></i>The free audit stops at <b class="num">{{ l.cap }}</b></li>
-      <li><i class="q-key-free" aria-hidden="true"></i>Free up to <b class="num">{{ l.signed_in }}</b> pages for signed-in users</li>
-    </ul>
   </div>
   {% include "quick/unlock.html" %}
 </section>

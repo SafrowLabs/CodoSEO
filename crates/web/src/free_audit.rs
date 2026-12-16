@@ -28,8 +28,8 @@ use crate::live_audit::{
     IssueView, PhaseView, RowView, clock, expected_pages, issues, phases, row_view, severity_dot,
 };
 use crate::routes::audit_a11y::{self, A11yExamples, A11yInput, A11ySection};
-use crate::routes::audit_fix::{AiFixInput, FixInput, FixList, fix_list, geo_check_label};
-use crate::score_meter::{Meter, dash};
+use crate::routes::audit_fix::{AiFixInput, FixInput, FixList, FixRow, fix_list, geo_check_label};
+use crate::score_meter::{Line, Meter, dash};
 
 /// Pages listed while the audit runs: the newest.
 pub const ROWS_SHOWN: i64 = 30;
@@ -37,6 +37,8 @@ pub const ROWS_SHOWN: i64 = 30;
 /// The free audit's running or finished view.
 pub struct FreeView {
     pub running: bool,
+    /// The mascot's mood by the pages card: crawling while the audit runs.
+    pub mood: &'static str,
     /// What the audit is doing now, for the pill by the title.
     pub signal: String,
     pub count: String,
@@ -132,6 +134,18 @@ fn cap() -> u32 {
     PlanLimits::quick_audit().max_pages.unwrap_or(100)
 }
 
+impl Limit {
+    /// `1,250`, for the template.
+    pub fn n(&self, which: &str) -> String {
+        fmt::thousands(match which {
+            "done" => self.done,
+            "rest" => self.rest,
+            "total" => self.total.unwrap_or(0),
+            _ => self.signed_in,
+        })
+    }
+}
+
 /// The pages a signed-in free account audits.
 fn signed_in_cap() -> u32 {
     PlanLimits::for_plan(Plan::Free).max_pages.unwrap_or(500)
@@ -203,14 +217,17 @@ pub fn limit(crawl: &Crawl) -> Limit {
     };
     let title = match (finished, sitemap > cap) {
         (true, true) => format!(
-            "We checked {} of the {} pages in your sitemap.",
+            "CodoSEObot checked {} of the {} pages in your sitemap.",
             fmt::thousands(done),
             fmt::thousands(sitemap)
         ),
         (true, false) if more_pages => {
-            format!("We checked the first {cap} pages. Your site has more.")
+            format!("CodoSEObot checked the first {cap} pages. Your site has more.")
         }
-        (true, false) => format!("We checked all {} pages we found.", fmt::thousands(done)),
+        (true, false) => format!(
+            "CodoSEObot checked all {} pages it found.",
+            fmt::thousands(done)
+        ),
         (false, true) => format!(
             "This free audit stops at {cap} pages. Your sitemap lists {}.",
             fmt::thousands(sitemap)
@@ -289,12 +306,18 @@ impl FreeView {
             })
         };
         let cards = vec![pages_card(running, live.as_ref(), done, total)];
+        let fix_list = (!running)
+            .then(|| fixes(c, i.origin, i.examples, i.now))
+            .flatten();
+        let facts = geo_facts(geo.as_ref(), running);
         let (overall, meters) = meters(
             running,
             geo.as_ref(),
             [overall, geo_score, seo],
             summary.as_ref(),
             a11y.as_ref(),
+            fix_list.as_ref(),
+            &facts,
         );
         let mut steps = phases(phase, files, done, total);
         // What each page is checked for, beside Pages: the steps are the live audit's.
@@ -326,6 +349,7 @@ impl FreeView {
 
         FreeView {
             running,
+            mood: if running { "crawling" } else { "rest" },
             signal: signal(phase),
             count: format!(
                 "{} / {}",
@@ -346,7 +370,7 @@ impl FreeView {
                     .to_owned()
             },
             steps,
-            geo_facts: geo_facts(geo.as_ref(), running),
+            geo_facts: facts,
             overall,
             meters,
             cards,
@@ -373,9 +397,7 @@ impl FreeView {
             rankorg: format!("/go/rankorg?src=audit&audit={}", c.id),
             a11y_shown: !running,
             a11y,
-            fixes: (!running)
-                .then(|| fixes(c, i.origin, i.examples, i.now))
-                .flatten(),
+            fixes: fix_list,
             stop_chip: summary.as_ref().and_then(|s| match s.stop_reason {
                 StopReason::PageLimit => {
                     Some(format!("Stopped at the free limit of {} pages", cap()))
@@ -444,7 +466,37 @@ fn meters(
     [overall, geo_score, seo]: [Option<i16>; 3],
     summary: Option<&StoredSummary>,
     a11y: Option<&A11ySection>,
+    fix_list: Option<&FixList>,
+    facts: &[(&'static str, String)],
 ) -> (Meter, Vec<Meter>) {
+    // The fixes that give back the most points: overall, and those of one kind.
+    let top = |kind: Option<&str>| -> Vec<Line> {
+        let mut rows: Vec<&FixRow> = fix_list
+            .map(|f| f.groups.iter().flat_map(|g| g.rows.iter()).collect())
+            .unwrap_or_default();
+        rows.retain(|r| kind.is_none_or(|k| r.kind == k));
+        rows.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        rows.into_iter()
+            .take(3)
+            .map(|r| Line {
+                dot: severity_dot(r.severity),
+                text: r.title.clone(),
+                pts: match kind {
+                    // Overall points, as the ranking counts them.
+                    None => format!("+{:.1}", r.rank),
+                    // The kind's own points: `+6.1 SEO` without the word.
+                    Some(_) => r
+                        .gain
+                        .as_deref()
+                        .and_then(|g| g.split_whitespace().next())
+                        .unwrap_or_default()
+                        .to_owned(),
+                },
+                href: format!("#{}", r.id),
+            })
+            .collect()
+    };
+    let total = fix_list.map_or(0, |f| f.total);
     let geo_detail = match geo {
         Some(g) => {
             let failing = g.checks.iter().filter(|c| c.status == Status::Fail).count();
@@ -502,27 +554,93 @@ fn meters(
         None if running => "Comes in after the pages.".to_owned(),
         None => "Not available for this audit".to_owned(),
     };
+    let seo_top = top(Some("seo"));
+    // The failing checks worth the most points; with none failing, the checks that pass.
+    let a11y_top: Vec<Line> = a11y
+        .map(|a| {
+            if a.rows.is_empty() {
+                a.passing
+                    .iter()
+                    .take(3)
+                    .map(|p| Line {
+                        dot: "is-ok",
+                        text: (*p).to_owned(),
+                        pts: String::new(),
+                        href: "#a11y".to_owned(),
+                    })
+                    .collect()
+            } else {
+                a.rows
+                    .iter()
+                    .take(3)
+                    .map(|r| Line {
+                        dot: "is-warning",
+                        text: r.title.clone(),
+                        pts: r.gain.trim_end_matches(" pts").to_owned(),
+                        href: format!("#{}", r.id),
+                    })
+                    .collect()
+            }
+        })
+        .unwrap_or_default();
+    let a11y_failing = a11y.map_or(0, |a| a.rows.len());
+    let geo_lines: Vec<Line> = if geo.is_some() {
+        facts
+            .iter()
+            .map(|(dot, text)| Line {
+                dot,
+                text: text.clone(),
+                pts: String::new(),
+                href: "#fix".to_owned(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let more = |n: usize, words: &str, href: &str| -> Option<(String, String)> {
+        (n > 0).then(|| (words.to_owned(), href.to_owned()))
+    };
     (
         Meter {
             note: if overall.is_some() {
-                "60% SEO and 40% GEO. Accessibility is scored on its own.".to_owned()
+                if total > 0 {
+                    "SEO and GEO together. These fixes give back the most points.".to_owned()
+                } else {
+                    "SEO and GEO together. Nothing to fix on the pages we checked.".to_owned()
+                }
             } else {
                 "Comes in once SEO and GEO are both in.".to_owned()
             },
+            lines: top(None),
+            more: more(
+                total,
+                &format!("See all {total} issue{}", if total == 1 { "" } else { "s" }),
+                "#fix",
+            ),
             ..Meter::new("overall", overall)
         },
         vec![
             Meter {
                 note: seo_detail,
                 live: running && seo.is_some(),
+                more: more(seo_top.len(), "See SEO fixes", "#fix"),
+                lines: seo_top,
                 ..Meter::new("seo", seo)
             },
             Meter {
                 note: geo_detail,
+                more: more(fix_list.map_or(0, |f| f.ai), "See GEO fixes", "#fix"),
+                lines: geo_lines,
                 ..Meter::new("geo", geo_score)
             },
             Meter {
                 note: a11y_detail,
+                more: if a11y_failing > 0 {
+                    more(a11y_failing, "See accessibility fixes", "#a11y")
+                } else {
+                    more(a11y_top.len(), "See accessibility checks", "#a11y")
+                },
+                lines: a11y_top,
                 ..Meter::new("a11y", a11y.map(|a| i16::from(a.score)))
             },
         ],

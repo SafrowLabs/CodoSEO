@@ -1,0 +1,25 @@
+{%- import "partials/turnstile.html" as ts -%}
+{#- The sign-in row's inside: Google, or a sign-in link by email, and the line on why. It is
+    also what `POST /audit/{id}/unlock` answers with (a sent link, or the row again with its
+    error), swapped into `#unlock-form`. -#}
+<div id="unlock-form" class="q-unlock-in">
+{% if unlock.sent %}
+  <div class="q-unlock-sent" role="status">
+    <h3>Check your email</h3>
+    <p>We sent a link to <b>{{ unlock.email }}</b>. It works once and expires in 15 minutes. Opening it keeps this audit in your account and carries on to up to {{ unlock.limit.signed_in }} pages.</p>
+  </div>
+{% else %}
+  {% if unlock.google %}
+  <a class="btn btn-lg q-google" href="/auth/google?audit={{ unlock.id }}" hx-boost="false"><svg class="icon"><use href="#i-google"/></svg>Continue with Google</a>
+  <span class="q-unlock-or">or</span>
+  {% endif %}
+  <form class="q-unlock-form" method="post" action="/audit/{{ unlock.id }}/unlock" hx-post="/audit/{{ unlock.id }}/unlock" hx-target="#unlock-form" hx-swap="outerHTML" hx-disabled-elt="find button">
+    <label class="sr-only" for="unlock-email">Work email</label>
+    <input id="unlock-email" class="input input-lg" name="email" type="email" value="{{ unlock.email }}" placeholder="you@company.com" autocomplete="email" required>
+    <button class="btn btn-primary btn-lg" type="submit">Email me a link<span class="spinner"></span></button>
+    {% if let Some(key) = unlock.turnstile_site_key %}{% call ts::quiet(key, "unlock") %}{% endcall %}{% endif %}
+    {% if let Some(err) = unlock.error %}<p class="error-text" role="alert"><svg class="icon" style="width:14px;height:14px"><use href="#i-alert"/></svg>{{ err }}</p>{% endif %}
+  </form>
+  <p class="q-unlock-why">Free: no card and no password. Signing in stops people from crawling sites that aren't theirs, so audits without it stop at {{ unlock.limit.cap }} pages. By signing in, you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+{% endif %}
+</div>
