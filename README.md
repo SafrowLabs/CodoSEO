@@ -39,7 +39,7 @@ It also watches **AI access**: whether OpenAI, Anthropic, Google, Perplexity and
 
 It respects `robots.txt` and the full `Crawl-delay`, stops on a `401`, `403` or bot challenge, waits out `Retry-After`, and ships as one static binary. AGPL-3.0.
 
-CodoSEO is built by SafrowLabs, the team behind RankOrg.
+CodoSEO is built by the team behind SafrowLabs and RankOrg.
 
 ---
 
@@ -689,14 +689,23 @@ Each library crate is published to [crates.io](https://crates.io/crates/codoseo)
 
 ## Contributing
 
-Issues and pull requests are welcome. Run the full test suite with:
-
-```sh
-cargo test
-```
+Issues and pull requests are welcome. Contributors sign the [Contributor Licence Agreement](CLA.md) once (a bot asks on your first pull request), keep the copyright in their code, and are not paid. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the checks and the tests.
 
 ---
 
 ## License
 
-[AGPL-3.0-only](https://www.gnu.org/licenses/agpl-3.0.html). Hosted version: [codoseo.com](https://codoseo.com).
+CodoSEO is dual-licensed:
+
+- **Free and open source** under the [AGPL-3.0](LICENSE): use it, self-host it and modify it. If you run a modified version as a public service, publish your changes under the AGPL-3.0.
+- **White-label commercial licence** for running CodoSEO as your own branded SaaS while keeping your changes private. One-time payment, one brand, 12 months of updates:
+
+| Tier | Service Revenue per 12 months | Price (one-time) |
+| --- | --- | --- |
+| Starter | up to USD 50,000 | USD 1,500 |
+| Growth | up to USD 500,000 | USD 5,000 |
+| Unlimited | No cap | USD 10,000 |
+
+Terms: [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md). Questions and answers: [docs/licensing.md](docs/licensing.md) and [codoseo.com/license](https://codoseo.com/license). To buy, email [contact@codoseo.com](mailto:contact@codoseo.com). Hosted version: [codoseo.com](https://codoseo.com).
+
+Copyright © 2026 CodoSEO. CodoSEO is built by the team behind SafrowLabs and RankOrg.

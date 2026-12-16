@@ -37,18 +37,27 @@ pub fn warn_if_dev_secret_key() {
     }
 }
 
+/// Who this server process is on the wire: the deployment's own crawler name when
+/// `CRAWLER_USER_AGENT` is set (made `'static` once, at startup), otherwise CodoSEObot in the
+/// cloud and the self-hosted name elsewhere.
+pub fn process_user_agent(config: &Config) -> &'static str {
+    match &config.crawler_user_agent {
+        Some(ua) => Box::leak(ua.clone().into_boxed_str()),
+        None => codoseo_core::crawl::server_user_agent(match config.mode {
+            Mode::Cloud => codoseo_core::crawl::AddressPolicy::Public,
+            Mode::SelfHost => codoseo_core::crawl::AddressPolicy::AllowPrivate,
+        }),
+    }
+}
+
 /// Makes the Web Bot Auth keys in `config` (if any) sign every request this process sends as
 /// CodoSEObot, and says in the log whether signing is on. Only key ids are logged; a value that
 /// can't be used is logged as an error with the reason, never the value.
 pub fn install_bot_auth(config: &Config) {
     codoseo_crawler::botauth::install(config.bot_auth.clone());
-    // CodoSEObot only from the hosted service; a self-hosted copy has a name of its own.
-    codoseo_crawler::fetch::set_process_user_agent(codoseo_core::crawl::server_user_agent(
-        match config.mode {
-            Mode::Cloud => codoseo_core::crawl::AddressPolicy::Public,
-            Mode::SelfHost => codoseo_core::crawl::AddressPolicy::AllowPrivate,
-        },
-    ));
+    // CodoSEObot only from the hosted service; a self-hosted copy has a name of its own, and
+    // `CRAWLER_USER_AGENT` gives any deployment (a licensee's brand) the name it chose.
+    codoseo_crawler::fetch::set_process_user_agent(process_user_agent(config));
     match bot_auth_status(config) {
         Ok(info) => tracing::info!("{info}"),
         Err(error) => tracing::error!("{error}"),
@@ -196,6 +205,36 @@ mod tests {
                 .contains("SECRET_KEY is not set")
         );
         assert_eq!(secret_key_warning(true), None);
+    }
+
+    #[test]
+    fn the_process_names_itself_from_crawler_user_agent_when_set() {
+        use codoseo_core::crawl::{SELF_HOSTED_USER_AGENT, USER_AGENT};
+        let own = "Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)";
+        let with = |pairs: &[(&str, &str)]| {
+            Config::from_lookup(|k| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| (*v).to_owned())
+            })
+            .unwrap()
+        };
+        let cloud = [
+            ("CODOSEO_MODE", "cloud"),
+            ("BASE_URL", "https://codoseo.com"),
+            ("SECRET_KEY", "test-secret"),
+            ("SMTP_URL", "smtp://127.0.0.1:2525"),
+        ];
+        assert_eq!(process_user_agent(&with(&cloud)), USER_AGENT);
+        assert_eq!(process_user_agent(&with(&[])), SELF_HOSTED_USER_AGENT);
+        let mut licensed = cloud.to_vec();
+        licensed.push(("CRAWLER_USER_AGENT", own));
+        assert_eq!(process_user_agent(&with(&licensed)), own);
+        assert_eq!(
+            process_user_agent(&with(&[("CRAWLER_USER_AGENT", own)])),
+            own
+        );
     }
 
     /// test-key-ed25519 from RFC 9421 appendix B.1.4 (published, never for use).

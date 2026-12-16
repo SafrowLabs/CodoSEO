@@ -88,6 +88,21 @@
 .prose .bot-uas { list-style: none; padding-left: 0; }
 .bot-uas code { display: block; }
 
+/* /license and /license/faq: the price and use tables, and the questions. */
+.lic-table { width: 100%; border-collapse: collapse; margin: 4px 0 14px; font-size: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+.lic-table th, .lic-table td { padding: 10px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.lic-table thead th { font-size: 12px; font-weight: 500; color: var(--faint-2); text-transform: uppercase; letter-spacing: 0.04em; }
+.lic-table tbody tr:last-child > * { border-bottom: 0; }
+.lic-table tbody th { color: var(--ink); font-weight: 600; }
+.lic-table td:last-child { white-space: nowrap; }
+.prose a.btn { text-decoration: none; }
+.lic-faq details { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.lic-faq summary { cursor: pointer; list-style-position: outside; }
+.prose .lic-faq summary h2 { display: inline; font-size: 16px; margin: 0; }
+.lic-faq details[open] summary { margin-bottom: 6px; }
+.lic-faq p { margin: 0 0 12px; }
+.lic-copy { font-size: 13px; color: var(--faint-2); margin-top: 24px; }
+
 /* The small footer on the public pages: the legal links and how to reach us. */
 .l-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding-top: 22px; padding-bottom: 40px; border-top: 1px solid var(--line); font-size: 13px; color: var(--faint-2); }
 .l-foot nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }

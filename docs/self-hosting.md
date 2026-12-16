@@ -28,6 +28,7 @@ Settings you may want in `.env` (all optional; [configuration.md](configuration.
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | none | GitHub sign-in. |
 | `ADMIN_EMAILS` | none | Admin pages. |
 | `RETENTION_DAYS_SELFHOST` | `365` | Days of crawl history to keep. |
+| `CRAWLER_USER_AGENT` | `CodoSEO-SelfHosted/1.0` | Your crawler's own name and contact URL. |
 
 A template with all of these is in `deploy/.env.example`.
 
@@ -64,7 +65,9 @@ codoseo.example.com {
 
 ## Crawling from a self-hosted install
 
-Self-hosted crawls may reach private and internal addresses (an intranet, a staging server on your network), which the hosted cloud refuses. Crawls identify as `CodoSEObot`. There are no plan limits, but each crawl stops at 100,000 pages or 24 hours.
+Self-hosted crawls may reach private and internal addresses (an intranet, a staging server on your network), which the hosted cloud refuses. Crawls identify as `CodoSEO-SelfHosted/1.0`, never as CodoSEObot, and are not signed. There are no plan limits, but each crawl stops at 100,000 pages or 24 hours.
+
+To crawl under a name of your own, set `CRAWLER_USER_AGENT` to your crawler's name and a contact URL, for example `Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)`. A name that claims to be CodoSEObot is refused at startup. A white-label deployment under the [commercial licence](../COMMERCIAL-LICENSE.md) must set it; see the [licensing FAQ](licensing.md).
 
 ## Without Docker
 

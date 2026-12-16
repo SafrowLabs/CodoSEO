@@ -14,6 +14,7 @@ Roles: **web** (`codoseo web`), **worker** (`codoseo worker`), **all** (`codoseo
 | `BASE_URL` | `http://localhost:<port of CODOSEO_BIND>` | web, worker, all | required | Public address of the app. Used in magic links, OAuth callbacks, alert emails, and for the `Origin` check on every form post. `https` turns on the `Secure` cookie flag. Set it when running behind a reverse proxy. |
 | `SECRET_KEY` | built-in development key (a warning is logged) | web, worker, all | required | Derives the key that encrypts stored channel secrets (webhook URLs, SMTP details). Use a long random value (`openssl rand -hex 32`) and keep it: changing it makes stored channel secrets unreadable. |
 | `HOSTNAME` | `codoseo-worker` (worker) or `codoseo` (all) | worker, all | optional | Only used to name the worker in logs and the queue (`<hostname>-<pid>`). Docker sets it. |
+| `CRAWLER_USER_AGENT` | CodoSEObot (cloud) or `CodoSEO-SelfHosted/1.0` (self-host) | web, worker, all | optional | The `User-Agent` every crawl, check and probe from this deployment sends, in either mode: your own crawler name and a contact URL, for example `Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)`. Requests sent under it are never signed. A value that names CodoSEObot (only the hosted service at codoseo.com may send that name) or holds anything but plain characters stops the process at startup. Set it to the same value for the web and worker roles. A white-label deployment under the [commercial licence](../COMMERCIAL-LICENSE.md) must set it. |
 
 ## Email and sign-in
 

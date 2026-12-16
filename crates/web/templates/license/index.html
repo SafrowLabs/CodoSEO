@@ -1,0 +1,85 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/seo.html" as seo -%}
+{#- The commercial licence in plain language. Keep it in step with COMMERCIAL-LICENSE.md and
+    docs/licensing.md; the tiers come from routes::license::TIERS. -#}
+{% block title %}CodoSEO white-label licence: pricing and terms{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
+{% block head %}
+<meta name="description" content="Run CodoSEO, the open-source SEO crawler and monitoring app, as your own branded SaaS. A one-time white-label licence: USD 1,500, USD 5,000 or USD 10,000. Free under AGPL-3.0 otherwise.">
+{% call seo::social(base, "/license", "CodoSEO white-label licence", "Run CodoSEO as your own branded SaaS. One-time licence from USD 1,500.") %}{% endcall %}
+<script type="application/ld+json">{{ json_ld|safe }}</script>
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a class="btn btn-sm" href="/">Audit your site</a></nav>
+</header>
+<main class="l-wrap q-page prose lic-page">
+  <p class="l-eyebrow">Licensing</p>
+  <h1 class="q-title">CodoSEO white-label licence</h1>
+  {% let here = "license" %}{% include "license/_tabs.html" %}
+
+  <section class="lg-summary" aria-labelledby="summary">
+    <h2 id="summary">In short</h2>
+    <ul>
+      <li>CodoSEO is <strong>free and open source</strong> under the AGPL-3.0.</li>
+      <li>To run it as <strong>your own branded SaaS</strong> and keep your changes private, buy a commercial licence.</li>
+      <li>The licence is a <strong>one-time payment</strong> from USD 1,500, for one brand, with 12 months of updates.</li>
+    </ul>
+  </section>
+
+  <h2 id="pricing">White-label pricing</h2>
+  <table class="lic-table">
+    <thead><tr><th scope="col">Tier</th><th scope="col">Service Revenue per 12 months</th><th scope="col">Price (one-time)</th></tr></thead>
+    <tbody>
+      {%- for t in tiers %}
+      <tr><th scope="row">{{ t.name }}</th><td>{{ t.cap }}</td><td><strong>{{ t.price() }}</strong></td></tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  <p>Service Revenue is what you receive from your customers for the service, less taxes and refunds. You can move up a tier at any time by paying the difference. Prices exclude VAT and other taxes, which are added at checkout.</p>
+
+  <h2 id="who-needs-it">Do you need a commercial licence?</h2>
+  <table class="lic-table">
+    <thead><tr><th scope="col">How you use CodoSEO</th><th scope="col">Licence</th></tr></thead>
+    <tbody>
+      <tr><td>Personal use, learning, research</td><td>AGPL-3.0 (free)</td></tr>
+      <tr><td>Internal use by you or your team, including audits for your own clients, where nobody outside your team uses the software</td><td>AGPL-3.0 (free)</td></tr>
+      <tr><td>Running CodoSEO as a public service and publishing any changes you make under AGPL-3.0</td><td>AGPL-3.0 (free)</td></tr>
+      <tr><td>Running a modified version as a SaaS or web app while keeping your changes private</td><td><strong>Commercial</strong></td></tr>
+      <tr><td>White-labelling CodoSEO under your own brand without publishing your source code</td><td><strong>Commercial</strong></td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="what-you-get">What the licence gives you</h2>
+  <ul>
+    <li>Run CodoSEO, and your modified versions of it, as a hosted service under <strong>your one brand</strong>, and charge your customers for access.</li>
+    <li>Keep your modifications private, with no duty to publish them.</li>
+    <li>Every version released in your <strong>12 months of updates</strong>, yours to use for as long as the licence lasts.</li>
+    <li>A working product: a crawler written in Rust, 115 SEO checks, accessibility checks, change detection, scheduled crawls with alerts, AI crawler access checks, a web app, a REST API, an MCP server and a command-line tool.</li>
+  </ul>
+
+  <h2 id="limits">What it doesn't allow</h2>
+  <ul>
+    <li>Reselling, sharing or sublicensing the source code, or letting another business run its own copy.</li>
+    <li>Using the CodoSEO name or logo for your service. Your service runs under your own brand and crawls under its own name, never as CodoSEObot.</li>
+    <li>Support is not included: questions and bug reports go through <a href="https://github.com/SafrowLabs/CodoSEO/issues">GitHub issues</a>, free and best effort. Paid support is available on request.</li>
+  </ul>
+
+  <h2 id="buy">How to buy</h2>
+  <ol>
+    <li>Email <a href="mailto:{{ crate::routes::legal::CONTACT }}?subject=CodoSEO%20commercial%20licence">{{ crate::routes::legal::CONTACT }}</a> with your use case and the brand you plan to use.</li>
+    <li>We send an Order Form and a secure payment link.</li>
+    <li>The licence starts when payment is received.</li>
+  </ol>
+  <p><a class="btn" href="mailto:{{ crate::routes::legal::CONTACT }}?subject=CodoSEO%20commercial%20licence">Ask for a licence</a></p>
+
+  <h2 id="more">More</h2>
+  <p>Read the <a href="/license/faq">licensing FAQ</a> or the <a href="{{ terms_url }}">full licence terms</a> on GitHub. If this page and the terms differ, the terms apply.</p>
+  <p class="lic-copy">Copyright © 2026 CodoSEO. CodoSEO is built by the team behind <a href="https://safrow.com">SafrowLabs</a> and <a href="https://rankorg.com">RankOrg</a>.</p>
+</main>
+{% include "partials/legal_foot.html" %}
+{% endblock %}

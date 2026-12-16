@@ -1,0 +1,37 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/seo.html" as seo -%}
+{#- The licensing questions; the visible answers and the FAQPage data both come from
+    routes::license::FAQ. -#}
+{% block title %}CodoSEO licensing FAQ: AGPL and white-label questions{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
+{% block head %}
+<meta name="description" content="Can you use CodoSEO for free, white-label it, or sell it as your own SaaS? Answers about the AGPL-3.0 and the one-time CodoSEO commercial licence.">
+{% call seo::social(base, "/license/faq", "CodoSEO licensing FAQ", "Answers about the AGPL-3.0 and the one-time CodoSEO white-label licence.") %}{% endcall %}
+<script type="application/ld+json">{{ json_ld|safe }}</script>
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a class="btn btn-sm" href="/">Audit your site</a></nav>
+</header>
+<main class="l-wrap q-page prose lic-page">
+  <p class="l-eyebrow">Licensing</p>
+  <h1 class="q-title">Licensing FAQ</h1>
+  {% let here = "faq" %}{% include "license/_tabs.html" %}
+
+  <p>CodoSEO is free under the AGPL-3.0, and a white-label commercial licence costs USD 1,500, USD 5,000 or USD 10,000, paid once. See <a href="/license">pricing and terms</a>.</p>
+
+  <div class="lic-faq">
+    {%- for (q, a) in faq %}
+    <details{% if loop.first %} open{% endif %}><summary><h2>{{ q }}</h2></summary><p>{{ a }}</p></details>
+    {%- endfor %}
+  </div>
+
+  <p>The full terms are in <a href="{{ terms_url }}">COMMERCIAL-LICENSE.md</a>. If this page and the terms differ, the terms apply. Questions: <a href="mailto:{{ crate::routes::legal::CONTACT }}">{{ crate::routes::legal::CONTACT }}</a>.</p>
+  <p class="lic-copy">Copyright © 2026 CodoSEO. CodoSEO is built by the team behind <a href="https://safrow.com">SafrowLabs</a> and <a href="https://rankorg.com">RankOrg</a>.</p>
+</main>
+{% include "partials/legal_foot.html" %}
+{% endblock %}

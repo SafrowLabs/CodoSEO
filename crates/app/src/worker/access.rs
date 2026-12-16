@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use codoseo_core::access::Access;
+use codoseo_core::access::{Access, UserAgentChoice};
 use codoseo_core::crawl::AddressPolicy;
 use codoseo_crawler::verify::{Proof, VerifyOutcome, verify};
 use codoseo_notify::AccessKey;
@@ -132,8 +132,19 @@ fn wanted(stored: &SiteAccess) -> Access {
         credentials: stored.credentials.usable(),
         // The hosted service keeps to robots.txt on every request, whoever owns the site.
         ignore_robots: false,
-        user_agent: stored.user_agent.override_string(),
+        user_agent: user_agent_override(
+            stored.user_agent,
+            codoseo_crawler::fetch::process_user_agent(),
+        ),
     }
+}
+
+/// The site's CodoSEObot variant (on a phone), only from a process that crawls as CodoSEObot:
+/// a deployment with a name of its own never sends CodoSEObot's.
+fn user_agent_override(choice: UserAgentChoice, process_ua: &str) -> Option<String> {
+    (process_ua == codoseo_core::crawl::USER_AGENT)
+        .then(|| choice.override_string())
+        .flatten()
 }
 
 fn seen_recently(stored: &SiteAccess) -> bool {
@@ -153,4 +164,29 @@ fn log_applied(access: &Access, why: &str) {
         why,
         "crawling with the site's access settings"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codoseo_core::crawl::{SELF_HOSTED_USER_AGENT, USER_AGENT, USER_AGENT_MOBILE};
+
+    #[test]
+    fn the_phone_variant_goes_out_only_from_codoseobot() {
+        let phone = UserAgentChoice::CodoseobotMobile;
+        assert_eq!(
+            user_agent_override(phone, USER_AGENT).as_deref(),
+            Some(USER_AGENT_MOBILE)
+        );
+        for other in [
+            SELF_HOSTED_USER_AGENT,
+            "ExampleBot/1.0 (+https://example.com/bot)",
+        ] {
+            assert_eq!(user_agent_override(phone, other), None, "{other}");
+        }
+        assert_eq!(
+            user_agent_override(UserAgentChoice::Codoseobot, USER_AGENT),
+            None
+        );
+    }
 }

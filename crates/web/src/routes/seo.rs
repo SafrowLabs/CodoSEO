@@ -57,7 +57,8 @@ pub async fn llms(State(state): State<AppState>) -> Result<Response, AppError> {
         .into_response())
 }
 
-/// The public pages: the landing page, the blog, the bot page, the AI bot registry and the legal pages.
+/// The public pages: the landing page, the blog, the bot page, the licensing pages, the AI bot
+/// registry and the legal pages.
 /// Audits and accounts are private.
 pub async fn sitemap(State(state): State<AppState>) -> Result<Response, AppError> {
     require_cloud(&state)?;
@@ -69,6 +70,8 @@ pub async fn sitemap(State(state): State<AppState>) -> Result<Response, AppError
          \x20 <url><loc>{origin}/demo</loc></url>\n\
          \x20 <url><loc>{origin}/blog</loc></url>\n\
          \x20 <url><loc>{origin}/bot</loc></url>\n\
+         \x20 <url><loc>{origin}/license</loc></url>\n\
+         \x20 <url><loc>{origin}/license/faq</loc></url>\n\
          \x20 <url><loc>{origin}/ai-bots</loc></url>\n\
          \x20 <url><loc>{origin}/connect</loc></url>\n\
          \x20 <url><loc>{origin}/support</loc></url>\n\

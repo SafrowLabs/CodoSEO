@@ -50,6 +50,26 @@ pub fn server_user_agent(policy: AddressPolicy) -> &'static str {
     }
 }
 
+/// The setting that gives a deployment's crawler a name of its own, such as a licensee's brand:
+/// it replaces [`server_user_agent`] in every server role, in either mode, and is never signed.
+pub const CRAWLER_USER_AGENT_VAR: &str = "CRAWLER_USER_AGENT";
+
+/// Why `ua` can't be a deployment's own crawler name: anything the CLI's `--user-agent` refuses,
+/// or a name that claims to be CodoSEObot, which only the hosted service may send.
+pub fn own_user_agent_problem(ua: &str) -> Option<String> {
+    if let Some(problem) = crate::access::user_agent_problem(ua) {
+        return Some(problem);
+    }
+    ua.to_ascii_lowercase()
+        .contains(&BOT_NAME.to_ascii_lowercase())
+        .then(|| {
+            format!(
+                "it names {BOT_NAME}, which only the hosted service at codoseo.com may send; \
+                 use your own crawler name and contact URL"
+            )
+        })
+}
+
 /// The `From` header (RFC 9110 §10.1.2) on every synthetic AI fetch probe and its baseline, so a
 /// site owner who sees a bot's user agent from our address can reach us.
 pub const PROBE_FROM: &str = "hello@codoseo.com";
@@ -231,4 +251,32 @@ pub struct SitemapSummary {
     /// False when discovery stopped early (file cap or deadline), so the URL
     /// list may be partial and must not be read as the site shrinking.
     pub complete: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deployment_names_itself_but_never_as_codoseobot() {
+        assert_eq!(
+            own_user_agent_problem(
+                "Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)"
+            ),
+            None
+        );
+        for claim in [
+            USER_AGENT,
+            USER_AGENT_MOBILE,
+            "codoseobot",
+            "MyCODOSEOBOT/2",
+        ] {
+            assert!(own_user_agent_problem(claim).is_some(), "{claim}");
+        }
+        // The CLI's own rules still apply.
+        assert!(own_user_agent_problem("  ").is_some());
+        assert!(own_user_agent_problem("Bad\nBot").is_some());
+        // The other CodoSEO names are not CodoSEObot, so a deployment may keep one.
+        assert_eq!(own_user_agent_problem(SELF_HOSTED_USER_AGENT), None);
+    }
 }

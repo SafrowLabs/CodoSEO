@@ -39,6 +39,7 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       RETENTION_DAYS_SELFHOST: ${RETENTION_DAYS_SELFHOST:-}
+      CRAWLER_USER_AGENT: ${CRAWLER_USER_AGENT:-}
       # Optional: page speed of each crawl's main pages with Google PageSpeed Insights.
       CODOSEO_PSI_KEY: ${CODOSEO_PSI_KEY:-}
       CODOSEO_PSI_PAGES: ${CODOSEO_PSI_PAGES:-}

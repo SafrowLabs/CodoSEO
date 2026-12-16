@@ -2,7 +2,7 @@
 
 > Open-source SEO crawler and site monitor built in Rust. Know the moment your SEO breaks.
 
-CodoSEO is a command-line tool, web app and MCP server for technical SEO auditing and monitoring. Current release: 0.1.0-rc.1. It crawls a website, runs 115 SEO checks across 9 categories, scores the site 0–100, and can diff two audits to catch regressions in CI. Built by SafrowLabs (the team behind RankOrg) and licensed AGPL-3.0.
+CodoSEO is a command-line tool, web app and MCP server for technical SEO auditing and monitoring. Current release: 0.1.0-rc.1. It crawls a website, runs 115 SEO checks across 9 categories, scores the site 0–100, and can diff two audits to catch regressions in CI. Built by the team behind SafrowLabs and RankOrg. Free and open source under AGPL-3.0, with a one-time white-label commercial licence for running it as your own branded SaaS.
 
 ## Install
 
@@ -55,8 +55,23 @@ Table (default), JSON, Markdown, CSV. Use `--format json -o audit.json` to save 
 - **Pro** (hosted, $19 a month): 10 monitored sites, up to 10,000 pages per crawl, crawls of up to 2 hours, a scheduled crawl every day, unlimited manual crawls (1 running per site), a year of history, email, Slack, Discord and webhook alerts, 5,000 API calls a day, 60 AI incident rechecks a day, page speed and Core Web Vitals of 10 main pages on mobile and desktop
 - **Enterprise**: more than Pro, contact [contact@codoseo.com](mailto:contact@codoseo.com)
 - **Self-hosted**: free and open source (AGPL-3.0), unlimited sites
+- **White-label commercial licence**: from USD 1,500 one-time, see [codoseo.com/license](https://codoseo.com/license)
 - **No-signup audit**: a one-off audit of up to 100 pages at [codoseo.com](https://codoseo.com)
 - The CLI and the local MCP server are free and need no account
+
+## Licensing and white-label
+
+CodoSEO is free under the AGPL-3.0. A white-label commercial licence lets you run CodoSEO as your own branded SaaS and keep your changes private. It is a one-time payment for one brand with 12 months of updates:
+
+- **Starter**: USD 1,500, for up to USD 50,000 of Service Revenue a year
+- **Growth**: USD 5,000, for up to USD 500,000 of Service Revenue a year
+- **Unlimited**: USD 10,000, no revenue cap
+
+Prices exclude taxes. Support is not included (GitHub issues, best effort); paid support is available on request. To buy, email [contact@codoseo.com](mailto:contact@codoseo.com).
+
+- [White-label licence and pricing](https://codoseo.com/license)
+- [Licensing FAQ](https://codoseo.com/license/faq): free use, white-labelling, revenue caps, updates, support
+- [Full licence terms](https://github.com/SafrowLabs/CodoSEO/blob/main/COMMERCIAL-LICENSE.md)
 
 ## Docs
 
@@ -64,6 +79,8 @@ Table (default), JSON, Markdown, CSV. Use `--format json -o audit.json` to save 
 - [MCP server](https://github.com/SafrowLabs/CodoSEO/blob/main/docs/mcp.md): local stdio server and the hosted server at codoseo.com/mcp
 - [REST API](https://github.com/SafrowLabs/CodoSEO/blob/main/docs/api.md): endpoints for your monitored sites, authenticated with an API key
 - [Self-hosting guide](https://github.com/SafrowLabs/CodoSEO/blob/main/docs/self-hosting.md): run the web app with Docker Compose
+- [Licensing FAQ on GitHub](https://github.com/SafrowLabs/CodoSEO/blob/main/docs/licensing.md): the AGPL-3.0 and the commercial licence
+- [Contributing](https://github.com/SafrowLabs/CodoSEO/blob/main/CONTRIBUTING.md): pull requests and the Contributor Licence Agreement
 - [Releases](https://github.com/SafrowLabs/CodoSEO/releases): prebuilt binaries and changelog
 
 ## Pages
@@ -84,5 +101,5 @@ Table (default), JSON, Markdown, CSV. Use `--format json -o audit.json` to save 
 - [Terms of Service](https://codoseo.com/terms)
 - [Privacy Policy](https://codoseo.com/privacy)
 - [Refund Policy](https://codoseo.com/refunds)
-- [SafrowLabs](https://safrow.com): the team behind CodoSEO ([GitHub](https://github.com/SafrowLabs))
+- [SafrowLabs](https://safrow.com): the team behind CodoSEO, together with RankOrg ([GitHub](https://github.com/SafrowLabs))
 - [RankOrg](https://rankorg.com): sister product, SEO and GEO blog content on autopilot
