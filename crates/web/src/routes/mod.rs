@@ -29,6 +29,7 @@ pub mod graph;
 pub mod interest;
 pub mod landing;
 pub mod legal;
+pub mod license;
 pub mod list_checks;
 pub mod mcp;
 pub mod monitoring;
@@ -86,6 +87,7 @@ pub fn router() -> Router<AppState> {
         .merge(admin::routes())
         .merge(rankorg::routes())
         .merge(legal::routes())
+        .merge(license::routes())
         .merge(connect::routes())
         .merge(demo::routes())
         .merge(email::routes())

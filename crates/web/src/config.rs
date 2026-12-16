@@ -163,6 +163,9 @@ pub struct Config {
     pub google: Option<GoogleConfig>,
     /// The fixed address cloud crawls come from, listed on the bot page (`CODOSEO_BOT_IP`).
     pub bot_ip: Option<String>,
+    /// The crawler's own name on this deployment (`CRAWLER_USER_AGENT`), in place of CodoSEObot
+    /// or the self-hosted name; never one that claims to be CodoSEObot, and never signed.
+    pub crawler_user_agent: Option<String>,
     /// Turnstile on the audit form: `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET`. Cloud only.
     pub turnstile: Option<TurnstileConfig>,
     /// Umami on the public pages: `UMAMI_SCRIPT_URL` and `UMAMI_WEBSITE_ID`. Cloud only.
@@ -248,6 +251,7 @@ impl std::fmt::Debug for Config {
             .field("github", &self.github)
             .field("google", &self.google)
             .field("bot_ip", &self.bot_ip)
+            .field("crawler_user_agent", &self.crawler_user_agent)
             .field("turnstile", &self.turnstile)
             .field("ses_feedback", &self.ses_feedback)
             .field("umami", &self.umami)
@@ -394,6 +398,21 @@ impl Config {
             .filter(|e| !e.is_empty())
             .map(crate::auth::email::canonical)
             .collect();
+        // Refused rather than ignored: falling back would send CodoSEObot's name from a copy that
+        // asked not to.
+        let crawler_user_agent = match get(codoseo_core::crawl::CRAWLER_USER_AGENT_VAR) {
+            None => None,
+            Some(ua) => {
+                let ua = ua.trim().to_owned();
+                if let Some(reason) = codoseo_core::crawl::own_user_agent_problem(&ua) {
+                    return Err(ConfigError::Invalid {
+                        name: codoseo_core::crawl::CRAWLER_USER_AGENT_VAR,
+                        reason,
+                    });
+                }
+                Some(ua)
+            }
+        };
         let landing_badges = crate::badges::parse_list(&get("LANDING_BADGES").unwrap_or_default())
             .map_err(|reason| ConfigError::Invalid {
                 name: "LANDING_BADGES",
@@ -433,6 +452,7 @@ impl Config {
             github,
             google,
             bot_ip: get("CODOSEO_BOT_IP"),
+            crawler_user_agent,
             turnstile,
             umami,
             ses_feedback,
@@ -752,6 +772,34 @@ mod tests {
         for plan in [Plan::Free, Plan::Lite, Plan::Pro] {
             assert_eq!(cloud.probe_urls_for(plan), 0, "{plan:?}");
         }
+    }
+
+    #[test]
+    fn crawler_user_agent_names_the_deployment_but_never_codoseobot() {
+        let own = "Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)";
+        assert_eq!(cfg(&[]).unwrap().crawler_user_agent, None);
+        assert_eq!(
+            cfg(&[("CRAWLER_USER_AGENT", &format!(" {own} "))])
+                .unwrap()
+                .crawler_user_agent
+                .as_deref(),
+            Some(own)
+        );
+        assert_eq!(
+            cloud_with(&[("CRAWLER_USER_AGENT", own)])
+                .unwrap()
+                .crawler_user_agent
+                .as_deref(),
+            Some(own),
+            "a licensee's cloud deployment names itself too"
+        );
+        assert!(matches!(
+            cloud_with(&[("CRAWLER_USER_AGENT", codoseo_core::crawl::USER_AGENT)]),
+            Err(ConfigError::Invalid {
+                name: "CRAWLER_USER_AGENT",
+                ..
+            })
+        ));
     }
 
     #[test]

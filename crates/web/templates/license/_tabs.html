@@ -1,0 +1,6 @@
+{#- The two licensing pages side by side. The including page sets `here`. -#}
+<nav class="lg-tabs" aria-label="Licensing pages">
+  <a href="/license"{% if here == "license" %} aria-current="page"{% endif %}>Commercial licence</a>
+  <a href="/license/faq"{% if here == "faq" %} aria-current="page"{% endif %}>Licensing FAQ</a>
+  <a href="{{ terms_url }}">Full terms</a>
+</nav>
