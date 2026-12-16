@@ -1,5 +1,4 @@
 {%- import "partials/mascot.html" as m -%}
-{%- import "partials/score_bars.html" as sb -%}
 {%- import "partials/fix_list.html" as fx -%}
 {%- import "partials/site_graphs.html" as sg -%}
 {%- import "partials/a11y.html" as ax -%}
@@ -13,11 +12,11 @@
       {% if v.running && main.running %}<span class="la-signal" role="status" aria-live="polite"><i class="la-dot" aria-hidden="true"></i><span class="la-signal-text">{{ v.signal }}</span><b class="num">{{ v.count }}</b><span class="la-bar" aria-hidden="true"><span style="width:{{ v.bar }}%"></span></span><span class="mono">{{ v.elapsed }}</span></span>{% endif %}
       {% if !v.running %}<span class="la-signal is-done" role="status"><i class="sdot is-ok" aria-hidden="true"></i><span><b>Audit finished</b> · {{ v.done_line }}</span></span>{% endif %}
       {% endif %}
-      {% if main.free.is_some() && !unlock.sent %}<a class="q-quota" href="#unlock-email"><span class="q-quota-l">{{ unlock.limit.line }}</span><span class="q-meter" aria-hidden="true"><span style="width:{{ unlock.limit.bar }}%"></span></span><b>{% if unlock.limit.more_pages %}Audit the rest free ↓{% else %}Keep this audit free ↓{% endif %}</b></a>{% endif %}
     </div>
     {% if let Some(start) = main.start_url %}<p class="muted q-start">Started from {{ start }}</p>{% endif %}
     {% if let Some(v) = main.free %}<p class="q-lede">{{ v.lede }}</p>{% endif %}
   </div>
+{% if main.free.is_some() %}{% include "quick/cover.html" %}{% endif %}
 {% if let Some(n) = main.notice %}
   <div class="q-notice" role="alert">
     <h2>{{ n.title }}</h2>
@@ -27,6 +26,7 @@
 {% else if let Some(v) = main.free %}
   <section class="card la-phases" aria-label="Audit steps">
     {% for p in v.steps %}<div class="la-ph {{ p.class }}"><span class="la-ph-ic" aria-hidden="true">{{ p.icon }}</span><span class="la-ph-txt"><span class="la-ph-t">{{ p.title }}</span><span class="la-ph-d">{{ p.detail }}</span></span></div>{% endfor %}
+    <p class="q-more"><b><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Signed in also runs</b><span>Fetch as each AI bot</span><span>PageSpeed and Core Web Vitals</span><span>Up to {{ unlock.limit.signed_in }} pages</span><span>Weekly re-check</span></p>
   </section>
 
   {% if main.polling && !main.running %}
@@ -36,8 +36,8 @@
     <p class="muted">Your audit starts in a moment. You can leave: this link keeps working for 7 days.</p>
   </section>
   {% else %}
-  <section class="q-scores" aria-label="Scores">
-    {% call sb::bars(v.bars.as_slice(), "Scores") %}{% endcall %}
+  {% include "quick/meters.html" %}
+  <section class="q-scores" aria-label="AI essentials and pages">
     <div class="card q-overall">
       <div class="q-overall-l">AI essentials</div>
       <ul class="q-facts">{% for f in v.geo_facts %}<li><i class="sdot {{ f.0 }}" aria-hidden="true"></i>{{ f.1 }}</li>{% endfor %}</ul>

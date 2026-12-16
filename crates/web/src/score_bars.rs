@@ -1,5 +1,5 @@
-//! The overall, SEO and GEO scores as one bar chart, shared by the site audit, the live audit
-//! and the free audit (`partials/score_bars.html`).
+//! The overall, SEO and GEO scores as one bar chart, shared by the site audit and the live audit
+//! (`partials/score_bars.html`). The free audit draws meters instead (`score_meter`).
 
 /// One bar: a score out of 100 with what moved it.
 pub struct ScoreBar {

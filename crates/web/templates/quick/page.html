@@ -17,7 +17,7 @@
 </header>
 <main class="l-wrap q-page la">
   {% include "quick/main.html" %}
-  {% if main.free.is_some() %}{% include "quick/unlock.html" %}
+  {% if main.free.is_some() %}
   <p class="q-foot muted">Without signing in: up to 100 pages in 2 minutes, AI access read from robots.txt and each page. Signed in (free): up to 500 pages, and the home page fetched as each AI bot.</p>
   {% endif %}
 </main>

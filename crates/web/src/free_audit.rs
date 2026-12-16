@@ -1,20 +1,21 @@
-//! The no-signup audit as it runs and once it is done (`/audit/{id}`): GEO first, the Overall
-//! score large with SEO and GEO under it, every page as it is checked; once done, the site graph's
-//! bubble map and AI reach flow under the scores (`routes::quick::Graphs`), then the signed-in
-//! audit's "Fix these, in order" list for the pages checked: each fix with the pages it is on,
-//! the change and a coding-agent prompt, and the signed-in audit's Accessibility section (an
-//! Accessibility score card beside Pages checked). Signing in carries the audit past the free
-//! page cap. An audit from before the accessibility checks says they are not available for it.
+//! The no-signup audit as it runs and once it is done (`/audit/{id}`): at the top, how much of the
+//! site the free audit covers (a meter of pages checked against the sitemap) beside the sign-in
+//! form; then the steps, the scores as meters (Overall large, then SEO, GEO and Accessibility),
+//! every page as it is checked; once done, the site graph's bubble map and AI reach flow under
+//! the scores (`routes::quick::Graphs`), then the signed-in audit's "Fix these, in order" list for
+//! the pages checked: each fix with the pages it is on, the change and a coding-agent prompt, and
+//! the signed-in audit's Accessibility section. Signing in carries the audit past the free page
+//! cap. An audit from before the accessibility checks says they are not available for it.
 //!
 //! The running view is the live audit's (`live_audit`): the same steps, rows and issue ranking,
 //! without the in-app chrome.
 
 use std::collections::HashMap;
 
-use codoseo_checks::{Thresholds, def};
+use codoseo_checks::{CHECKS, Thresholds, def};
 use codoseo_core::check::{CheckId, Severity};
 use codoseo_core::output::{LivePhase, LiveProgress, LiveRow, StopReason};
-use codoseo_core::plan::PlanLimits;
+use codoseo_core::plan::{Plan, PlanLimits};
 use codoseo_geo::Intent;
 use codoseo_geo::findings::{Finding, findings};
 use codoseo_geo::score::{GeoCheck, GeoScore, Status};
@@ -28,7 +29,7 @@ use crate::live_audit::{
 };
 use crate::routes::audit_a11y::{self, A11yExamples, A11yInput, A11ySection};
 use crate::routes::audit_fix::{AiFixInput, FixInput, FixList, fix_list, geo_check_label};
-use crate::score_bars::ScoreBar;
+use crate::score_meter::{Meter, dash};
 
 /// Pages listed while the audit runs: the newest.
 pub const ROWS_SHOWN: i64 = 30;
@@ -45,8 +46,10 @@ pub struct FreeView {
     pub done_line: String,
     pub lede: String,
     pub steps: Vec<PhaseView>,
-    /// Overall, GEO and SEO as one bar chart.
-    pub bars: Vec<ScoreBar>,
+    /// The Overall score's meter, drawn large.
+    pub overall: Meter,
+    /// SEO, GEO and Accessibility, in that order.
+    pub meters: Vec<Meter>,
     /// The AI essentials, one line each: (dot, text).
     pub geo_facts: Vec<(&'static str, String)>,
     pub cards: Vec<Card>,
@@ -74,16 +77,42 @@ pub struct Card {
     pub tags: Vec<(&'static str, String)>,
 }
 
-/// The sign-in card's words, which depend on how far the audit got.
+/// The coverage card at the top: how much of the site the free audit checks, which depends on
+/// how far the audit got.
 pub struct Limit {
     pub title: String,
     /// The site has more pages than the free audit reads: signing in carries on.
     pub more_pages: bool,
-    /// `all 9 fixes`, or `every fix` before they are known.
-    pub fixes: String,
-    /// Pages crawled of the free cap, 0-100.
-    pub bar: u32,
-    pub line: String,
+    /// The audit is done, so what it shows is the whole result.
+    pub finished: bool,
+    /// Pages checked, never past the free cap.
+    pub done: u32,
+    /// The free audit's page cap.
+    pub cap: u32,
+    /// The pages a signed-in free account audits.
+    pub signed_in: u32,
+    /// The pages the site has, when known: the sitemap's count, or every page found once the
+    /// audit read them all.
+    pub total: Option<u32>,
+    /// `total` is the sitemap's count.
+    pub from_sitemap: bool,
+    /// The meter's arc: `done` as a percentage of `total`, or of the free cap when the total
+    /// is unknown.
+    pub pct: u32,
+    /// The arc's `stroke-dasharray`.
+    pub dash: String,
+    /// What the meter's middle says: `22%` of a known total, else the pages checked.
+    pub center: String,
+    pub center_label: &'static str,
+    /// `100 / 452 pages from sitemap`, under the meter.
+    pub under: String,
+    /// Known pages not checked yet.
+    pub rest: u32,
+    /// The bar's parts as percentages of its scale (the signed-in cap, or the sitemap when that
+    /// is longer): pages checked, the site's pages, and where the free audit stops.
+    pub bar_done: String,
+    pub bar_site: String,
+    pub bar_cap: String,
 }
 
 pub struct FreeInput<'a> {
@@ -103,50 +132,111 @@ fn cap() -> u32 {
     PlanLimits::quick_audit().max_pages.unwrap_or(100)
 }
 
-/// What the sign-in card says for `crawl`.
+/// The pages a signed-in free account audits.
+fn signed_in_cap() -> u32 {
+    PlanLimits::for_plan(Plan::Free).max_pages.unwrap_or(500)
+}
+
+/// `part` as a percentage of `whole`, one decimal, for a CSS width.
+fn share(part: u32, whole: u32) -> String {
+    format!(
+        "{:.1}%",
+        (f64::from(part) * 100.0 / f64::from(whole.max(1))).min(100.0)
+    )
+}
+
+/// What the coverage card says for `crawl`.
 pub fn limit(crawl: &Crawl) -> Limit {
     let live = crawl.live_progress();
     let sitemap = live
         .as_ref()
         .and_then(|l| l.files.sitemap_urls)
         .unwrap_or(0);
-    let done = live.as_ref().map_or(0, |l| l.progress.pages_done);
     let cap = cap();
+    let signed_in = signed_in_cap();
     let finished = crawl.status == CrawlStatus::Done;
     let summary = crawl.summary();
-    let more_pages = sitemap > cap
-        || summary
-            .as_ref()
-            .is_some_and(|s| matches!(s.stop_reason, StopReason::PageLimit));
+    let done = summary
+        .as_ref()
+        .map(|s| s.report_summary.pages)
+        .or_else(|| live.as_ref().map(|l| l.progress.pages_done))
+        .unwrap_or(0)
+        .min(cap);
+    let page_limit = summary
+        .as_ref()
+        .is_some_and(|s| matches!(s.stop_reason, StopReason::PageLimit));
+    let more_pages = sitemap > cap || page_limit;
+    // The sitemap's count when it lists more than we checked; else every page, once the audit
+    // read them all without reaching a limit.
+    let (total, from_sitemap) = if sitemap > 0 && sitemap >= done {
+        (Some(sitemap), true)
+    } else if finished && !more_pages {
+        (Some(done), false)
+    } else {
+        (None, false)
+    };
+    let pct = match total {
+        Some(t) if t > 0 => {
+            let p = (u64::from(done) * 100 / u64::from(t)) as u32;
+            // A few pages of a large sitemap still show on the arc.
+            if done > 0 { p.max(1) } else { 0 }
+        }
+        Some(_) => 0,
+        None => (u64::from(done) * 100 / u64::from(cap.max(1))) as u32,
+    };
+    let (center, center_label) = match total {
+        Some(_) => (format!("{pct}%"), "checked"),
+        None => (fmt::thousands(done), "pages checked"),
+    };
+    let under = match total {
+        Some(t) if from_sitemap => format!(
+            "{} / {} pages from sitemap",
+            fmt::thousands(done),
+            fmt::thousands(t)
+        ),
+        Some(t) => format!(
+            "{} / {} pages found",
+            fmt::thousands(done),
+            fmt::thousands(t)
+        ),
+        None => format!("{} of the free {cap} pages", fmt::thousands(done)),
+    };
     let title = match (finished, sitemap > cap) {
         (true, true) => format!(
-            "We audited the first {cap} pages. Your sitemap lists {}.",
+            "We checked {} of the {} pages in your sitemap.",
+            fmt::thousands(done),
             fmt::thousands(sitemap)
         ),
         (true, false) if more_pages => {
-            format!("We audited the first {cap} pages. Your site has more.")
+            format!("We checked the first {cap} pages. Your site has more.")
         }
-        (true, false) => "Keep this audit and watch the site".to_owned(),
+        (true, false) => format!("We checked all {} pages we found.", fmt::thousands(done)),
         (false, true) => format!(
             "This free audit stops at {cap} pages. Your sitemap lists {}.",
             fmt::thousands(sitemap)
         ),
         (false, false) => format!("This free audit stops at {cap} pages."),
     };
-    let fixes = Some(fix_count(crawl))
-        .filter(|&n| n > 0 && finished)
-        .map_or("every fix".to_owned(), |n| {
-            format!("all {n} fix{}", if n == 1 { "" } else { "es" })
-        });
+    let site = total.unwrap_or(done);
+    let scale = signed_in.max(site);
     Limit {
         title,
         more_pages,
-        fixes,
-        bar: (u64::from(done.min(cap)) * 100 / u64::from(cap.max(1))) as u32,
-        line: format!(
-            "{} of {cap} free pages used · signed in: up to 500",
-            fmt::thousands(done.min(cap))
-        ),
+        finished,
+        done,
+        cap,
+        signed_in,
+        total,
+        from_sitemap,
+        pct,
+        dash: dash(pct),
+        center,
+        center_label,
+        under,
+        rest: site.saturating_sub(done),
+        bar_done: share(done, scale),
+        bar_site: share(site, scale),
+        bar_cap: share(cap, scale),
     }
 }
 
@@ -198,16 +288,41 @@ impl FreeView {
                 })
             })
         };
-        let mut cards = vec![pages_card(running, live.as_ref(), done, total)];
-        if !running {
-            cards.push(a11y_card(a11y.as_ref()));
-        }
-        let bars = score_bars(
+        let cards = vec![pages_card(running, live.as_ref(), done, total)];
+        let (overall, meters) = meters(
             running,
             geo.as_ref(),
             [overall, geo_score, seo],
             summary.as_ref(),
+            a11y.as_ref(),
         );
+        let mut steps = phases(phase, files, done, total);
+        // What each page is checked for, beside Pages: the steps are the live audit's.
+        if let Some(at) = steps.iter().position(|s| s.title == "Pages") {
+            let pages = &steps[at];
+            let class = pages.class;
+            steps.insert(
+                at + 1,
+                PhaseView {
+                    class,
+                    icon: if class == "is-done" {
+                        "✓".to_owned()
+                    } else {
+                        (at + 2).to_string()
+                    },
+                    title: "Checks",
+                    detail: format!("{} checks", CHECKS.len()),
+                },
+            );
+            if class != "is-done" {
+                // The steps after it move up one.
+                for s in steps.iter_mut().skip(at + 2) {
+                    if s.class != "is-done" {
+                        s.icon = (s.icon.parse::<usize>().unwrap_or(0) + 1).to_string();
+                    }
+                }
+            }
+        }
 
         FreeView {
             running,
@@ -230,14 +345,15 @@ impl FreeView {
                 "How this site does in AI answers and in search, from the pages we checked."
                     .to_owned()
             },
-            steps: phases(phase, files, done, total),
+            steps,
             geo_facts: geo_facts(geo.as_ref(), running),
-            bars,
+            overall,
+            meters,
             cards,
             score_note: if running {
-                "Scores so far are estimates. GEO and Overall come when the audit is done."
+                "The SEO meter moves as pages are checked. GEO, Overall and Accessibility come when the pages are done."
             } else {
-                "Overall is 60% SEO and 40% GEO. Points show what a fix gives back to SEO or GEO."
+                "Points show what a fix gives back to SEO or GEO."
             },
             rows: i
                 .rows
@@ -320,13 +436,15 @@ fn geo_facts(geo: Option<&GeoScore>, running: bool) -> Vec<(&'static str, String
     .collect()
 }
 
-/// Overall, GEO and SEO, each with a short line on what it rests on.
-fn score_bars(
+/// Overall, then SEO, GEO and Accessibility, each with a short line on what it rests on or when
+/// it comes.
+fn meters(
     running: bool,
     geo: Option<&GeoScore>,
     [overall, geo_score, seo]: [Option<i16>; 3],
     summary: Option<&StoredSummary>,
-) -> Vec<ScoreBar> {
+    a11y: Option<&A11ySection>,
+) -> (Meter, Vec<Meter>) {
     let geo_detail = match geo {
         Some(g) => {
             let failing = g.checks.iter().filter(|c| c.status == Status::Fail).count();
@@ -340,8 +458,8 @@ fn score_bars(
                 g.checks_passed, g.checks_applicable
             )
         }
-        None if running => "at the end".to_owned(),
-        None => String::new(),
+        None if running => "Comes in after the pages.".to_owned(),
+        None => "No AI checks for this audit.".to_owned(),
     };
     let seo_detail = match summary {
         Some(s) => {
@@ -369,27 +487,46 @@ fn score_bars(
                 parts.join(" · ")
             }
         }
-        None => "estimate".to_owned(),
+        None if seo.is_some() => "Live estimate, settles as pages come in.".to_owned(),
+        None => "Starts with the first page.".to_owned(),
     };
-    vec![
-        ScoreBar {
-            detail: if running {
-                "at the end".to_owned()
+    let a11y_detail = match a11y {
+        Some(a) => {
+            let failing = a.total - a.passed;
+            if failing == 0 {
+                format!("{} of {} checks pass", a.passed, a.total)
             } else {
-                "60% SEO + 40% GEO".to_owned()
+                format!("{} of {} checks pass · {failing} to fix", a.passed, a.total)
+            }
+        }
+        None if running => "Comes in after the pages.".to_owned(),
+        None => "Not available for this audit".to_owned(),
+    };
+    (
+        Meter {
+            note: if overall.is_some() {
+                "60% SEO and 40% GEO. Accessibility is scored on its own.".to_owned()
+            } else {
+                "Comes in once SEO and GEO are both in.".to_owned()
             },
-            ..ScoreBar::new("overall", overall)
+            ..Meter::new("overall", overall)
         },
-        ScoreBar {
-            detail: geo_detail,
-            ..ScoreBar::new("geo", geo_score)
-        },
-        ScoreBar {
-            detail: seo_detail,
-            live: running,
-            ..ScoreBar::new("seo", seo)
-        },
-    ]
+        vec![
+            Meter {
+                note: seo_detail,
+                live: running && seo.is_some(),
+                ..Meter::new("seo", seo)
+            },
+            Meter {
+                note: geo_detail,
+                ..Meter::new("geo", geo_score)
+            },
+            Meter {
+                note: a11y_detail,
+                ..Meter::new("a11y", a11y.map(|a| i16::from(a.score)))
+            },
+        ],
+    )
 }
 
 fn pages_card(running: bool, live: Option<&LiveProgress>, done: u32, total: u32) -> Card {
@@ -420,37 +557,13 @@ fn pages_card(running: bool, live: Option<&LiveProgress>, done: u32, total: u32)
     }
 }
 
-/// The finished audit's Accessibility score, beside Pages checked; an audit from before the
-/// checks has none, and says so.
-fn a11y_card(a: Option<&A11ySection>) -> Card {
-    let (value, unit, tags) = match a {
-        Some(a) => {
-            let failing = a.total - a.passed;
-            let tag = if failing == 0 {
-                ("ck-ok", format!("{} of {} checks pass", a.passed, a.total))
-            } else {
-                (
-                    "ck-warn",
-                    format!(
-                        "{failing} check{} to fix",
-                        if failing == 1 { "" } else { "s" }
-                    ),
-                )
-            };
-            (a.score.to_string(), "/100", vec![tag])
-        }
-        None => (
-            "–".to_owned(),
-            "",
-            vec![("ck-note", "Not available for this audit".to_owned())],
-        ),
-    };
-    Card {
-        tag: None,
-        label: "Accessibility",
-        value,
-        unit,
-        tags,
+/// `all 9 fixes`, or `every fix` when there are none to count yet.
+pub fn fix_words(crawl: &Crawl) -> String {
+    let n = fixes(crawl, "", &HashMap::new(), OffsetDateTime::now_utc()).map_or(0, |f| f.total);
+    if n == 0 {
+        "every fix".to_owned()
+    } else {
+        format!("all {n} fix{}", if n == 1 { "" } else { "es" })
     }
 }
 
@@ -518,11 +631,6 @@ fn incident(n: usize, f: Finding, crawl: &Crawl, at: OffsetDateTime) -> Incident
         verified_at: None,
         resolved_by: None,
     }
-}
-
-/// How many fixes the finished audit lists.
-fn fix_count(crawl: &Crawl) -> usize {
-    fixes(crawl, "", &HashMap::new(), OffsetDateTime::now_utc()).map_or(0, |f| f.total)
 }
 
 #[cfg(test)]
@@ -605,25 +713,59 @@ mod tests {
         });
         assert!(v.running);
         assert_eq!(v.count, "24 / 100", "never past the free cap");
-        let bars: Vec<_> = v.bars.iter().map(|b| (b.key, b.shown())).collect();
+        let meters: Vec<_> = std::iter::once(&v.overall)
+            .chain(&v.meters)
+            .map(|m| (m.key, m.shown()))
+            .collect();
         assert_eq!(
-            bars,
+            meters,
             [
                 ("overall", "–".into()),
+                ("seo", "88".into()),
                 ("geo", "–".into()),
-                ("seo", "88".into())
+                ("a11y", "–".into())
             ],
-            "GEO before SEO"
+            "only SEO moves while the pages come in"
         );
+        assert!(v.meters[0].live);
+        assert_eq!(v.cards.len(), 1);
         assert_eq!(v.cards[0].label, "Pages checked");
         assert_eq!(v.rows.len(), 1);
+        let titles: Vec<_> = v.steps.iter().map(|s| (s.title, s.icon.as_str())).collect();
+        assert_eq!(
+            titles,
+            [
+                ("robots.txt", "✓"),
+                ("Sitemap", "✓"),
+                ("llms.txt", "✓"),
+                ("Pages", "4"),
+                ("Checks", "5"),
+                ("Final score", "6")
+            ]
+        );
         let l = limit(&c);
         assert_eq!(
             l.title,
             "This free audit stops at 100 pages. Your sitemap lists 452."
         );
-        assert_eq!(l.fixes, "every fix");
-        assert_eq!(l.bar, 24);
+        assert_eq!((l.done, l.total, l.pct), (24, Some(452), 5));
+        assert_eq!(l.center, "5%");
+        assert_eq!(l.under, "24 / 452 pages from sitemap");
+        assert_eq!(l.rest, 428);
+        assert_eq!(l.bar_cap, "20.0%", "100 of the signed-in 500");
+        assert_eq!(l.bar_site, "90.4%");
+        assert!(l.more_pages);
+    }
+
+    #[test]
+    fn without_a_sitemap_the_meter_counts_against_the_free_cap() {
+        let c = crawl(CrawlStatus::Running, &live(30, 0));
+        let l = limit(&c);
+        assert_eq!(l.total, None);
+        assert_eq!((l.center.as_str(), l.center_label), ("30", "pages checked"));
+        assert_eq!(l.under, "30 of the free 100 pages");
+        assert_eq!(l.dash, "30 100");
+        assert!(!l.more_pages);
     }
 
     #[test]
@@ -641,7 +783,7 @@ mod tests {
             &v.lede,
             &v.score_note.to_owned(),
             &limit(&c).title,
-            &limit(&c).line,
+            &limit(&c).under,
         ] {
             assert!(!text.contains('—'), "{text}");
         }

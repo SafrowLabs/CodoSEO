@@ -378,8 +378,30 @@ async fn the_report_page_walks_through_waiting_running_and_done() {
     let page = app.get(&path, None).await.body;
     assert!(page.contains("Your sitemap lists 452"), "{page}");
     assert!(
-        !res.body.contains("unlock-card"),
-        "the sign-in card stays put while the audit runs, so typing in it survives a poll"
+        res.body
+            .contains(r#"<div id="unlock-card" class="q-unlock" hx-preserve="true""#),
+        "the sign-in form keeps itself across polls, so typing in it survives one: {}",
+        res.body
+    );
+    // The coverage meter moves with the pages: 37 of the sitemap's 452.
+    assert!(
+        res.body.contains("37 / 452 pages from sitemap"),
+        "{}",
+        res.body
+    );
+    assert!(
+        res.body
+            .contains(r#"id="q-cover-arc" class="q-cover-arc" d="M 16 104 A 84 84 0 0 1 184 104" pathLength="100" style="stroke-dasharray: 8 100""#),
+        "{}",
+        res.body
+    );
+    // Only SEO has a score while the pages come in.
+    assert!(res.body.contains(r#"id="qm-seo""#), "{}", res.body);
+    assert!(
+        res.body
+            .contains(r#"<div class="qm-dial qm-dial-lg is-none""#),
+        "{}",
+        res.body
     );
 
     // Done: the scores and the fixes; the polling stops and the card says so.
@@ -399,9 +421,8 @@ async fn the_report_page_walks_through_waiting_running_and_done() {
         "a finished audit stops polling"
     );
     assert!(
-        res.body
-            .contains(r#"id="unlock-card" class="card q-unlock" hx-swap-oob="true""#),
-        "{}",
+        res.body.contains("We checked") && res.body.contains(r#"id="qm-overall""#),
+        "the last poll brings the finished coverage card and every score: {}",
         res.body
     );
     let res = app.get(&path, None).await;
@@ -1243,14 +1264,18 @@ async fn a_finished_audit_shows_the_accessibility_score_and_its_failing_checks()
     let score = stored.expect("finalize keeps the free audit's score too");
 
     let body = app.get(&format!("/audit/{crawl}"), None).await.body;
-    // The card beside Pages checked, with the same score as the section.
+    // The meter beside SEO and GEO, with the same score as the section.
     assert!(
         body.contains(&format!(
-            "<span>Accessibility</span></span>\n      <span class=\"sc-val\"><b>{score}</b><small>/100</small></span>"
+            r#"aria-label="Accessibility score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{score}""#
         )),
         "{body}"
     );
-    assert!(body.contains("3 checks to fix"), "{body}");
+    assert!(
+        body.contains(&format!(r#"style="stroke-dasharray: {score} 100""#)),
+        "{body}"
+    );
+    assert!(body.contains("3 to fix"), "{body}");
     // The section, as the site audit draws it: the failing checks with their criterion, the
     // element found, and what passes.
     assert!(
