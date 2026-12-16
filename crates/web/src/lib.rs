@@ -24,6 +24,7 @@ pub mod rankorg;
 pub mod render;
 pub mod routes;
 pub mod score_bars;
+pub mod score_meter;
 pub mod serp;
 pub mod sns;
 pub mod state;

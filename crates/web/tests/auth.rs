@@ -853,8 +853,8 @@ async fn google_from_the_unlock_card_attaches_the_audit() {
         report.body
     );
     assert!(
-        report.body.contains("q-quota"),
-        "the meter sits in the head"
+        report.body.contains(r#"<section class="q-cover""#),
+        "the coverage meter and the sign-in form sit at the top"
     );
 
     let start = app

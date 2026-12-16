@@ -1,0 +1,36 @@
+{#- The coverage card at the top of the free audit: how much of the site the audit checks, as a
+    meter and a bar, beside the sign-in form. The meter's arc and the bar keep their ids across
+    polls, so htmx settles their `style` and the CSS eases them to the new value. -#}
+{%- let l = unlock.limit -%}
+<section class="q-cover" aria-labelledby="q-cover-title">
+  <div class="q-cover-meter">
+    <div class="q-cover-dial" role="meter" aria-label="Pages checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ l.pct }}" aria-valuetext="{{ l.under }}">
+      <svg viewBox="0 0 200 118" aria-hidden="true">
+        <path class="q-cover-track" d="M 16 104 A 84 84 0 0 1 184 104" pathLength="100"/>
+        <path id="q-cover-arc" class="q-cover-arc" d="M 16 104 A 84 84 0 0 1 184 104" pathLength="100" style="stroke-dasharray: {{ l.dash }}"/>
+      </svg>
+      <span class="q-cover-val"><b class="num">{{ l.center }}</b><span>{{ l.center_label }}</span></span>
+    </div>
+    <span class="q-cover-under">{{ l.under }}</span>
+  </div>
+  <div class="q-cover-text">
+    <h2 id="q-cover-title">{{ l.title }}</h2>
+    {% if l.more_pages %}
+    <p>The scores below cover the pages we checked. Sign in free to carry on to <b>up to {{ l.signed_in }} pages</b>, with <b>every page each fix is on</b>, the home page fetched as each AI bot, and a weekly re-check.</p>
+    {% else %}
+    <p>{% if l.finished %}Below is the whole result. Sign in free to keep it{% else %}Sign in free to keep this audit{% endif %}, with <b>every page each fix is on</b>, the home page fetched as each AI bot, and a weekly re-check that emails you when something breaks.</p>
+    {% endif %}
+    <div class="q-cover-bar" aria-hidden="true">
+      <span class="q-cover-site" style="width: {{ l.bar_site }}"></span>
+      <span id="q-cover-done" class="q-cover-done" style="width: {{ l.bar_done }}"></span>
+      <span class="q-cover-cap" style="left: {{ l.bar_cap }}"></span>
+    </div>
+    <ul class="q-cover-key">
+      <li><i class="q-key-done" aria-hidden="true"></i><b class="num">{{ crate::fmt::thousands(*l.done) }}</b> checked</li>
+      {% if l.rest > 0 %}<li><i class="q-key-rest" aria-hidden="true"></i><b class="num">{{ crate::fmt::thousands(*l.rest) }}</b> not checked yet</li>{% endif %}
+      <li><i class="q-key-cap" aria-hidden="true"></i>The free audit stops at <b class="num">{{ l.cap }}</b></li>
+      <li><i class="q-key-free" aria-hidden="true"></i>Free up to <b class="num">{{ l.signed_in }}</b> pages for signed-in users</li>
+    </ul>
+  </div>
+  {% include "quick/unlock.html" %}
+</section>

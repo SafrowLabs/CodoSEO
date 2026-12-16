@@ -257,8 +257,6 @@ pub struct UnlockCard {
     pub sent: bool,
     /// What the card says about the free limit, for how far the audit got.
     pub limit: Limit,
-    /// Sent along with a poll that ends the audit, to update the card in place.
-    pub oob: bool,
     /// Turnstile's site key, when the form is gated.
     pub turnstile_site_key: Option<String>,
     /// "Continue with Google" is configured.
@@ -273,7 +271,6 @@ impl UnlockCard {
             error: None,
             sent: false,
             limit: free_audit::limit(crawl),
-            oob: false,
             turnstile_site_key: state.config.turnstile.as_ref().map(|t| t.site_key.clone()),
             google: state.config.google.is_some(),
         }
@@ -561,11 +558,8 @@ async fn graph_page(
 async fn live(State(state): State<AppState>, Path(id): Path<String>) -> Result<Response, AppError> {
     let audit = load(&state, &id).await?;
     let main = main_view(&state, &audit).await?;
-    // The poll that ends the audit updates the sign-in card too.
-    let unlock = UnlockCard {
-        oob: !main.polling,
-        ..UnlockCard::new(&state, &audit.crawl)
-    };
+    // The coverage card is part of the block; its sign-in form keeps itself (`hx-preserve`).
+    let unlock = UnlockCard::new(&state, &audit.crawl);
     let part = MainPartial { main, unlock };
     Ok((report_headers(), html(&part)?).into_response())
 }
@@ -685,7 +679,7 @@ fn report_audit(crawl: &Crawl) -> codoseo_notify::letters::Audit {
             _ => None,
         },
         fixes: if done {
-            free_audit::limit(crawl).fixes
+            free_audit::fix_words(crawl)
         } else {
             String::new()
         },

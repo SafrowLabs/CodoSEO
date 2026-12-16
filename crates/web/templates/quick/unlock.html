@@ -1,38 +1,30 @@
 {%- import "partials/turnstile.html" as ts -%}
-<section id="unlock-card" class="card q-unlock"{% if unlock.oob %} hx-swap-oob="true"{% endif %} aria-label="Full report and page limit">
+{#- The sign-in side of the coverage card. It sits inside the polled block, so `hx-preserve`
+    keeps the one on the page across polls: what the visitor typed, the Turnstile widget and a
+    sent link all survive. The words that change as the audit runs are in quick/cover.html. -#}
+<div id="unlock-card" class="q-unlock" hx-preserve="true" aria-label="Sign in to carry on">
 {% if unlock.sent %}
-  <div>
-    <h2>Check your email</h2>
-    <p class="muted">We sent a link to <b>{{ unlock.email }}</b>. It works once and expires in 15 minutes. Opening it keeps this audit in your account and carries on to up to 500 pages.</p>
+  <div class="q-unlock-sent" role="status">
+    <h3>Check your email</h3>
+    <p>We sent a link to <b>{{ unlock.email }}</b>. It works once and expires in 15 minutes. Opening it keeps this audit in your account and carries on to up to {{ unlock.limit.signed_in }} pages.</p>
   </div>
 {% else %}
-  <div class="q-unlock-text">
-    <h2>{{ unlock.limit.title }}</h2>
-    {% if unlock.limit.more_pages %}
-    <p>What you see above is the whole result for those pages. Sign in free to carry on to <b>up to 500 pages</b>. You also get <b>every page each fix is on</b>, the home page fetched as each AI bot, and a weekly re-check. No card, no password.</p>
-    {% else %}
-    <p>What you see above is the whole result. Sign in free to keep it, with <b>every page each fix is on</b>, the home page fetched as each AI bot, and a weekly re-check that emails you when something breaks. No card, no password.</p>
-    {% endif %}
-    <details class="q-why">
-      <summary>Why do we ask you to sign in?</summary>
-      <p>Crawls hit real servers. Signing in stops people from flooding sites that aren't theirs, so anonymous audits stay small (100 pages, 3 an hour). It's free.</p>
-    </details>
-  </div>
-  <div class="q-unlock-go">
   {% if unlock.google %}
   <a class="btn btn-lg btn-block q-google" href="/auth/google?audit={{ unlock.id }}" hx-boost="false"><svg class="icon"><use href="#i-google"/></svg>Continue with Google</a>
-  <div class="or">or get a sign-in link</div>
   {% endif %}
   <form method="post" action="/audit/{{ unlock.id }}/unlock" hx-post="/audit/{{ unlock.id }}/unlock" hx-target="#unlock-card" hx-swap="outerHTML" hx-disabled-elt="find button">
-    <label for="unlock-email">Work email</label>
+    <label for="unlock-email">{% if unlock.google %}Or get a sign-in link{% else %}Work email{% endif %}</label>
     <span class="q-unlock-row">
       <input id="unlock-email" class="input input-lg" name="email" type="email" value="{{ unlock.email }}" placeholder="you@company.com" autocomplete="email" required>
-      <button class="btn btn-primary btn-lg" type="submit">{% if unlock.limit.more_pages %}Audit the rest free{% else %}Sign in free{% endif %}<span class="spinner"></span></button>
+      <button class="btn btn-primary btn-lg" type="submit">Sign in free<span class="spinner"></span></button>
     </span>
     {% if let Some(key) = unlock.turnstile_site_key %}{% call ts::widget(key, "unlock") %}{% endcall %}{% endif %}
     {% if let Some(err) = unlock.error %}<p class="error-text" role="alert"><svg class="icon" style="width:14px;height:14px"><use href="#i-alert"/></svg>{{ err }}</p>{% endif %}
-    <span class="l-hint">We send one sign-in link. By continuing you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</span>
+    <span class="l-hint">Free. No card, no password. By continuing you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</span>
   </form>
-  </div>
+  <details class="q-why">
+    <summary>Why do we ask you to sign in?</summary>
+    <p>Crawls hit real servers. Signing in stops people from flooding sites that aren't theirs, so anonymous audits stay small ({{ unlock.limit.cap }} pages, 3 an hour). Signed in, it's still free, up to {{ unlock.limit.signed_in }} pages.</p>
+  </details>
 {% endif %}
-</section>
+</div>

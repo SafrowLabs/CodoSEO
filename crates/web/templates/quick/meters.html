@@ -1,0 +1,35 @@
+{#- The free audit's scores as half-circle meters: Overall large, then SEO, GEO and Accessibility.
+    `v` is a `free_audit::FreeView`. Each arc keeps its id across polls, so htmx settles its
+    `style` and the CSS eases it to the new score. -#}
+{%- let o = v.overall -%}
+<section class="q-meters" aria-label="Scores">
+  <div class="card qm qm-lead">
+    <div class="qm-dial qm-dial-lg {{ o.zone() }}" role="meter" aria-label="Overall score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ o.width() }}"{% if o.value.is_none() %} aria-valuetext="Not scored yet"{% endif %}>
+      <svg viewBox="0 0 240 136" aria-hidden="true">
+        <path class="qm-track" d="M 20 122 A 100 100 0 0 1 220 122" pathLength="100"/>
+        <path id="qm-overall" class="qm-arc" d="M 20 122 A 100 100 0 0 1 220 122" pathLength="100" style="stroke-dasharray: {{ o.dash() }}"/>
+      </svg>
+      <span class="qm-val"><b class="num">{{ o.shown() }}</b><span>out of 100</span></span>
+    </div>
+    <div class="qm-side">
+      <span class="qm-label">Overall</span>
+      {% if o.value.is_some() %}<span class="qm-verdict {{ o.zone() }}">{{ o.verdict() }}</span>{% endif %}
+      <p>{{ o.note }}</p>
+    </div>
+  </div>
+  <div class="qm-grid">
+    {% for m in v.meters %}
+    <div class="card qm qm-{{ m.key }}">
+      <div class="qm-dial {{ m.zone() }}" role="meter" aria-label="{{ m.label }} score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ m.width() }}"{% if m.value.is_none() %} aria-valuetext="Not scored yet"{% endif %}>
+        <svg viewBox="0 0 168 98" aria-hidden="true">
+          <path class="qm-track" d="M 14 86 A 70 70 0 0 1 154 86" pathLength="100"/>
+          <path id="qm-{{ m.key }}" class="qm-arc" d="M 14 86 A 70 70 0 0 1 154 86" pathLength="100" style="stroke-dasharray: {{ m.dash() }}"/>
+        </svg>
+        <span class="qm-val"><b class="num">{{ m.shown() }}</b></span>
+      </div>
+      <span class="qm-label">{{ m.label }}{% if m.live %}<i class="la-dot is-sm" aria-hidden="true"></i>{% endif %}</span>
+      <p>{{ m.note }}</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
