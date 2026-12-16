@@ -12,22 +12,19 @@
       {% if v.running && main.running %}<span class="la-signal" role="status" aria-live="polite"><i class="la-dot" aria-hidden="true"></i><span class="la-signal-text">{{ v.signal }}</span><b class="num">{{ v.count }}</b><span class="la-bar" aria-hidden="true"><span style="width:{{ v.bar }}%"></span></span><span class="mono">{{ v.elapsed }}</span></span>{% endif %}
       {% if !v.running %}<span class="la-signal is-done" role="status"><i class="sdot is-ok" aria-hidden="true"></i><span><b>Audit finished</b> · {{ v.done_line }}</span></span>{% endif %}
       {% endif %}
+      {% if let Some(sh) = main.share %}{% include "quick/share.html" %}{% endif %}
     </div>
     {% if let Some(start) = main.start_url %}<p class="muted q-start">Started from {{ start }}</p>{% endif %}
     {% if let Some(v) = main.free %}<p class="q-lede">{{ v.lede }}</p>{% endif %}
   </div>
-{% if main.free.is_some() %}{% include "quick/cover.html" %}{% endif %}
 {% if let Some(n) = main.notice %}
   <div class="q-notice" role="alert">
     <h2>{{ n.title }}</h2>
     <p>{{ n.message }}</p>
     <p><a class="btn btn-primary" href="/">Audit another site</a> <a class="btn btn-ghost" href="/bot">About CodoSEObot</a></p>
   </div>
+  {% if let Some(v) = main.free %}{% include "quick/cover.html" %}{% endif %}
 {% else if let Some(v) = main.free %}
-  <section class="card la-phases" aria-label="Audit steps">
-    {% for p in v.steps %}<div class="la-ph {{ p.class }}"><span class="la-ph-ic" aria-hidden="true">{{ p.icon }}</span><span class="la-ph-txt"><span class="la-ph-t">{{ p.title }}</span><span class="la-ph-d">{{ p.detail }}</span></span></div>{% endfor %}
-    <p class="q-more"><b><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Signed in also runs</b><span>Fetch as each AI bot</span><span>PageSpeed and Core Web Vitals</span><span>Up to {{ unlock.limit.signed_in }} pages</span><span>Weekly re-check</span></p>
-  </section>
 
   {% if main.polling && !main.running %}
   <section class="card q-queue" role="status">
@@ -35,25 +32,19 @@
     <b>{% if let Some(line) = main.line %}{{ line }}{% else %}Waiting for a crawler{% endif %}</b>
     <p class="muted">Your audit starts in a moment. You can leave: this link keeps working for 7 days.</p>
   </section>
+  <section class="card la-phases" aria-label="Audit steps">
+    {% for p in v.steps %}<div class="la-ph {{ p.class }}"><span class="la-ph-ic" aria-hidden="true">{{ p.icon }}</span><span class="la-ph-txt"><span class="la-ph-t">{{ p.title }}</span><span class="la-ph-d">{{ p.detail }}</span></span></div>{% endfor %}
+  </section>
+  {% include "quick/cover.html" %}
   {% else %}
   {% include "quick/meters.html" %}
-  <section class="q-scores" aria-label="AI essentials and pages">
-    <div class="card q-overall">
-      <div class="q-overall-l">AI essentials</div>
-      <ul class="q-facts">{% for f in v.geo_facts %}<li><i class="sdot {{ f.0 }}" aria-hidden="true"></i>{{ f.1 }}</li>{% endfor %}</ul>
-    </div>
-    {% for c in v.cards %}
-    <div class="card sc">
-      <span class="sc-label">{% if let Some(t) = c.tag %}<span class="atag {{ t.0 }}">{{ t.1 }}</span>{% endif %}<span>{{ c.label }}</span>{% if v.running %}<i class="la-dot is-sm" aria-hidden="true"></i>{% endif %}</span>
-      <span class="sc-val"><b>{{ c.value }}</b>{% if !c.unit.is_empty() %}<small>{{ c.unit }}</small>{% endif %}</span>
-      <span class="la-tags">{% for t in c.tags %}<span class="ck {{ t.0 }}">{{ t.1 }}</span>{% endfor %}</span>
-    </div>
-    {% endfor %}
+  <section class="card la-phases" aria-label="Audit steps">
+    {% for p in v.steps %}<div class="la-ph {{ p.class }}"><span class="la-ph-ic" aria-hidden="true">{{ p.icon }}</span><span class="la-ph-txt"><span class="la-ph-t">{{ p.title }}</span><span class="la-ph-d">{{ p.detail }}</span></span></div>{% endfor %}
   </section>
-  <p class="la-note">{{ v.score_note }}{% if let Some(chip) = v.stop_chip %} {{ chip }}.{% endif %}</p>
+  {% include "quick/cover.html" %}
 
   {% if let Some(g) = main.graphs %}
-  <section class="card q-graph gv gv-map" data-graph="map" data-src="{{ g.map_src }}" data-page="{{ g.map_page }}" data-base="" aria-labelledby="q-map-title">
+  <section id="q-map" class="card q-graph gv gv-map" data-graph="map" data-src="{{ g.map_src }}" data-page="{{ g.map_page }}" data-base="" aria-labelledby="q-map-title">
     <div class="gv-head">
       <div class="gv-title">
         <h2 id="q-map-title">Your site at a glance</h2>
@@ -64,7 +55,7 @@
   </section>
 
   {% if let Some(r) = g.reach %}
-  <section class="card q-graph q-reach" aria-labelledby="q-reach-title">
+  <section id="q-reach" class="card q-graph q-reach" aria-labelledby="q-reach-title">
     <div class="gx-head gx-head-row">
       <div>
         <h2 class="gx-title" id="q-reach-title">Which AI answers can read your site</h2>

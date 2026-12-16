@@ -1,7 +1,18 @@
-//! The free audit's scores as half-circle meters (`quick/meters.html`): Overall large, then SEO,
-//! GEO and Accessibility. Each arc is drawn on the server with `pathLength="100"`, so the score is
-//! the dash length as it is; the arc's `id` stays the same between polls, so htmx settles its
-//! `style` and the CSS transition eases the arc from the old score to the new one.
+//! The free audit's scores as ring meters (`quick/meters.html`): Overall large, then SEO, GEO and
+//! Accessibility, each with its top fixes. Each ring is drawn on the server with `pathLength="100"`,
+//! so the score is the dash length as it is; the ring keeps its `id` between polls, so htmx settles
+//! its `style` and the CSS transition eases it from the old score to the new one.
+
+/// One line under a meter: a fix with the points it gives back, or a fact.
+pub struct Line {
+    /// The dot's class (`is-critical`, `is-warning`, `is-notice`, `is-ok`).
+    pub dot: &'static str,
+    pub text: String,
+    /// `+2.0`, or empty for a fact.
+    pub pts: String,
+    /// Where the line leads, such as the fix's row (`#fx-seo-http_4xx`).
+    pub href: String,
+}
 
 /// One meter: a score out of 100, or none yet.
 pub struct Meter {
@@ -13,6 +24,10 @@ pub struct Meter {
     pub note: String,
     /// Still moving: a live dot by the label.
     pub live: bool,
+    /// Up to three lines under the meter: its top fixes, or its facts.
+    pub lines: Vec<Line>,
+    /// The link under the lines, `(words, href)`: `See all 21 issues`, `#fix`.
+    pub more: Option<(String, String)>,
 }
 
 impl Meter {
@@ -28,6 +43,8 @@ impl Meter {
             value,
             note: String::new(),
             live: false,
+            lines: Vec::new(),
+            more: None,
         }
     }
 

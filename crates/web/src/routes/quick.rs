@@ -238,6 +238,58 @@ pub struct MainView {
     pub notice: Option<Notice>,
     /// The bubble map and the AI reach flow, once the audit is done.
     pub graphs: Option<Graphs>,
+    /// The share menu's links, once the audit is done.
+    pub share: Option<Share>,
+}
+
+/// The share menu of a finished audit: the report's address, and each network's share link
+/// with it filled in.
+pub struct Share {
+    pub url: String,
+    /// What the menu says under its title: `Score 89 · example.com`.
+    pub line: String,
+    pub x: String,
+    pub linkedin: String,
+    pub facebook: String,
+    pub whatsapp: String,
+    pub email: String,
+}
+
+impl Share {
+    pub fn new(base: &url::Url, id: Uuid, domain: &str, overall: Option<i16>) -> Share {
+        let url = base
+            .join(&format!("audit/{id}"))
+            .map_or_else(|_| format!("/audit/{id}"), |u| u.to_string());
+        let text = match overall {
+            Some(o) => format!("{domain} scores {o}/100 for SEO and AI visibility on CodoSEO"),
+            None => format!("The SEO and AI visibility audit of {domain} on CodoSEO"),
+        };
+        let enc =
+            |s: &str| -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() };
+        Share {
+            x: format!(
+                "https://x.com/intent/post?text={}&url={}",
+                enc(&text),
+                enc(&url)
+            ),
+            linkedin: format!(
+                "https://www.linkedin.com/sharing/share-offsite/?url={}",
+                enc(&url)
+            ),
+            facebook: format!("https://www.facebook.com/sharer/sharer.php?u={}", enc(&url)),
+            whatsapp: format!("https://wa.me/?text={}", enc(&format!("{text}: {url}"))),
+            email: format!(
+                "mailto:?subject={}&body={}",
+                enc(&text).replace('+', "%20"),
+                enc(&format!("{text}:\n{url}")).replace('+', "%20")
+            ),
+            line: match overall {
+                Some(o) => format!("Score {o} · {domain}"),
+                None => domain.to_owned(),
+            },
+            url,
+        }
+    }
 }
 
 /// The pictures under the scores of a finished audit.
@@ -369,6 +421,12 @@ async fn main_view(state: &AppState, audit: &Audit) -> Result<MainView, AppError
             }
             None => None,
         };
+        view.share = Some(Share::new(
+            &state.config.base_url,
+            crawl.id,
+            &audit.domain,
+            crawl.overall_score,
+        ));
         view.graphs = Some(Graphs {
             map_src: format!("/audit/{}/graph.json", crawl.id),
             map_page: format!("/audit/{}/page.json", crawl.id),
@@ -404,6 +462,7 @@ fn build_main(
         free: None,
         notice: None,
         graphs: None,
+        share: None,
     };
     let free = || {
         FreeView::build(FreeInput {
