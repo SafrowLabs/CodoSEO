@@ -1,5 +1,5 @@
-//! T6.3: RankOrg links on the audit preview and the explorer: the link carries the domain, the
-//! top 10 pages by inlinks and UTM tags, and every click is counted on the way through.
+//! T6.3: RankOrg links on the audit preview and the explorer: the link carries the domain and
+//! UTM tags, nothing from the crawl, and every click is counted on the way through.
 
 mod support;
 
@@ -49,7 +49,7 @@ fn params(location: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn the_audit_link_carries_the_domain_the_top_ten_pages_and_utm_tags() {
+async fn the_audit_link_carries_the_domain_and_utm_tags_and_no_crawled_pages() {
     let app = app().await;
     let crawl = audit_with_twelve_pages(&app).await;
 
@@ -65,15 +65,8 @@ async fn the_audit_link_carries_the_domain_the_top_ten_pages_and_utm_tags() {
     assert_eq!(get("utm_source"), Some("codoseo"));
     assert_eq!(get("utm_medium"), Some("audit_preview"));
     assert_eq!(get("utm_campaign"), Some("codoseo_audit"));
-    let pages: Vec<&str> = q
-        .iter()
-        .filter(|(k, _)| k == "page")
-        .map(|(_, v)| v.as_str())
-        .collect();
-    assert_eq!(pages.len(), 10, "{pages:?}");
-    assert_eq!(pages[0], "https://example.com/p0", "most inlinks first");
-    assert_eq!(pages[9], "https://example.com/p9");
-    assert!(!pages.contains(&"https://example.com/p10"));
+    assert_eq!(q.len(), 4, "domain and UTM tags only: {q:?}");
+    assert!(!location.contains("/p0"), "no crawled page: {location}");
 
     let (kind, payload): (String, serde_json::Value) =
         sqlx::query_as("SELECT kind, payload FROM events WHERE kind = 'rankorg_click'")
@@ -144,7 +137,7 @@ async fn the_explorer_link_needs_the_sites_owner() {
     let q = params(res.location().unwrap());
     assert!(q.contains(&("utm_medium".into(), "explorer".into())));
     assert!(q.contains(&("domain".into(), "example.com".into())));
-    assert_eq!(q.iter().filter(|(k, _)| k == "page").count(), 3);
+    assert!(!q.iter().any(|(k, _)| k == "page"), "{q:?}");
     let (account, site_id): (Option<Uuid>, Option<Uuid>) =
         sqlx::query_as("SELECT account_id, site_id FROM events WHERE kind = 'rankorg_click'")
             .fetch_one(app.pool())
