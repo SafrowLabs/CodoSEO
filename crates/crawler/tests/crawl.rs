@@ -373,6 +373,36 @@ async fn an_endless_calendar_stops_at_the_page_limit() {
 }
 
 #[tokio::test]
+async fn pages_past_the_page_limit_are_counted_with_a_few_kept() {
+    // Home links ten pages; the cap fetches home and four of them, and keeps the other six out.
+    let links: Vec<String> = (0..10).map(|i| format!("/p{i}")).collect();
+    let refs: Vec<&str> = links.iter().map(String::as_str).collect();
+    let mut b = SiteBuilder::new().html("/", "Home", &refs);
+    for l in &links {
+        b = b.html(l, "Page", &[]);
+    }
+    let site = b.start().await;
+    let out = crawl(cfg_pages(site.url("/"), 5), |_| {}).await.unwrap();
+    assert_eq!(out.stop, StopReason::PageLimit);
+    assert_eq!(out.pages.len(), 5);
+    assert_eq!(out.past_cap.urls, 6);
+    assert_eq!(out.past_cap.linked.len(), 3, "a few kept, no more");
+    assert!(out.past_cap.in_sitemap.is_empty(), "no sitemap");
+    let fetched: HashSet<&str> = out.pages.iter().map(|p| p.url.as_str()).collect();
+    assert!(
+        out.past_cap
+            .linked
+            .iter()
+            .all(|u| !fetched.contains(u.as_str())),
+        "{:?}",
+        out.past_cap.linked
+    );
+
+    let all = crawl(cfg_pages(site.url("/"), 50), |_| {}).await.unwrap();
+    assert!(all.past_cap.is_empty(), "under the cap, nothing is past it");
+}
+
+#[tokio::test]
 async fn redirect_stubs_do_not_spend_the_page_budget() {
     // 31 pages: home links /p0../p29 without a trailing slash, and each answers 301 to
     // its trailing-slash URL. max_pages bounds fetches, so every redirect keeps the

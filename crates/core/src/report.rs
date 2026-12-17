@@ -48,6 +48,10 @@ pub struct CrawlSummary {
     /// written, on nearly every crawl and in older reports.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub urls_too_long: u32,
+    /// What the page cap kept out (see [`crate::output::PastCap`]); empty, and not written, on a
+    /// crawl under its cap and in older reports.
+    #[serde(default, skip_serializing_if = "crate::output::PastCap::is_empty")]
+    pub past_cap: crate::output::PastCap,
     /// What the crawl's caps on counts left out; empty, and not written, on nearly every crawl.
     #[serde(default, skip_serializing_if = "crate::output::Dropped::is_empty")]
     pub dropped: crate::output::Dropped,

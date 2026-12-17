@@ -2,6 +2,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
+use codoseo_core::output::PastCap;
 use codoseo_core::url::url_hash;
 use url::Url;
 
@@ -33,6 +34,23 @@ pub struct Frontier {
     /// exploration ends ([`Frontier::queue_reserved`]).
     reserved: HashSet<u64>,
     reserved_urls: Vec<Url>,
+    /// URLs refused for the cap, each counted once, up to [`PastCap::MAX_COUNTED`]: how much of
+    /// the site a capped crawl left out.
+    past: HashSet<u64>,
+    /// The first refused URLs found by links, and from the sitemaps, up to [`PAST_KEPT`] each.
+    past_linked: Vec<Url>,
+    past_sitemap: Vec<Url>,
+}
+
+/// Refused URLs kept as examples of each kind: more than a report shows, since the crawl drops
+/// the linked ones a sitemap also lists.
+const PAST_KEPT: usize = 12;
+
+/// Where a URL offered to the frontier came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum From {
+    Link,
+    Sitemap,
 }
 
 impl Frontier {
@@ -47,6 +65,9 @@ impl Frontier {
             capped: false,
             reserved: HashSet::new(),
             reserved_urls: Vec::new(),
+            past: HashSet::new(),
+            past_linked: Vec::new(),
+            past_sitemap: Vec::new(),
         }
     }
 
@@ -91,7 +112,7 @@ impl Frontier {
 
     /// Queues the start URL at depth 0. False when it was seen already or the cap is reached.
     pub fn seed(&mut self, url: Url) -> bool {
-        if !self.try_admit(&url) {
+        if !self.try_admit(&url, From::Link) {
             return false;
         }
         self.current.push_back(Queued {
@@ -103,7 +124,7 @@ impl Frontier {
 
     /// Queues a link found on a page at `from_depth` for the next level.
     pub fn push_link(&mut self, url: Url, from_depth: u16) -> bool {
-        if !self.try_admit(&url) {
+        if !self.try_admit(&url, From::Link) {
             return false;
         }
         self.next.push_back(Queued {
@@ -121,15 +142,14 @@ impl Frontier {
     }
 
     /// Queues sitemap URLs that nothing linked to; they are fetched after link exploration.
+    /// Past the cap they are only counted, until [`PastCap::MAX_COUNTED`] are.
     pub fn add_sitemap_urls(&mut self, urls: impl IntoIterator<Item = Url>) {
         for url in urls {
-            if !self.try_admit(&url) {
-                if self.capped {
-                    break;
-                }
-                continue;
+            if self.try_admit(&url, From::Sitemap) {
+                self.sitemap_only.push_back(Queued { url, depth: None });
+            } else if self.capped && self.past.len() as u32 >= PastCap::MAX_COUNTED {
+                break;
             }
-            self.sitemap_only.push_back(Queued { url, depth: None });
         }
     }
 
@@ -164,13 +184,24 @@ impl Frontier {
         self.capped
     }
 
+    /// Distinct URLs refused for the cap (up to [`PastCap::MAX_COUNTED`]), with the first few
+    /// found by links and the first few from the sitemaps.
+    pub fn past_cap(&self) -> (u32, &[Url], &[Url]) {
+        (
+            self.past.len() as u32,
+            &self.past_linked,
+            &self.past_sitemap,
+        )
+    }
+
     /// URLs waiting to be fetched, in every queue.
     pub fn queued(&self) -> usize {
         self.current.len() + self.next.len() + self.sitemap_only.len()
     }
 
-    /// Remembers and counts a new URL. A refused URL is not remembered.
-    fn try_admit(&mut self, url: &Url) -> bool {
+    /// Remembers and counts a new URL. A URL refused for the cap is not remembered, only
+    /// counted once among those past it.
+    fn try_admit(&mut self, url: &Url, from: From) -> bool {
         let hash = url_hash(url);
         if self.seen.contains(&hash) {
             return false;
@@ -182,6 +213,15 @@ impl Frontier {
         }
         if self.admitted + self.reserved.len() as u32 >= self.cap {
             self.capped = true;
+            if (self.past.len() as u32) < PastCap::MAX_COUNTED && self.past.insert(hash) {
+                let kept = match from {
+                    From::Link => &mut self.past_linked,
+                    From::Sitemap => &mut self.past_sitemap,
+                };
+                if kept.len() < PAST_KEPT {
+                    kept.push(url.clone());
+                }
+            }
             return false;
         }
         self.seen.insert(hash);
@@ -338,5 +378,39 @@ mod tests {
         assert!(f.pop().is_none());
         assert!(f.advance());
         assert_eq!(f.pop().unwrap().url.path(), "/s");
+    }
+
+    #[test]
+    fn urls_past_the_cap_are_counted_once_with_a_few_kept_of_each_kind() {
+        let mut f = Frontier::new(2);
+        assert!(f.seed(u("https://e.com/")));
+        assert!(f.push_link(u("https://e.com/a"), 0));
+        assert!(!f.push_link(u("https://e.com/b"), 0));
+        assert!(!f.push_link(u("https://e.com/c"), 0));
+        assert!(
+            !f.push_link(u("https://e.com/b"), 1),
+            "found twice, counted once"
+        );
+        // /a was fetched and /c already counted; /s1 and /s2 are new.
+        f.add_sitemap_urls([
+            u("https://e.com/a"),
+            u("https://e.com/c"),
+            u("https://e.com/s1"),
+            u("https://e.com/s2"),
+        ]);
+        let (n, linked, sitemap) = f.past_cap();
+        assert_eq!(n, 4);
+        let paths = |v: &[Url]| v.iter().map(|u| u.path().to_owned()).collect::<Vec<_>>();
+        assert_eq!(paths(linked), ["/b", "/c"]);
+        assert_eq!(paths(sitemap), ["/s1", "/s2"]);
+        assert!(f.capped());
+    }
+
+    #[test]
+    fn under_the_cap_nothing_is_past_it() {
+        let mut f = Frontier::new(10);
+        f.seed(u("https://e.com/"));
+        f.add_sitemap_urls([u("https://e.com/s")]);
+        assert_eq!(f.past_cap().0, 0);
     }
 }

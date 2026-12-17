@@ -271,15 +271,38 @@
 .q-cover { display: flex; flex-direction: column; gap: 18px; margin: 0; padding: 24px; border-radius: var(--r-lg); background: var(--accent-soft); border: 1px solid color-mix(in oklab, var(--accent) 45%, var(--line)); }
 .q-cover-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; }
 .q-cover-panel { padding: 18px 20px; border-radius: 14px; background: var(--surface); border: 1px solid color-mix(in oklab, var(--accent) 25%, var(--line)); }
-.q-cover-count { display: flex; align-items: center; gap: 20px; }
-.q-cover-ring { position: relative; width: 124px; height: 124px; flex: none; }
+.q-cover-count { display: flex; flex-direction: column; justify-content: center; gap: 12px; }
+.q-cover-top { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 22px; }
+/* A half meter: the share of the site's pages checked. Smaller when URLs are listed under it. */
+.q-cover-ring { position: relative; width: 200px; height: 118px; flex: none; }
 .q-cover-ring svg { display: block; width: 100%; height: 100%; }
-.q-cover-track, .q-cover-arc { fill: none; stroke-width: 12; }
+.q-cover-track, .q-cover-arc { fill: none; stroke-width: 16; stroke-linecap: round; }
 .q-cover-track { stroke: color-mix(in oklab, var(--accent) 25%, var(--surface)); }
-.q-cover-arc { stroke: var(--accent-strong); stroke-linecap: round; transition: stroke-dasharray .8s cubic-bezier(.2, .8, .2, 1); }
-.q-cover-val { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.q-cover-val b { font-family: var(--mono); font-size: 28px; line-height: 1; font-weight: 600; }
-.q-cover-val span { font-size: 11px; color: var(--muted); }
+.q-cover-arc { stroke: var(--accent-strong); transition: stroke-dasharray .8s cubic-bezier(.2, .8, .2, 1); }
+.q-cover-arc.is-full { stroke: var(--ok); }
+.q-cover-val { position: absolute; inset: auto 0 0; display: flex; flex-direction: column; align-items: center; }
+.q-cover-val b { font-family: var(--mono); font-size: 34px; line-height: 1; font-weight: 600; }
+.q-cover-val span { font-size: 12px; color: var(--muted); }
+.has-peek .q-cover-ring { width: 150px; height: 88.5px; }
+.has-peek .q-cover-val b { font-size: 26px; }
+.has-peek .q-cover-val span { font-size: 11px; }
+.has-peek .q-cover-h { display: none; }
+.has-peek .q-cover-nums { gap: 8px; }
+.has-peek .q-cover-big b { font-size: 26px; }
+.has-peek .q-cover-big span { font-size: 14px; }
+/* The URLs under the meter: not checked yet (a lock), or the pages with the top fixes. */
+.q-peek { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid color-mix(in oklab, var(--accent) 20%, var(--line)); }
+.q-peek-h, .q-cover-text .q-mon-h { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin: 0; font-size: 12px; color: var(--muted); }
+.q-peek-h b, .q-cover-text .q-mon-h b { font-weight: 600; color: var(--ink); letter-spacing: .04em; text-transform: uppercase; }
+.q-peek ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.q-peek li { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 10px; border-radius: 6px; background: color-mix(in oklab, var(--accent) 8%, var(--surface)); }
+.q-peek-lock { width: 12px; height: 12px; flex: none; color: var(--warn); }
+.q-peek-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--accent-strong); }
+.q-peek-dot.is-crit { background: var(--err); }
+.q-peek-url { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; color: var(--ink-2); }
+.q-peek-tag { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--warn); }
+.q-peek-tag.is-crit { color: var(--err); }
+.q-peek-more { margin: 0; font-size: 12px; color: var(--muted); }
 .q-cover-nums { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .q-cover-h { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .q-cover-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
@@ -305,21 +328,31 @@
 .q-key-done { background: var(--accent-strong); }
 .q-key-rest { background: color-mix(in oklab, var(--accent) 40%, var(--surface)); }
 .q-key-free { border: 1px solid color-mix(in oklab, var(--accent-strong) 70%, var(--ink)); }
+/* The weekly re-checks a signed-in site gets: today, then the next three. */
+.q-mon { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid color-mix(in oklab, var(--accent) 20%, var(--line)); }
+.q-mon ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.q-mon li { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.q-mon li b { color: var(--ink); font-weight: 600; }
+.q-mon i { height: 6px; border-radius: 999px; border: 1px dashed color-mix(in oklab, var(--accent-strong) 60%, var(--line)); background: var(--surface); }
+.q-mon li.is-now i { border-style: solid; border-color: var(--accent-strong); background: var(--accent-strong); }
 /* The sign-in row: Google, or, the email, and the line on why. hx-preserve keeps #unlock-card. */
 .q-unlock { min-width: 0; }
 .q-unlock-in { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
 .q-unlock-form { display: contents; }
-.q-unlock-in .input { flex: 0 1 300px; min-width: 0; }
+.q-unlock-in .input { flex: 0 1 260px; min-width: 0; }
 .q-unlock-in .btn { flex: none; }
 .q-google { background: var(--surface); border-color: color-mix(in oklab, var(--accent) 45%, var(--line)); }
 .q-unlock-or { font-size: 13px; color: var(--muted); }
-.q-unlock-why { flex: 1 1 240px; margin: 0 0 0 8px; padding-left: 14px; border-left: 1px solid color-mix(in oklab, var(--accent) 45%, var(--line)); font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.q-unlock-ticks { list-style: none; margin: 0 0 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--ink-2); }
+.q-unlock-ticks li { display: inline-flex; align-items: center; gap: 5px; }
+.q-unlock-ticks .icon { width: 14px; height: 14px; color: var(--ok); }
+.q-unlock-why { flex: 1 1 100%; margin: 4px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
 .q-unlock-why a { color: var(--ink); text-underline-offset: 2px; }
 .q-unlock-in .error-text, .q-unlock-in .ts-quiet { flex: 1 1 100%; margin: 0; }
 .q-unlock-in .ts-quiet:empty { display: none; }
 .q-unlock-sent h3 { font-size: 17px; margin-bottom: 6px; }
 .q-unlock-sent p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--ink-2); }
-@media (max-width: 720px) { .q-unlock-why { margin-left: 0; padding-left: 0; border-left: 0; flex-basis: 100%; } .q-unlock-in .input { flex: 1 1 200px; } }
+@media (max-width: 720px) { .q-unlock-in .input { flex: 1 1 200px; } .q-unlock-ticks { margin-left: 0; } }
 /* The finished audit's corner: icons to the sections, then Share. */
 .q-jumps { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .q-jump { position: relative; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); text-decoration: none; transition: background .15s, border-color .15s; }
