@@ -113,6 +113,7 @@ fn empty_output(pages: Vec<PageRecord>, stop: StopReason) -> CrawlOutput {
         signals: SiteSignals::default(),
         skipped_by_settings: 0,
         urls_too_long: 0,
+        past_cap: Default::default(),
         dropped: Default::default(),
         retained_bytes: 0,
         robots_ignored: None,

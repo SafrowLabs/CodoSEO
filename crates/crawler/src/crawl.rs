@@ -20,7 +20,7 @@ use codoseo_core::crawl::{CrawlConfig, Politeness, RobotsFile, SitemapSummary};
 use codoseo_core::crawl_settings::CrawlSettings;
 use codoseo_core::output::{
     CrawlOutput, Dropped, Edge, LinkGraph, LiveFiles, LivePhase, MAX_EDGES_PER_PAGE, OutboundKind,
-    OutboundReport, Progress, RobotsIgnored, SiteSignals, StopReason, StructuredItems,
+    OutboundReport, PastCap, Progress, RobotsIgnored, SiteSignals, StopReason, StructuredItems,
 };
 use codoseo_core::page::{Indexability, PageRecord};
 use codoseo_core::sitemap::SitemapFile;
@@ -154,6 +154,7 @@ pub async fn crawl_shared(
             robots_ignored: None,
             structured: Default::default(),
             urls_too_long: 0,
+            past_cap: Default::default(),
             dropped: Default::default(),
             retained_bytes: 0,
         });
@@ -973,6 +974,24 @@ impl Run {
             .saturating_add(self.skipped_untracked);
         let robots_ignored =
             robots_ignored(&self.rules, &self.host_rules, &self.scope, &self.pages);
+        let past_cap = {
+            let (urls, linked, in_sitemap) = self.frontier.past_cap();
+            PastCap {
+                urls,
+                in_sitemap: in_sitemap
+                    .iter()
+                    .take(PastCap::SAMPLES)
+                    .map(Url::to_string)
+                    .collect(),
+                // A linked URL a sitemap also lists is not one only links lead to.
+                linked: linked
+                    .iter()
+                    .filter(|u| !self.in_sitemap.contains(&url_hash(u)))
+                    .take(PastCap::SAMPLES)
+                    .map(Url::to_string)
+                    .collect(),
+            }
+        };
         let urls_too_long = u32::try_from(self.too_long.len())
             .unwrap_or(u32::MAX)
             .saturating_add(self.too_long_untracked);
@@ -991,6 +1010,7 @@ impl Run {
             robots_ignored,
             structured: self.structured,
             urls_too_long,
+            past_cap,
             dropped: self.dropped,
             retained_bytes: self.held,
         }

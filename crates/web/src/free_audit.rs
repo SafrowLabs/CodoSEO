@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use codoseo_checks::{CHECKS, Thresholds, def};
 use codoseo_core::check::{CheckId, Severity};
-use codoseo_core::output::{LivePhase, LiveProgress, LiveRow, StopReason};
+use codoseo_core::output::{LivePhase, LiveProgress, LiveRow, PastCap, StopReason};
 use codoseo_core::plan::{Plan, PlanLimits};
 use codoseo_geo::Intent;
 use codoseo_geo::findings::{Finding, findings};
@@ -69,6 +69,148 @@ pub struct FreeView {
     pub stop_chip: Option<String>,
     /// The counted link to RankOrg, once the audit is done.
     pub rankorg: String,
+    /// URLs under the coverage meter, once the audit is done: the pages it did not reach, or
+    /// for a site checked in full, the pages with the top fixes.
+    pub peek: Option<Peek>,
+}
+
+/// A few URLs under the coverage meter, with what they are.
+pub struct Peek {
+    pub title: &'static str,
+    /// `from your sitemap`, beside the title.
+    pub note: String,
+    pub rows: Vec<PeekRow>,
+    /// `+349 more in your sitemap`, under the list; empty when the note says it.
+    pub more: String,
+}
+
+pub struct PeekRow {
+    /// The path shown; `url` is the whole address, for its title.
+    pub path: String,
+    pub url: String,
+    /// Not checked yet: a lock instead of a dot.
+    pub locked: bool,
+    /// `is-crit` or `is-warn`: the dot's and the tag's colour.
+    pub tone: &'static str,
+    /// What is wrong with the page: the fix's title.
+    pub tag: Option<String>,
+}
+
+/// `https://shop.example.com/a?b` as `/a?b`.
+fn path_of(url: &str) -> String {
+    url::Url::parse(url).map_or_else(
+        |_| url.to_owned(),
+        |u| match u.query() {
+            Some(q) => format!("{}?{q}", u.path()),
+            None => u.path().to_owned(),
+        },
+    )
+}
+
+/// What the coverage card lists under its meter, for the case `l` tells.
+fn peek(l: &Limit, fixes: Option<&FixList>) -> Option<Peek> {
+    let locked = |urls: &[String]| -> Vec<PeekRow> {
+        urls.iter()
+            .map(|u| PeekRow {
+                path: path_of(u),
+                url: u.clone(),
+                locked: true,
+                tone: "is-warn",
+                tag: None,
+            })
+            .collect()
+    };
+    let unchecked = l.total.unwrap_or(l.done).saturating_sub(l.done);
+    let more = |shown: usize, words: &str| {
+        let left = unchecked.saturating_sub(shown as u32);
+        if left == 0 {
+            String::new()
+        } else {
+            let left = fmt::thousands(left);
+            if l.case == Coverage::Linked {
+                // Links past the cap were never followed: there are at least this many.
+                format!("At least {left} more {words}")
+            } else {
+                format!("+{left} more {words}")
+            }
+        }
+    };
+    match l.case {
+        Coverage::Running => None,
+        Coverage::Sitemap => {
+            let rows = locked(&l.past.in_sitemap);
+            (!rows.is_empty()).then(|| Peek {
+                title: "Not checked yet",
+                note: "from your sitemap".to_owned(),
+                more: more(rows.len(), "in your sitemap"),
+                rows,
+            })
+        }
+        Coverage::Linked => {
+            let urls = if l.past.linked.is_empty() {
+                &l.past.in_sitemap
+            } else {
+                &l.past.linked
+            };
+            let rows = locked(urls);
+            (!rows.is_empty()).then(|| Peek {
+                title: "Not checked yet",
+                note: "found by links".to_owned(),
+                more: more(rows.len(), "found by links"),
+                rows,
+            })
+        }
+        Coverage::Whole => {
+            let fixes = fixes?;
+            let mut ranked: Vec<_> = fixes
+                .groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .filter(|r| r.kind == "seo" && !r.urls.is_empty())
+                .collect();
+            ranked.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+            let mut rows: Vec<PeekRow> = Vec::new();
+            for r in ranked {
+                let (path, url) = &r.urls[0];
+                if rows.len() == 3 || rows.iter().any(|p| &p.url == url) {
+                    continue;
+                }
+                rows.push(PeekRow {
+                    path: path.clone(),
+                    url: url.clone(),
+                    locked: false,
+                    tone: if r.severity == Severity::Critical {
+                        "is-crit"
+                    } else {
+                        "is-warn"
+                    },
+                    tag: Some(r.title.clone()),
+                });
+            }
+            if rows.is_empty() {
+                return None;
+            }
+            let left = fixes.total.saturating_sub(rows.len());
+            Some(Peek {
+                // Warnings alone sit beside a "no errors" chip: they are pages to fix.
+                title: if rows.iter().any(|r| r.tone == "is-crit") {
+                    "Pages with errors"
+                } else {
+                    "Pages to fix"
+                },
+                note: if left == 0 {
+                    "emailed when they change".to_owned()
+                } else {
+                    format!(
+                        "+{left} more fix{}, emailed when they change",
+                        if left == 1 { "" } else { "es" }
+                    )
+                },
+                more: String::new(),
+                rows,
+            })
+        }
+    }
 }
 
 pub struct Card {
@@ -80,9 +222,12 @@ pub struct Card {
 }
 
 /// The coverage card at the top: how much of the site the free audit checks, which depends on
-/// how far the audit got.
+/// how far the audit got, and what signing in gives.
 pub struct Limit {
+    pub case: Coverage,
     pub title: String,
+    /// The line under the title: what signing in carries on to.
+    pub body: String,
     /// The site has more pages than the free audit reads: signing in carries on.
     pub more_pages: bool,
     /// The audit is done, so what it shows is the whole result.
@@ -93,28 +238,43 @@ pub struct Limit {
     pub cap: u32,
     /// The pages a signed-in free account audits.
     pub signed_in: u32,
-    /// The pages the site has, when known: the sitemap's count, or every page found once the
-    /// audit read them all.
+    /// The pages the site has, when known: the sitemap's count, every page found, or at least
+    /// the pages found up to and past the cap.
     pub total: Option<u32>,
-    /// `total` is the sitemap's count.
-    pub from_sitemap: bool,
-    /// The meter's arc: `done` as a percentage of `total`, or of the free cap when the total
-    /// is unknown.
+    /// The half meter's arc: `done` as a percentage of the site's pages.
     pub pct: u32,
     /// The arc's `stroke-dasharray`.
     pub dash: String,
-    /// What the meter's middle says: `22%` of a known total, else the pages checked.
+    /// The whole site was checked: the arc is drawn full and green.
+    pub full: bool,
+    /// `22%`, in the meter, over `center_label`.
     pub center: String,
     pub center_label: &'static str,
-    /// `100 / 452 pages from sitemap`, under the meter.
+    /// `of 452 in your sitemap`, beside the pages checked.
+    pub of: String,
+    /// What the count means: `352 not checked yet`, `Whole site checked`.
+    pub chip: Option<(&'static str, String)>,
+    /// `100 of 452 pages checked`, for the meter's screen-reader text.
     pub under: String,
-    /// Known pages not checked yet.
-    pub rest: u32,
-    /// The bar's parts as percentages of its scale (the signed-in cap, or the sitemap when that
+    /// Known pages not checked yet: `352`, or `40+` when links lead to at least that many.
+    pub rest: String,
+    /// The bar and its key show; not for a site checked in full.
+    pub show_bar: bool,
+    /// The bar's parts as percentages of its scale (the signed-in cap, or the site when that
     /// is longer): pages checked, the site's pages, and where the free audit stops.
     pub bar_done: String,
     pub bar_site: String,
     pub bar_cap: String,
+    /// The weekly re-checks a signed-in site gets: today and the next three, `(day, what)`.
+    pub weeks: Vec<(String, String)>,
+    /// `Keep monitoring`, or `Then keep monitoring` after the rest of the audit.
+    pub monitor: &'static str,
+    /// The sign-in button's words.
+    pub cta: String,
+    /// The line under the sign-in row.
+    pub foot: &'static str,
+    /// What the page cap kept out, for the URLs not checked yet.
+    pub past: PastCap,
 }
 
 pub struct FreeInput<'a> {
@@ -134,12 +294,24 @@ fn cap() -> u32 {
     PlanLimits::quick_audit().max_pages.unwrap_or(100)
 }
 
+/// Which of the coverage card's stories an audit tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// Still running: the card says where the free audit stops.
+    Running,
+    /// Done, every page it found checked: the ask is to keep monitoring.
+    Whole,
+    /// Done, the sitemap lists more pages than the free audit reads.
+    Sitemap,
+    /// Done at the page cap, though the sitemap fits: links lead past it.
+    Linked,
+}
+
 impl Limit {
     /// `1,250`, for the template.
     pub fn n(&self, which: &str) -> String {
         fmt::thousands(match which {
             "done" => self.done,
-            "rest" => self.rest,
             "total" => self.total.unwrap_or(0),
             _ => self.signed_in,
         })
@@ -157,6 +329,37 @@ fn share(part: u32, whole: u32) -> String {
         "{:.1}%",
         (f64::from(part) * 100.0 / f64::from(whole.max(1))).min(100.0)
     )
+}
+
+/// `part` of `whole` as a whole percentage for the meter; a few pages of a large site still
+/// show on the arc.
+fn pct_of(part: u32, whole: u32) -> u32 {
+    if part == 0 || whole == 0 {
+        return 0;
+    }
+    ((u64::from(part) * 100 / u64::from(whole)) as u32).clamp(1, 100)
+}
+
+/// The free audit's coverage line under the sign-in row, for a site checked in full.
+const FOOT_WHOLE: &str = "Keep monitoring and know when something breaks.";
+/// The same line when the site has more pages than the free audit read.
+const FOOT_MORE: &str =
+    "Sign in to audit every page, keep monitoring and know when something breaks.";
+
+/// The weekly re-checks a signed-in site gets, from `from`: today and the next three, as
+/// `(day, what)`; `first` says what today brought.
+fn weeks(from: OffsetDateTime, first: String) -> Vec<(String, String)> {
+    let day = time::macros::format_description!("[month repr:short] [day padding:none]");
+    std::iter::once(("Today".to_owned(), first))
+        .chain((1..=3).map(|n| {
+            (
+                (from + time::Duration::weeks(n))
+                    .format(day)
+                    .unwrap_or_default(),
+                "re-check".to_owned(),
+            )
+        }))
+        .collect()
 }
 
 /// What the coverage card says for `crawl`.
@@ -179,81 +382,158 @@ pub fn limit(crawl: &Crawl) -> Limit {
     let page_limit = summary
         .as_ref()
         .is_some_and(|s| matches!(s.stop_reason, StopReason::PageLimit));
+    let past = summary
+        .as_ref()
+        .map(|s| s.report_summary.past_cap.clone())
+        .unwrap_or_default();
     let more_pages = sitemap > cap || page_limit;
-    // The sitemap's count when it lists more than we checked; else every page, once the audit
-    // read them all without reaching a limit.
-    let (total, from_sitemap) = if sitemap > 0 && sitemap >= done {
-        (Some(sitemap), true)
-    } else if finished && !more_pages {
-        (Some(done), false)
-    } else {
-        (None, false)
+    let case = match (finished, sitemap > cap, page_limit) {
+        (false, _, _) => Coverage::Running,
+        (true, true, _) => Coverage::Sitemap,
+        (true, false, true) => Coverage::Linked,
+        (true, false, false) => Coverage::Whole,
     };
-    let pct = match total {
-        Some(t) if t > 0 => {
-            let p = (u64::from(done) * 100 / u64::from(t)) as u32;
-            // A few pages of a large sitemap still show on the arc.
-            if done > 0 { p.max(1) } else { 0 }
+    let n = fmt::thousands;
+    let from = crawl.finished_at.unwrap_or_else(OffsetDateTime::now_utc);
+    let full_audit = || weeks(from, "full audit".to_owned());
+
+    // The site's pages as far as they are known, and whether the count is a floor.
+    let (site, floor) = match case {
+        Coverage::Running => (if sitemap > 0 { sitemap.max(done) } else { cap }, false),
+        Coverage::Whole => (done, false),
+        Coverage::Sitemap => (sitemap, false),
+        // Every page found: the ones checked and the ones the cap kept out. Links past the
+        // cap were never followed, so there are at least this many.
+        Coverage::Linked => (done + past.urls.max(1), true),
+    };
+    let plus = if floor { "+" } else { "" };
+    let rest = site.saturating_sub(done);
+    let pct = match case {
+        Coverage::Whole => 100,
+        _ => pct_of(done, site),
+    };
+    let (of, center_label) = match case {
+        Coverage::Running if sitemap > 0 => {
+            (format!("of {} in your sitemap", n(sitemap)), "of sitemap")
         }
-        Some(_) => 0,
-        None => (u64::from(done) * 100 / u64::from(cap.max(1))) as u32,
-    };
-    let (center, center_label) = match total {
-        Some(_) => (format!("{pct}%"), "checked"),
-        None => (fmt::thousands(done), "pages checked"),
-    };
-    let under = match total {
-        Some(t) if from_sitemap => format!(
-            "{} / {} pages from sitemap",
-            fmt::thousands(done),
-            fmt::thousands(t)
-        ),
-        Some(t) => format!(
-            "{} / {} pages found",
-            fmt::thousands(done),
-            fmt::thousands(t)
-        ),
-        None => format!("{} of the free {cap} pages", fmt::thousands(done)),
-    };
-    let title = match (finished, sitemap > cap) {
-        (true, true) => format!(
-            "CodoSEObot checked {} of the {} pages in your sitemap.",
-            fmt::thousands(done),
-            fmt::thousands(sitemap)
-        ),
-        (true, false) if more_pages => {
-            format!("CodoSEObot checked the first {cap} pages. Your site has more.")
+        Coverage::Running => (format!("of the free {cap} pages"), "of the free limit"),
+        Coverage::Whole if sitemap == done => {
+            (format!("of {} in your sitemap", n(sitemap)), "of sitemap")
         }
-        (true, false) => format!(
-            "CodoSEObot checked all {} pages it found.",
-            fmt::thousands(done)
+        Coverage::Whole => (format!("of {} pages found", n(done)), "of pages found"),
+        Coverage::Sitemap => (format!("of {} in your sitemap", n(sitemap)), "of sitemap"),
+        Coverage::Linked => (
+            format!("of {}{plus} pages found", n(site)),
+            "of pages found",
         ),
-        (false, true) => format!(
+    };
+    let chip = match case {
+        Coverage::Running => None,
+        Coverage::Whole => Some(("ck-ok", "Whole site checked".to_owned())),
+        Coverage::Sitemap => Some(("ck-warn", format!("{} not checked yet", n(rest)))),
+        Coverage::Linked if sitemap > 0 && site > sitemap => Some((
+            "ck-warn",
+            format!("{}{plus} not in your sitemap", n(site - sitemap)),
+        )),
+        Coverage::Linked => Some(("ck-warn", format!("{}{plus} not checked yet", n(rest)))),
+    };
+    let over = sitemap > signed_in;
+    let title = match case {
+        Coverage::Running if sitemap > cap => format!(
             "This free audit stops at {cap} pages. Your sitemap lists {}.",
-            fmt::thousands(sitemap)
+            n(sitemap)
         ),
-        (false, false) => format!("This free audit stops at {cap} pages."),
+        Coverage::Running => format!("This free audit stops at {cap} pages."),
+        Coverage::Whole if sitemap == done => {
+            format!("CodoSEObot checked all {} pages in your sitemap.", n(done))
+        }
+        Coverage::Whole => format!("CodoSEObot checked all {} pages it found.", n(done)),
+        Coverage::Sitemap => format!(
+            "CodoSEObot checked {} of the {} pages in your sitemap.",
+            n(done),
+            n(sitemap)
+        ),
+        Coverage::Linked if sitemap > 0 => format!(
+            "Your sitemap lists {} pages. Links lead to at least {}.",
+            n(sitemap),
+            n(site)
+        ),
+        Coverage::Linked => format!(
+            "CodoSEObot checked the first {cap} pages. Links lead to at least {}.",
+            n(site)
+        ),
     };
-    let site = total.unwrap_or(done);
+    let body = match case {
+        Coverage::Running => {
+            "Sign in free to keep this audit, with every page each fix is on and a weekly re-check."
+                .to_owned()
+        }
+        Coverage::Whole => "This is your whole site. Sign in free to keep this audit and keep monitoring it: CodoSEObot re-checks every page each week and emails you when something breaks.".to_owned(),
+        Coverage::Sitemap if over => format!(
+            "Sign in free to audit the first {} and keep monitoring them every week.",
+            n(signed_in)
+        ),
+        Coverage::Sitemap => format!(
+            "Sign in free to run the full site audit on all {} pages, then keep monitoring them every week.",
+            n(sitemap)
+        ),
+        Coverage::Linked => format!(
+            "CodoSEObot stopped at the free {cap}. Sign in free to audit the full site, up to {} pages, see which pages your sitemap misses, and keep monitoring every week.",
+            n(signed_in)
+        ),
+    };
+    let cta = match case {
+        Coverage::Running => "Email me a link".to_owned(),
+        Coverage::Whole => "Keep monitoring".to_owned(),
+        Coverage::Sitemap if over => format!("Audit {} pages", n(signed_in)),
+        Coverage::Sitemap => format!("Audit all {} pages", n(sitemap)),
+        Coverage::Linked => "Audit the full site".to_owned(),
+    };
     let scale = signed_in.max(site);
     Limit {
+        case,
         title,
+        body,
         more_pages,
         finished,
         done,
         cap,
         signed_in,
-        total,
-        from_sitemap,
+        total: ((site > 0 && case != Coverage::Running) || sitemap > 0).then_some(site),
         pct,
         dash: dash(pct),
-        center,
+        full: case == Coverage::Whole,
+        center: format!("{pct}%"),
         center_label,
-        under,
-        rest: site.saturating_sub(done),
+        of,
+        chip,
+        under: format!("{} of {}{plus} pages checked", n(done), n(site)),
+        rest: format!("{}{plus}", n(rest)),
+        show_bar: case != Coverage::Whole,
         bar_done: share(done, scale),
         bar_site: share(site, scale),
         bar_cap: share(cap, scale),
+        weeks: match case {
+            Coverage::Whole => weeks(
+                from,
+                crawl
+                    .overall_score
+                    .map_or("full audit".to_owned(), |s| format!("score {s}")),
+            ),
+            _ => full_audit(),
+        },
+        monitor: if case == Coverage::Whole {
+            "Keep monitoring"
+        } else {
+            "Then keep monitoring"
+        },
+        cta,
+        foot: if case == Coverage::Whole {
+            FOOT_WHOLE
+        } else {
+            FOOT_MORE
+        },
+        past,
     }
 }
 
@@ -309,6 +589,7 @@ impl FreeView {
         let fix_list = (!running)
             .then(|| fixes(c, i.origin, i.examples, i.now))
             .flatten();
+        let peek = peek(&limit(c), fix_list.as_ref());
         let facts = geo_facts(geo.as_ref(), running);
         let (overall, meters) = meters(
             running,
@@ -395,6 +676,7 @@ impl FreeView {
                 Vec::new()
             },
             rankorg: format!("/go/rankorg?src=audit&audit={}", c.id),
+            peek,
             a11y_shown: !running,
             a11y,
             fixes: fix_list,
@@ -868,8 +1150,10 @@ mod tests {
         );
         assert_eq!((l.done, l.total, l.pct), (24, Some(452), 5));
         assert_eq!(l.center, "5%");
-        assert_eq!(l.under, "24 / 452 pages from sitemap");
-        assert_eq!(l.rest, 428);
+        assert_eq!(l.under, "24 of 452 pages checked");
+        assert_eq!(l.rest, "428");
+        assert_eq!(l.case, Coverage::Running);
+        assert_eq!(l.cta, "Email me a link");
         assert_eq!(l.bar_cap, "20.0%", "100 of the signed-in 500");
         assert_eq!(l.bar_site, "90.4%");
         assert!(l.more_pages);
@@ -880,10 +1164,122 @@ mod tests {
         let c = crawl(CrawlStatus::Running, &live(30, 0));
         let l = limit(&c);
         assert_eq!(l.total, None);
-        assert_eq!((l.center.as_str(), l.center_label), ("30", "pages checked"));
-        assert_eq!(l.under, "30 of the free 100 pages");
+        assert_eq!(
+            (l.center.as_str(), l.center_label),
+            ("30%", "of the free limit")
+        );
+        assert_eq!(l.of, "of the free 100 pages");
         assert_eq!(l.dash, "30 100");
         assert!(!l.more_pages);
+    }
+
+    /// A finished audit of `pages` pages that stopped for `stop`, from a sitemap of `sitemap`.
+    fn finished(pages: u32, sitemap: u32, stop: &str, past: PastCap) -> Crawl {
+        let mut c = crawl(CrawlStatus::Done, &live(pages, sitemap));
+        c.finished_at = Some(OffsetDateTime::new_utc(
+            time::macros::date!(2026 - 12 - 17),
+            time::macros::time!(10:00),
+        ));
+        c.overall_score = Some(80);
+        let summary = codoseo_core::report::CrawlSummary {
+            pages,
+            past_cap: past,
+            ..Default::default()
+        };
+        c.summary = Some(serde_json::json!({
+            "stop_reason": { "kind": stop },
+            "report_summary": summary,
+            "counts": [],
+        }));
+        c
+    }
+
+    #[test]
+    fn a_site_checked_in_full_asks_to_keep_monitoring() {
+        let l = limit(&finished(96, 96, "completed", PastCap::default()));
+        assert_eq!(l.case, Coverage::Whole);
+        assert_eq!(l.title, "CodoSEObot checked all 96 pages in your sitemap.");
+        assert_eq!((l.pct, l.full, l.center.as_str()), (100, true, "100%"));
+        assert_eq!(l.of, "of 96 in your sitemap");
+        assert_eq!(l.chip, Some(("ck-ok", "Whole site checked".to_owned())));
+        assert!(!l.show_bar && !l.more_pages);
+        assert_eq!(l.cta, "Keep monitoring");
+        assert_eq!(l.foot, "Keep monitoring and know when something breaks.");
+        let days: Vec<_> = l
+            .weeks
+            .iter()
+            .map(|w| (w.0.as_str(), w.1.as_str()))
+            .collect();
+        assert_eq!(
+            days,
+            [
+                ("Today", "score 80"),
+                ("Dec 24", "re-check"),
+                ("Dec 31", "re-check"),
+                ("Jan 7", "re-check")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sitemap_past_the_cap_offers_the_rest_with_the_urls_not_checked() {
+        let past = PastCap {
+            urls: 352,
+            in_sitemap: vec![
+                "https://shop.example.com/blog/a".to_owned(),
+                "https://shop.example.com/sale?p=2".to_owned(),
+            ],
+            linked: Vec::new(),
+        };
+        let l = limit(&finished(100, 452, "page_limit", past));
+        assert_eq!(l.case, Coverage::Sitemap);
+        assert_eq!(
+            l.title,
+            "CodoSEObot checked 100 of the 452 pages in your sitemap."
+        );
+        assert_eq!((l.pct, l.rest.as_str()), (22, "352"));
+        assert_eq!(l.chip, Some(("ck-warn", "352 not checked yet".to_owned())));
+        assert_eq!(l.cta, "Audit all 452 pages");
+        assert_eq!(
+            l.foot,
+            "Sign in to audit every page, keep monitoring and know when something breaks."
+        );
+        let p = peek(&l, None).expect("the URLs not checked");
+        assert_eq!(p.note, "from your sitemap");
+        let paths: Vec<_> = p.rows.iter().map(|r| (r.path.as_str(), r.locked)).collect();
+        assert_eq!(paths, [("/blog/a", true), ("/sale?p=2", true)]);
+        assert_eq!(p.more, "+350 more in your sitemap");
+
+        let big = limit(&finished(100, 1250, "page_limit", PastCap::default()));
+        assert_eq!(big.cta, "Audit 500 pages");
+        assert!(big.body.contains("the first 500"), "{}", big.body);
+        assert!(peek(&big, None).is_none(), "no URLs kept: no list");
+    }
+
+    #[test]
+    fn links_past_the_cap_count_the_pages_the_sitemap_misses() {
+        let past = PastCap {
+            urls: 40,
+            in_sitemap: Vec::new(),
+            linked: vec!["https://shop.example.com/tag/sale".to_owned()],
+        };
+        let l = limit(&finished(100, 96, "page_limit", past));
+        assert_eq!(l.case, Coverage::Linked);
+        assert_eq!(
+            l.title,
+            "Your sitemap lists 96 pages. Links lead to at least 140."
+        );
+        assert_eq!(l.of, "of 140+ pages found");
+        assert_eq!((l.pct, l.rest.as_str()), (71, "40+"));
+        assert_eq!(
+            l.chip,
+            Some(("ck-warn", "44+ not in your sitemap".to_owned()))
+        );
+        assert_eq!(l.cta, "Audit the full site");
+        let p = peek(&l, None).unwrap();
+        assert_eq!(p.note, "found by links");
+        assert_eq!(p.rows[0].path, "/tag/sale");
+        assert_eq!(p.more, "At least 39 more found by links");
     }
 
     #[test]

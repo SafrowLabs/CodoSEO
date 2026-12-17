@@ -282,6 +282,17 @@
     openRows = null;
   });
 
+  // ── Free audit: the sign-in row is kept across polls (hx-preserve), so its button's words
+  // and the line under it follow the coverage card's, which change when the audit finishes ──
+  document.addEventListener("htmx:afterSettle", () => {
+    const card = $("#q-cover");
+    if (!card) return;
+    for (const [sel, text] of [["#unlock-form .q-cta", card.dataset.cta], ["#unlock-form .q-foot", card.dataset.foot]]) {
+      const el = $(sel);
+      if (el && text && el.textContent !== text) el.textContent = text;
+    }
+  });
+
   // ── Live audit: playback ─────────────────────────────
   // A poll brings the pages checked since the last one, often 5-7 at once. Instead of popping
   // in together, each new row is held back and played in a live row at the top of the list:

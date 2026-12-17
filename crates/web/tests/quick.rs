@@ -385,13 +385,14 @@ async fn the_report_page_walks_through_waiting_running_and_done() {
     );
     // The coverage meter moves with the pages: 37 of the sitemap's 452.
     assert!(
-        res.body.contains("37 / 452 pages from sitemap"),
+        res.body
+            .contains(r#"aria-valuetext="37 of 452 pages checked""#),
         "{}",
         res.body
     );
     assert!(
         res.body
-            .contains(r#"id="q-cover-arc" class="q-cover-arc" cx="62" cy="62" r="52" pathLength="100" transform="rotate(-90 62 62)" style="stroke-dasharray: 8 100""#),
+            .contains(r#"id="q-cover-arc" class="q-cover-arc" d="M 16 104 A 84 84 0 0 1 184 104" pathLength="100" style="stroke-dasharray: 8 100""#),
         "{}",
         res.body
     );
@@ -478,7 +479,18 @@ async fn the_report_lists_every_fix_as_the_signed_in_audit_does() {
     assert!(body.contains(r#"data-kind="ai""#), "{body}");
     assert!(body.contains("fx-gh is-critical"), "{body}");
     assert!(!body.contains("q-locked"), "{body}");
-    assert!(body.contains("the whole result"), "{body}");
+    // The whole site was checked: the card asks to keep monitoring and lists the pages with
+    // the top fixes under its meter.
+    assert!(body.contains("This is your whole site"), "{body}");
+    assert!(
+        body.contains(r#"<span class="q-cta">Keep monitoring</span>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains("Pages with errors") || body.contains("Pages to fix"),
+        "{body}"
+    );
+    assert!(body.contains(r#"<i class="q-peek-dot is-"#), "{body}");
     // The Overall card leads with the fixes worth the most points, each linking to its row,
     // and the SEO card with its own.
     assert!(

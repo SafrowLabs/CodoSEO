@@ -119,6 +119,34 @@ impl Dropped {
     }
 }
 
+/// What a crawl found past its page cap and never fetched: how many distinct URLs, and a few of
+/// them, so a capped audit can say how much of the site it left out. Empty, and not written, on
+/// a crawl that stayed under its cap.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastCap {
+    /// Distinct URLs the cap kept out (from links and the sitemaps), counted up to
+    /// [`PastCap::MAX_COUNTED`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub urls: u32,
+    /// The first few of them the sitemaps list, in the order they came.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_sitemap: Vec<String>,
+    /// The first few of them only links lead to: in no sitemap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
+}
+
+impl PastCap {
+    /// URLs past the cap counted at most: the count then reads as "at least".
+    pub const MAX_COUNTED: u32 = 10_000;
+    /// Example URLs kept of each kind.
+    pub const SAMPLES: usize = 3;
+
+    pub fn is_empty(&self) -> bool {
+        self.urls == 0 && self.in_sitemap.is_empty() && self.linked.is_empty()
+    }
+}
+
 /// Links between pages a crawl keeps, on average per page of its page cap (a large shop's page
 /// has a few hundred).
 pub const MAX_EDGES_PER_PAGE: u64 = 1000;
@@ -587,6 +615,9 @@ pub struct CrawlOutput {
     /// [`crate::url::MAX_URL_LEN`]: never fetched or kept. 0 on nearly every crawl.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub urls_too_long: u32,
+    /// What the page cap kept out: empty when the crawl stayed under it.
+    #[serde(default, skip_serializing_if = "PastCap::is_empty")]
+    pub past_cap: PastCap,
     /// What the crawl's caps on counts left out (link-graph edges, inlink rows, robots.txt
     /// sitemap lines). All 0, and not written, on nearly every crawl.
     #[serde(default, skip_serializing_if = "Dropped::is_empty")]
