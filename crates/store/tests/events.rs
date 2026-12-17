@@ -1,10 +1,10 @@
-//! T6.3: funnel events, the admin page's queries, and the RankOrg page list.
+//! T6.3: funnel events and the admin page's queries.
 
 mod support;
 
 use codoseo_store::events::{self, EventKind};
 use codoseo_store::jobs::{self, JobKind, JobQueue};
-use codoseo_store::{quick, reports};
+use codoseo_store::quick;
 use serde_json::json;
 use support::TestDb;
 use uuid::Uuid;
@@ -255,76 +255,6 @@ async fn queue_depth_counts_waiting_quick_audits_only() {
         .await
         .unwrap();
     assert_eq!(quick::queue_depth(&db.pool).await.unwrap(), 1);
-}
-
-#[tokio::test]
-async fn top_pages_are_the_indexable_pages_with_the_most_inlinks() {
-    let db = TestDb::new().await;
-    let site: Uuid = sqlx::query_scalar(
-        "INSERT INTO sites (domain, start_url) VALUES ('example.com', 'https://example.com/') RETURNING id",
-    )
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    let crawl: Uuid = sqlx::query_scalar(
-        "INSERT INTO crawls (site_id, domain, trigger, priority, status) \
-         VALUES ($1, 'example.com', 'quick', 0, 'done') RETURNING id",
-    )
-    .bind(site)
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    // (path, status, indexability, inlinks)
-    let pages = [
-        ("/popular", 200, "indexable", 90),
-        ("/second", 200, "indexable", 50),
-        ("/third", 200, "indexable", 50), // ties keep crawl order
-        ("/noindex-hub", 200, "noindex", 500),
-        ("/gone", 404, "client_error", 400),
-        ("/moved", 301, "redirected", 300),
-        ("/quiet", 200, "indexable", 1),
-    ];
-    for (i, (path, status, indexability, inlinks)) in pages.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO pages (crawl_id, site_id, url, url_hash, status, indexability, inlinks) \
-             VALUES ($1, $2, $3, $4, $5, $6::indexability, $7)",
-        )
-        .bind(crawl)
-        .bind(site)
-        .bind(format!("https://example.com{path}"))
-        .bind(i as i64)
-        .bind(*status as i16)
-        .bind(indexability)
-        .bind(*inlinks)
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    }
-    let top = reports::top_pages_by_inlinks(&db.pool, crawl, 3)
-        .await
-        .unwrap();
-    assert_eq!(
-        top,
-        vec![
-            "https://example.com/popular",
-            "https://example.com/second",
-            "https://example.com/third"
-        ]
-    );
-    let all = reports::top_pages_by_inlinks(&db.pool, crawl, 10)
-        .await
-        .unwrap();
-    assert_eq!(all.len(), 4, "only indexable 200s: {all:?}");
-    assert_eq!(
-        all.last().map(String::as_str),
-        Some("https://example.com/quiet")
-    );
-    assert!(
-        reports::top_pages_by_inlinks(&db.pool, Uuid::new_v4(), 10)
-            .await
-            .unwrap()
-            .is_empty()
-    );
 }
 
 /// The admin funnel scans `events` for a whole month; production's web role gives every

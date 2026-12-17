@@ -10,7 +10,7 @@ use codoseo_core::check::CheckId;
 use codoseo_notify::AlertItem;
 use codoseo_notify::digest::{DigestView, SeverityCounts, SiteDigest};
 use codoseo_store::digest::{self, SiteWeek};
-use codoseo_store::{reports, sites};
+use codoseo_store::sites;
 use codoseo_web::rankorg;
 use jiff::Span;
 use jiff::tz::TimeZone;
@@ -20,9 +20,6 @@ use uuid::Uuid;
 
 use crate::jobs::JobContext;
 use crate::scheduler::parse_tz;
-
-/// How many top pages a RankOrg link carries (the same as the explorer's link).
-const RANKORG_PAGES: i64 = 10;
 
 #[derive(Deserialize)]
 struct DigestPayload {
@@ -109,16 +106,10 @@ async fn site_digest(ctx: &JobContext, week: &SiteWeek) -> Result<SiteDigest, St
         .join(&format!("s/{}/audit", week.site_id))
         .map_err(|e| format!("bad base URL: {e}"))?
         .to_string();
-    let rankorg_url = match &ctx.rankorg_url {
-        Some(base) => {
-            let pages =
-                reports::top_pages_by_inlinks(&ctx.pool, week.latest.crawl_id, RANKORG_PAGES)
-                    .await
-                    .map_err(db)?;
-            Some(rankorg::link(base, &week.domain, &pages, "digest").to_string())
-        }
-        None => None,
-    };
+    let rankorg_url = ctx
+        .rankorg_url
+        .as_ref()
+        .map(|base| rankorg::link(base, &week.domain, "digest").to_string());
     Ok(SiteDigest {
         domain: week.domain.clone(),
         score: u8::try_from(week.latest.score.clamp(0, 100)).unwrap_or(0),

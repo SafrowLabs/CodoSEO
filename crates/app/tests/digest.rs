@@ -430,7 +430,11 @@ async fn the_rankorg_line_is_cloud_only() {
         "{}",
         mail.text
     );
-    assert!(mail.text.contains("page=https%3A%2F%2Fexample.com%2Fbest"));
+    assert!(
+        !mail.text.contains("example.com%2Fbest"),
+        "no crawled page goes to RankOrg: {}",
+        mail.text
+    );
     assert!(mail.text.contains("utm_medium=digest"));
 
     let selfhost = World::with(None, "UTC").await;
