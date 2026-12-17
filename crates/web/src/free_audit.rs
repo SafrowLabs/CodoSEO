@@ -538,6 +538,13 @@ pub fn limit(crawl: &Crawl) -> Limit {
 }
 
 impl FreeView {
+    /// The pages on the scout's lane while the audit runs: the last few checked, newest first,
+    /// so the newest sits under the speech line and the oldest fades out on the right. app.js
+    /// adds to it as rows play.
+    pub fn scout_rows(&self) -> &[RowView] {
+        &self.rows[..self.rows.len().min(6)]
+    }
+
     pub fn build(i: FreeInput<'_>) -> FreeView {
         let c = i.crawl;
         let live = c.live_progress();

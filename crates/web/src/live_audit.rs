@@ -108,6 +108,20 @@ pub struct RowView {
     pub groups: Vec<Group>,
 }
 
+impl RowView {
+    /// How the page did, for the free audit's scout: `err` (an error status or a critical
+    /// check), `warn` (a warning) or `ok`. app.js reads the same from a row's pill and tags.
+    pub fn tone(&self) -> &'static str {
+        if self.pill == "p-err" || self.tags.iter().any(|t| t.class == "ck-crit") {
+            "err"
+        } else if self.tags.iter().any(|t| t.class == "ck-warn") {
+            "warn"
+        } else {
+            "ok"
+        }
+    }
+}
+
 pub struct Tag {
     pub class: &'static str,
     pub icon: &'static str,

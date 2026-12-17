@@ -398,12 +398,27 @@ async fn the_report_page_walks_through_waiting_running_and_done() {
     );
     // Only SEO has a score while the pages come in.
     assert!(res.body.contains(r#"id="qm-seo""#), "{}", res.body);
+    // No Overall score yet: the scout fills its card, reading the pages, its eyes, speech line
+    // and lane kept across polls.
     assert!(
-        res.body
-            .contains(r#"<div class="qm-ring qm-ring-lg is-none""#),
-        "{}",
+        !res.body.contains("qm-ring-lg"),
+        "no empty Overall ring while the audit runs: {}",
         res.body
     );
+    assert!(res.body.contains(r#"id="q-scout""#), "{}", res.body);
+    for id in ["q-scout-eyes", "q-scout-say", "q-scout-lane"] {
+        assert!(
+            res.body
+                .contains(&format!(r#"id="{id}" hx-preserve="true""#)),
+            "{id} survives polls: {}",
+            res.body
+        );
+    }
+    assert!(res.body.contains("Found so far"), "{}", res.body);
+    // What the free account brings sits under the terms line.
+    let terms = res.body.find("q-unlock-why").expect("terms line");
+    let ticks = res.body.find("q-unlock-ticks").expect("ticks");
+    assert!(ticks > terms, "the ticks follow the terms line");
 
     // Done: the scores and the fixes; the polling stops and the card says so.
     app.finalize_crawl(

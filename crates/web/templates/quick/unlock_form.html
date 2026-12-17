@@ -1,7 +1,8 @@
 {%- import "partials/turnstile.html" as ts -%}
 {#- The sign-in row's inside: Google, or a sign-in link by email, and the line on why. It is
     also what `POST /audit/{id}/unlock` answers with (a sent link, or the row again with its
-    error), swapped into `#unlock-form`. -#}
+    error), swapped into `#unlock-form`. What the free account brings sits last, under the
+    terms line. -#}
 <div id="unlock-form" class="q-unlock-in">
 {% if unlock.sent %}
   <div class="q-unlock-sent" role="status">
@@ -20,11 +21,11 @@
     {% if let Some(key) = unlock.turnstile_site_key %}{% call ts::quiet(key, "unlock") %}{% endcall %}{% endif %}
     {% if let Some(err) = unlock.error %}<p class="error-text" role="alert"><svg class="icon" style="width:14px;height:14px"><use href="#i-alert"/></svg>{{ err }}</p>{% endif %}
   </form>
+  <p class="q-unlock-why"><span class="q-foot">{{ unlock.limit.foot }}</span> By signing in, you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
   <ul class="q-unlock-ticks">
     <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Free</li>
     <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Weekly check</li>
     <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Email alerts</li>
   </ul>
-  <p class="q-unlock-why"><span class="q-foot">{{ unlock.limit.foot }}</span> By signing in, you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
 {% endif %}
 </div>

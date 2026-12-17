@@ -1,10 +1,39 @@
+{%- import "partials/mascot.html" as mc -%}
 {#- The free audit's scores as rings: Overall first and large on a dark card with its top fixes,
     then SEO, GEO and Accessibility, each with its top three lines. `v` is a
     `free_audit::FreeView`. Each ring keeps its id across polls, so htmx settles its `style` and
-    the CSS eases it to the new score. -#}
+    the CSS eases it to the new score.
+
+    While the audit runs there is no Overall score yet, so the scout fills its card: the mascot
+    reading each page as it is checked, the last pages on a lane, and the issues found so far.
+    The eyes, the speech line and the lane are kept across polls (`hx-preserve`); app.js moves
+    them on as each row plays and tints the eyes by how the page did. -#}
 {%- let o = v.overall -%}
 <section class="q-meters" aria-label="Scores">
-  <div class="qm-lead">
+  {% if v.running %}
+  <div class="qm-lead q-scout" id="q-scout" aria-label="Overall score, after the pages">
+    <div class="q-scout-bot">
+      <svg id="q-scout-eyes" hx-preserve="true" class="mascot m-crawling" viewBox="4 16 56 32" aria-hidden="true" focusable="false"><g class="m-blink"><circle class="m-ring" cx="20.5" cy="32" r="11.5"/><circle class="m-ring" cx="43.5" cy="32" r="11.5"/><g class="m-gaze"><circle class="m-pupil" cx="20.5" cy="32" r="5"/><circle class="m-pupil" cx="43.5" cy="32" r="5"/></g></g></svg>
+      <span class="q-scout-shadow" aria-hidden="true"></span>
+    </div>
+    <div class="q-scout-main">
+      <span class="qm-label">Overall score <span class="q-scout-soon">after the pages</span></span>
+      <p id="q-scout-say" hx-preserve="true" class="q-scout-say">{% if let Some(r) = v.rows.first() %}Reading <b class="mono">{{ r.path }}</b>{% else %}Getting ready to read the pages{% endif %}</p>
+      <div id="q-scout-lane" hx-preserve="true" class="q-scout-lane" aria-hidden="true">{% for r in v.scout_rows() %}<span class="q-pg is-{{ r.tone() }}" data-n="{{ r.n }}"><i></i><i></i><i></i><span>{{ r.path }}</span></span>{% endfor %}</div>
+      <p class="q-scout-foot">{{ v.counter }}</p>
+    </div>
+    <div class="qm-lead-fixes">
+      <span class="qm-lead-h">Found so far{% if !v.issues.is_empty() %} <b class="q-scout-n num">{{ v.issues.len() }}</b>{% endif %}</span>
+      {% if v.issues.is_empty() %}
+      <p class="qm-empty">Nothing yet.</p>
+      {% else %}
+      <ol class="qm-lines">{% for i in v.issues.iter().take(4) %}<li><i class="sdot {{ i.dot }}" aria-hidden="true"></i><span>{{ i.name }}</span><b class="num">{{ i.count }}</b></li>{% endfor %}</ol>
+      {% endif %}
+      <p class="qm-empty">Ranked into top fixes when the audit is done.</p>
+    </div>
+  </div>
+  {% else %}
+  <div class="qm-lead" id="qm-lead">
     <div class="qm-ring qm-ring-lg {{ o.zone() }}" role="meter" aria-label="Overall score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ o.width() }}"{% if o.value.is_none() %} aria-valuetext="Not scored yet"{% endif %}>
       <svg viewBox="0 0 176 176" aria-hidden="true">
         <circle class="qm-track" cx="88" cy="88" r="74"/>
@@ -13,20 +42,21 @@
       <span class="qm-val"><b class="num">{{ o.shown() }}</b><span>out of 100</span></span>
     </div>
     <div class="qm-lead-text">
-      <span class="qm-label">Overall score</span>
+      <span class="qm-label">{% call mc::eyes(o.mood(), "qm-lead-eyes") %}{% endcall %}Overall score</span>
       {% if o.value.is_some() %}<span class="qm-verdict {{ o.zone() }}">{{ o.verdict() }}</span>{% endif %}
       <p>{{ o.note }}</p>
     </div>
     <div class="qm-lead-fixes">
       <span class="qm-lead-h">Top fixes</span>
       {% if o.lines.is_empty() %}
-      <p class="qm-empty">{% if v.running %}They come when the audit is done.{% else %}Nothing to fix on the pages we checked.{% endif %}</p>
+      <p class="qm-empty">Nothing to fix on the pages we checked.</p>
       {% else %}
       <ol class="qm-lines">{% for l in o.lines %}<li><i class="sdot {{ l.dot }}" aria-hidden="true"></i><a href="{{ l.href }}">{{ l.text }}</a>{% if !l.pts.is_empty() %}<b class="num">{{ l.pts }}</b>{% endif %}</li>{% endfor %}</ol>
       {% endif %}
       {% if let Some(m) = o.more %}<a class="qm-more" href="{{ m.1 }}">{{ m.0 }} ↓</a>{% endif %}
     </div>
   </div>
+  {% endif %}
   <div class="qm-grid">
     {% for m in v.meters %}
     <div class="card qm qm-{{ m.key }}">
