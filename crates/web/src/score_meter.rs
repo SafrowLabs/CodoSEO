@@ -72,6 +72,17 @@ impl Meter {
         }
     }
 
+    /// The mascot's mood for the score: pleased when good, worried when middling, alarmed when
+    /// poor, at rest with no score yet.
+    pub fn mood(&self) -> &'static str {
+        match self.value {
+            None => "rest",
+            Some(v) if v >= 90 => "ok",
+            Some(v) if v >= 50 => "warning",
+            Some(_) => "error",
+        }
+    }
+
     /// The zone in words, for the chip by the Overall score.
     pub fn verdict(&self) -> &'static str {
         match self.value {
@@ -91,6 +102,15 @@ pub fn dash(pct: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mascot_mood_follows_the_zone() {
+        let mood = |v| Meter::new("overall", v).mood();
+        assert_eq!(mood(None), "rest");
+        assert_eq!(mood(Some(95)), "ok");
+        assert_eq!(mood(Some(72)), "warning");
+        assert_eq!(mood(Some(30)), "error");
+    }
 
     #[test]
     fn the_arc_is_the_score_on_a_path_of_100() {

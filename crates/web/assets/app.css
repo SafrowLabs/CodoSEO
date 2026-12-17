@@ -586,6 +586,10 @@ kbd {
 .btn.htmx-request .play { animation: spin-tri 0.9s linear infinite; }
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.7s linear infinite; display: none; }
 .htmx-request .spinner, .spinner.on { display: inline-block; }
+/* A quiet poll (data-quiet) is not something the reader started: it never turns on the spinner
+   of a button inside it. That button's own request still does. */
+[data-quiet].htmx-request .spinner:not(.on) { display: none; }
+[data-quiet] .htmx-request .spinner { display: inline-block; }
 
 .input, .select {
   width: 100%; height: 34px; border: 1px solid var(--line); border-radius: var(--r); padding: 0 11px;

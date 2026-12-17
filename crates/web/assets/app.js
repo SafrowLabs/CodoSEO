@@ -341,6 +341,57 @@
       return { name: $(".la-box-h", box).textContent.trim(), dot: dot ? dot.className : "sdot is-ok", items };
     });
   }
+  // ── Free audit: the scout ─────────────────────────────
+  // While the audit runs the mascot fills the Overall card (quick/meters.html). Each row that
+  // plays goes on its lane: read (blue eyes), then marked ok, warn or err with the eyes in that
+  // colour. `data-scout` on the root carries the colour, so it survives polls and reaches the
+  // header's and the pages card's eyes too. Without playback the lane follows the newest rows.
+  const toneOf = (r) => ($(".la-pill.p-err", r) || $(".la-tags .ck-crit", r)) ? "err" : $(".la-tags .ck-warn", r) ? "warn" : "ok";
+  const pathOf = (r) => (($(".la-path", r) || r).textContent || "").trim();
+  function scoutTint(t) {
+    if ($("#q-scout")) document.documentElement.dataset.scout = t;
+    else delete document.documentElement.dataset.scout;
+  }
+  function scoutRead(src, anim) {
+    const lane = $("#q-scout-lane"), say = $("#q-scout-say");
+    if (!lane || !say) return null;
+    const n = String(rowN(src));
+    if ($(`.q-pg[data-n="${n}"]`, lane)) return $(`.q-pg[data-n="${n}"]`, lane);
+    const pg = h("span", `q-pg is-read${anim ? " is-new" : ""}`);
+    pg.dataset.n = n;
+    pg.append(h("i"), h("i"), h("i"), h("span", null, pathOf(src)));
+    lane.prepend(pg);
+    $$(".q-pg", lane).slice(7).forEach((old) => old.remove()); // past the fade on the right
+    say.replaceChildren("Reading ", h("b", "mono", pathOf(src)));
+    scoutTint("read");
+    return pg;
+  }
+  function scoutDone(src, pg) {
+    if (!pg) return;
+    const t = toneOf(src);
+    pg.className = `q-pg is-${t}`;
+    scoutTint(t);
+  }
+  // No playback (first sight, reduced motion, a hidden tab): the newest rows, as they are.
+  function scoutCatchUp(el) {
+    if (!$("#q-scout")) { scoutTint(""); return; }
+    const rows = $$("[data-live-row]", el).sort((a, b) => rowN(a) - rowN(b)).slice(-7); // oldest first: each goes in on the left
+    rows.forEach((r) => scoutDone(r, scoutRead(r, false)));
+    if (!rows.length) scoutTint("read");
+  }
+  // The audit just finished: the Overall ring takes the card back with a hop.
+  let scouting = false;
+  document.addEventListener("htmx:afterSettle", () => {
+    const now = !!$("#q-scout");
+    if (scouting && !now) {
+      const lead = $("#qm-lead");
+      if (lead && !reduced()) lead.classList.add("is-hop");
+    }
+    if (!now) delete document.documentElement.dataset.scout;
+    scouting = now;
+  });
+  document.addEventListener("DOMContentLoaded", () => { scouting = !!$("#q-scout"); });
+
   function play(src, backlog) {
     const n = rowN(src);
     const budget = clamp(POLL / backlog, 250, 1600);
@@ -350,6 +401,7 @@
     const gap = clamp((budget - fetch) / (steps + 1), 60, 140);
     const per = Math.ceil(steps / Math.max(1, Math.floor((budget - fetch) / gap) - 1)) || 1;
 
+    const pg = scoutRead(src, true);
     const row = lv.row || h("div");
     row.className = `la-row la-live${src.classList.contains("q-row") ? " q-row" : ""}${lv.row ? "" : " la-in"}`;
     row.setAttribute("aria-hidden", "true");
@@ -408,6 +460,7 @@
       lv.timer = setTimeout(i < steps ? tick : settle, gap);
     };
     const settle = () => {
+      scoutDone(src, pg);
       const r = liveRowOf(n);
       if (r) reveal(r, true);
       lv.cur = 0;
@@ -477,6 +530,7 @@
     if (!poll || !prev || reduced() || document.hidden || !allFilter(el)) {
       stopPlay();
       lv.shown = Math.max(0, ...$$("[data-live-row]", el).map(rowN));
+      scoutCatchUp(el);
       return;
     }
     if (nums) tweenNums(el, nums);
@@ -853,9 +907,10 @@
   });
 
   // ── Mascot ───────────────────────────────────────────
-  // Every pair of eyes on the page blinks now and then, a little out of step.
+  // Every pair of eyes on the page blinks now and then, a little out of step. Not while the
+  // free audit's scout reads pages: then the eyes speak in colour.
   function blink() {
-    if (!reduced() && !document.hidden) {
+    if (!reduced() && !document.hidden && !document.documentElement.dataset.scout) {
       $$(".mascot").forEach((el) => setTimeout(() => {
         el.classList.add("is-blinking");
         setTimeout(() => el.classList.remove("is-blinking"), 220);

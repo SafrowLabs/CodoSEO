@@ -228,6 +228,49 @@
 .qm-lead .qm-lines b { color: var(--accent); }
 .qm-lead .qm-more { color: var(--accent); }
 .qm-empty { margin: 0; font-size: 13.5px; color: var(--ql-muted); }
+/* The scout: while the audit runs, the mascot fills the Overall card and reads each page. Its
+   eyes take the colour of the page in front of them (app.js sets `data-scout` on the root):
+   blue while reading, then green, yellow or red. The header's and the pages card's eyes match. */
+.q-scout-bot { flex: none; width: 176px; display: flex; flex-direction: column; align-items: center; }
+.q-scout .mascot { width: 150px; color: var(--ql-ink); --eye-stroke: 4.5; animation: scout-bob 1.3s ease-in-out infinite; }
+.q-scout-shadow { width: 90px; height: 9px; margin-top: 10px; border-radius: 50%; background: rgb(255 255 255 / .12); animation: scout-shadow 1.3s ease-in-out infinite; }
+.q-scout-main { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.q-scout-soon { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--ql-muted); }
+.q-scout-say { max-width: 100%; margin: 0; padding: 7px 12px; border-radius: 10px; background: #1d2d28; color: var(--ql-ink); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
+.q-scout-say b { font-weight: 600; color: var(--accent); }
+.q-scout-lane { display: flex; gap: 8px; width: 100%; height: 58px; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, #000 70%, transparent); mask-image: linear-gradient(90deg, #000 70%, transparent); }
+.q-pg { flex: none; width: 92px; height: 58px; box-sizing: border-box; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--ql-line); background: #142420; display: flex; flex-direction: column; gap: 4px; transition: border-color .3s, background .3s; }
+.q-pg i { display: block; height: 4px; border-radius: 2px; background: rgb(255 255 255 / .12); }
+.q-pg i:nth-child(2) { width: 70%; }
+.q-pg i:nth-child(3) { width: 85%; }
+.q-pg span { margin-top: auto; font: 500 10.5px var(--mono); color: var(--ql-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-pg.is-new { animation: pg-in .45s var(--ease); }
+.q-pg.is-read { border-color: var(--accent); background: #2a2a17; }
+.q-pg.is-ok span::before { content: "✓ "; color: #3fbf7f; }
+.q-pg.is-warn { border-color: #8f6a10; }
+.q-pg.is-warn span::before { content: "! "; color: #f0c42c; font-weight: 700; }
+.q-pg.is-err { border-color: #a8402c; }
+.q-pg.is-err span::before { content: "✕ "; color: #f0644a; font-weight: 700; }
+.q-scout-foot { margin: 0; font-size: 12.5px; color: var(--ql-muted); }
+.q-scout .qm-lines span { flex: 1 1 auto; min-width: 0; color: #e3e8e5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-scout-n { display: inline-block; min-width: 20px; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: #1d2d28; font: 600 12px/20px var(--mono); text-align: center; color: var(--accent); }
+.qm-lead-eyes { width: 26px; color: var(--ql-ink); --eye-stroke: 6; }
+.qm-lead.is-hop .qm-ring-lg, .qm-lead.is-hop .qm-lead-eyes { animation: scout-hop .7s cubic-bezier(.3, 1.6, .5, 1) 1; }
+:root[data-scout="read"] .q-scout .mascot, :root[data-scout="read"] .brand .mascot, :root[data-scout="read"] .q-cover-eyes { --eye: var(--eye-crawl); }
+:root[data-scout="ok"] .q-scout .mascot, :root[data-scout="ok"] .brand .mascot, :root[data-scout="ok"] .q-cover-eyes { --eye: var(--eye-ok); }
+:root[data-scout="warn"] .q-scout .mascot, :root[data-scout="warn"] .brand .mascot, :root[data-scout="warn"] .q-cover-eyes { --eye: var(--eye-warn); }
+:root[data-scout="err"] .q-scout .mascot, :root[data-scout="err"] .brand .mascot, :root[data-scout="err"] .q-cover-eyes { --eye: var(--eye-error); }
+:root[data-scout] .brand .mascot { --px: 5.5px; --py: 0px; }
+:root[data-scout] .brand .m-gaze { animation: eye-sweep 2.6s ease-in-out infinite; }
+@keyframes scout-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes scout-shadow { 0%, 100% { transform: scaleX(1); opacity: 1; } 50% { transform: scaleX(.8); opacity: .6; } }
+@keyframes scout-hop { 0% { transform: none; } 30% { transform: translateY(-14px) scale(.97, 1.05); } 60% { transform: scale(1.04, .96); } 100% { transform: none; } }
+@keyframes pg-in { from { opacity: 0; transform: translateX(-16px); } }
+@media (max-width: 720px) {
+  .q-scout-bot { width: 100%; flex-direction: row; }
+  .q-scout .mascot { width: 96px; }
+  .q-scout-shadow { display: none; }
+}
 @media (max-width: 720px) { .qm-lead-fixes { padding-left: 0; border-left: 0; padding-top: 16px; border-top: 1px solid var(--ql-line); } }
 /* SEO, GEO and Accessibility: equal cards, each with its top three lines. */
 .qm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 14px; }
@@ -343,7 +386,7 @@
 .q-unlock-in .btn { flex: none; }
 .q-google { background: var(--surface); border-color: color-mix(in oklab, var(--accent) 45%, var(--line)); }
 .q-unlock-or { font-size: 13px; color: var(--muted); }
-.q-unlock-ticks { list-style: none; margin: 0 0 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--ink-2); }
+.q-unlock-ticks { flex: 1 1 100%; list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid color-mix(in oklab, var(--accent) 20%, var(--line)); display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--ink-2); }
 .q-unlock-ticks li { display: inline-flex; align-items: center; gap: 5px; }
 .q-unlock-ticks .icon { width: 14px; height: 14px; color: var(--ok); }
 .q-unlock-why { flex: 1 1 100%; margin: 4px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
@@ -352,7 +395,7 @@
 .q-unlock-in .ts-quiet:empty { display: none; }
 .q-unlock-sent h3 { font-size: 17px; margin-bottom: 6px; }
 .q-unlock-sent p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--ink-2); }
-@media (max-width: 720px) { .q-unlock-in .input { flex: 1 1 200px; } .q-unlock-ticks { margin-left: 0; } }
+@media (max-width: 720px) { .q-unlock-in .input { flex: 1 1 200px; } }
 /* The finished audit's corner: icons to the sections, then Share. */
 .q-jumps { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .q-jump { position: relative; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); text-decoration: none; transition: background .15s, border-color .15s; }
@@ -386,7 +429,7 @@
 .q-share-copy { height: 40px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .q-share-note { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
 @media (max-width: 720px) { .q-jumps { margin-left: 0; flex-basis: 100%; } }
-@media (prefers-reduced-motion: reduce) { .q-cover-arc, .q-cover-done, .qm-arc, .q-jump, .q-net { transition: none; } .q-jump::after { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .q-cover-arc, .q-cover-done, .qm-arc, .q-jump, .q-net, .q-pg { transition: none; } .q-jump::after { transition: none; } .q-scout .mascot, .q-scout-shadow, .q-pg.is-new, :root[data-scout] .brand .m-gaze, .qm-lead.is-hop * { animation: none; } }
 .q-foot { font-size: 12.5px; }
 @media (max-width: 560px) {
   .la-row.q-row { grid-template-columns: 56px minmax(0, 1fr); }
