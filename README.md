@@ -698,7 +698,23 @@ Issues and pull requests are welcome. Contributors sign the [Contributor Licence
 CodoSEO is dual-licensed:
 
 - **Free and open source** under the [AGPL-3.0](LICENSE): use it, self-host it and modify it. If you run a modified version as a public service, publish your changes under the AGPL-3.0.
-- **White-label commercial licence** for running CodoSEO as your own branded SaaS while keeping your changes private. One-time payment, one brand, 12 months of updates:
+- **White-label commercial licence** for running CodoSEO as your own branded SaaS while keeping your changes private.
+
+### Do you need a commercial licence?
+
+| How you use CodoSEO | Licence |
+| --- | --- |
+| Personal use, learning, research | AGPL-3.0 (free) |
+| Internal use by you or your team, including audits for your own clients, where nobody outside your team uses the software | AGPL-3.0 (free) |
+| Running CodoSEO as a public service **and publishing any changes you make** under AGPL-3.0 | AGPL-3.0 (free) |
+| Running a modified version as a SaaS or web app **while keeping your changes private** | **Commercial** |
+| White-labelling CodoSEO under your own brand without publishing your source code | **Commercial** |
+
+Not sure which applies to you? Email [contact@codoseo.com](mailto:contact@codoseo.com).
+
+### White-label pricing
+
+One-time payment, one brand, 12 months of updates:
 
 | Tier | Service Revenue per 12 months | Price (one-time) |
 | --- | --- | --- |
