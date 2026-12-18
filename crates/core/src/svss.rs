@@ -252,17 +252,41 @@ impl Vector {
         }
     }
 
-    /// The base score: 10 x impact x evidence x intent, where impact is
-    /// `1 - (1 - w_IX)(1 - w_AI)(1 - w_RK)(1 - w_CR)(1 - w_UX)`, rounded up to one decimal.
-    pub fn score(&self) -> Score {
+    /// Each harm's weight, in the order IX, AI, RK, CR, UX: 0 for a metric that is `N`.
+    pub fn harms(&self) -> [(&'static str, f64); 5] {
         use weights::*;
-        let keep = (1.0 - IX[self.ix as usize])
-            * (1.0 - AI[self.ai as usize])
-            * (1.0 - RK[self.rk as usize])
-            * (1.0 - CR[self.cr as usize])
-            * (1.0 - UX[self.ux as usize]);
-        let raw = 10.0 * (1.0 - keep) * EV[self.ev as usize] * IN[self.intent as usize];
-        Score(round_up(raw.min(10.0)))
+        [
+            ("IX", IX[self.ix as usize]),
+            ("AI", AI[self.ai as usize]),
+            ("RK", RK[self.rk as usize]),
+            ("CR", CR[self.cr as usize]),
+            ("UX", UX[self.ux as usize]),
+        ]
+    }
+
+    /// `1 - (1 - w_IX)(1 - w_AI)(1 - w_RK)(1 - w_CR)(1 - w_UX)`: how much of the page's
+    /// visibility the harms take together, 0 to 1.
+    pub fn impact(&self) -> f64 {
+        1.0 - self.harms().iter().map(|(_, w)| 1.0 - w).product::<f64>()
+    }
+
+    /// The evidence and intent multipliers.
+    pub fn multipliers(&self) -> (f64, f64) {
+        (
+            weights::EV[self.ev as usize],
+            weights::IN[self.intent as usize],
+        )
+    }
+
+    /// The score before rounding: `10 x impact x evidence x intent`, at most 10.
+    pub fn raw(&self) -> f64 {
+        let (ev, intent) = self.multipliers();
+        (10.0 * self.impact() * ev * intent).min(10.0)
+    }
+
+    /// The base score: [`Vector::raw`] rounded up to one decimal.
+    pub fn score(&self) -> Score {
+        Score(round_up(self.raw()))
     }
 }
 

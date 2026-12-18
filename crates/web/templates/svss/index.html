@@ -1,0 +1,140 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/seo.html" as seo -%}
+{#- `/svss`: the Search Visibility Scoring System. `routes::svss::SvssPage`. Everything on it is read
+    from the code, so the weights, vectors and scores match what the audit shows. -#}
+{% block title %}SVSS, the Search Visibility Scoring System · CodoSEO{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
+{% block head %}
+<meta name="description" content="SVSS scores how much an SEO or AI search issue hurts a page's visibility, from 0 to 10, like CVSS for security bugs. The formula, the weights, a calculator and the score of every CodoSEO check, open for suggestions.">
+{% call seo::social(base, "/svss", "SVSS: the Search Visibility Scoring System", "A 0 to 10 severity score for SEO and AI search issues, open for anyone to use and improve.") %}{% endcall %}
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/svss","url":"{{ base }}/svss","name":"SVSS, the Search Visibility Scoring System","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"}}
+</script>
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a class="btn btn-sm" href="/">Audit your site</a></nav>
+</header>
+<main class="l-wrap sv-page">
+  <div class="prose sv-intro">
+    <p class="l-eyebrow">Open standard · version {{ version }}</p>
+    <h1 class="q-title">SVSS, the Search Visibility Scoring System</h1>
+    <p>SVSS gives every SEO and AI search issue a score from 0 to 10: how much it hurts a page's visibility in search engines and AI answers. It works like <a href="https://www.first.org/cvss/" rel="noopener" target="_blank">CVSS</a> does for security bugs. The score belongs to the kind of issue, not to your site. How many pages it hits is shown beside it, never mixed in.</p>
+    <p>The specification is free to use under <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener" target="_blank">CC BY 4.0</a>. Every number on this page comes from the code CodoSEO runs, so it always matches the scores in your audit.</p>
+  </div>
+
+  <ul class="sv-bands" aria-label="Rating bands">
+    {% for (b, n) in counts %}
+    <li class="sv-band is-{{ b.slug() }}"><b>{{ b.label() }}</b><span class="mono">{% match b %}{% when Band::Critical %}9.0-10.0{% when Band::High %}7.0-8.9{% when Band::Medium %}4.0-6.9{% when Band::Low %}0.1-3.9{% when Band::None %}0.0{% endmatch %}</span><span class="sv-band-n">{{ n }} checks</span></li>
+    {% endfor %}
+  </ul>
+
+  <nav class="bot-toc sv-toc" aria-label="On this page">
+    <a href="#how">How a score is computed</a>
+    <a href="#calculator">Calculator</a>
+    <a href="#checks">Every check</a>
+    <a href="#suggest">Suggest a change</a>
+  </nav>
+
+  <section class="sv-section" aria-labelledby="how">
+    <h2 id="how">How a score is computed</h2>
+    <p class="sv-lede">Each issue is rated on seven metrics. Five are harms: each one that applies takes a share of the page's visibility. The other two scale the result by how sure we are, and by how often the flagged state is a mistake.</p>
+    <div class="sv-formula" role="figure" aria-label="The SVSS formula">
+      <p><span class="sv-f-label">Impact</span><code>1 − (1 − IX)(1 − AI)(1 − RK)(1 − CR)(1 − UX)</code></p>
+      <p><span class="sv-f-label">Score</span><code>10 × Impact × EV × IN</code><span>rounded up to one decimal</span></p>
+    </div>
+    <div class="sv-table-wrap">
+      <table class="sv-metrics">
+        <thead><tr><th scope="col">Metric</th><th scope="col">What it asks</th><th scope="col">Values and weights</th></tr></thead>
+        <tbody>
+          {% for mt in metrics %}
+          <tr>
+            <th scope="row"><code>{{ mt.code }}</code> {{ mt.name }}<span class="sv-kind">{% if mt.kind == "harm" %}harm{% else %}multiplier{% endif %}</span></th>
+            <td>{{ mt.what }}</td>
+            <td><ul class="sv-values">{% for v in mt.values %}<li><code>{{ v.0 }}</code> {{ v.1 }} <b class="mono">{{ v.2 }}</b></li>{% endfor %}</ul></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="sv-example">
+      <h3>Worked example: {{ example.title }}</h3>
+      <p><code class="sv-vector">{{ example.vector }}</code></p>
+      <ol class="sv-steps">
+        <li>Harms that apply: {% for h in example.harms %}<code>{{ h.code }}</code> {{ h.value }} ({{ h.weight }}){% if !loop.last %}, {% endif %}{% endfor %}.</li>
+        <li>Impact: <span class="mono">{{ example.impact_line }}</span></li>
+        <li>Evidence {{ example.evidence.value }} ({{ example.evidence.weight }}), intent {{ example.intent.value }} ({{ example.intent.weight }}).</li>
+        <li>Score: <span class="mono">{{ example.score_line }}</span>, <b class="sv-c is-{{ example.band.slug() }}">{{ example.band.label() }}</b>.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="sv-section" aria-labelledby="calculator">
+    <h2 id="calculator">Calculator</h2>
+    <p class="sv-lede">Pick a value for each metric to see the score. It uses the same weights as the table above.</p>
+    <form class="sv-calc" data-svss-calc data-weights="{{ weights_json }}" onsubmit="return false">
+      <div class="sv-calc-grid">
+        {% for mt in metrics %}
+        <label class="sv-field" for="sv-{{ mt.code }}"><span><code>{{ mt.code }}</code> {{ mt.name }}</span>
+          <select id="sv-{{ mt.code }}" name="{{ mt.code }}" class="input">
+            {% for v in mt.values %}<option value="{{ v.0 }}"{% if mt.code == "EV" && v.0 == 'D' %} selected{% endif %}{% if mt.code == "IN" && v.0 == 'U' %} selected{% endif %}{% if mt.code == "IX" && v.0 == 'D' %} selected{% endif %}>{{ v.1 }} ({{ v.2 }})</option>{% endfor %}
+          </select>
+        </label>
+        {% endfor %}
+      </div>
+      <output class="sv-calc-out" for="{% for mt in metrics %}sv-{{ mt.code }} {% endfor %}" aria-live="polite">
+        <span class="sv-calc-score mono" data-svss-score>3.5</span>
+        <span class="sv-calc-band" data-svss-label>Low</span>
+        <code class="sv-vector" data-svss-vector>SVSS:1.0/IX:D/EV:D/IN:U</code>
+      </output>
+    </form>
+  </section>
+
+  <section class="sv-section" aria-labelledby="checks">
+    <h2 id="checks">Every check</h2>
+    <p class="sv-lede">All {{ rows.len() }} CodoSEO checks with their vectors and scores, most severe first. Open one to see its working. Think a rating is wrong? Suggest a change: it opens a GitHub issue with the check filled in.</p>
+    <div class="sv-filter" role="group" aria-label="Filter checks">
+      <input class="input sv-search" type="search" id="sv-search" placeholder="Search checks" aria-label="Search checks" data-svss-search>
+      <div class="sv-chips">
+        <button type="button" class="btn btn-sm" data-svss-band="all" aria-pressed="true">All</button>
+        {% for (b, n) in counts %}{% if *n > 0 %}<button type="button" class="btn btn-sm" data-svss-band="{{ b.slug() }}" aria-pressed="false">{{ b.label() }} <span class="n">{{ n }}</span></button>{% endif %}{% endfor %}
+      </div>
+    </div>
+    <div class="sv-list" data-svss-list>
+      {% for r in rows %}
+      <details class="sv-row" id="{{ r.anchor }}" data-band="{{ r.band.slug() }}" data-text="{{ r.title|lower }} {{ r.slug }} {{ r.area|lower }}">
+        <summary>
+          <span class="sv-score mono sv-c is-{{ r.band.slug() }}">{{ r.score }}</span>
+          <span class="sv-c sv-band-label is-{{ r.band.slug() }}">{{ r.band.label() }}</span>
+          <span class="atag t-{% if r.area == "GEO" %}ai{% else %}seo{% endif %}">{{ r.area }}</span>
+          <span class="sv-name">{{ r.title }}</span>
+          <code class="sv-slug">{{ r.slug }}</code>
+        </summary>
+        <div class="sv-detail">
+          <p><code class="sv-vector">{{ r.vector }}</code></p>
+          <ul class="sv-parts">
+            {% for h in r.harms %}<li><code>{{ h.code }}</code> {{ h.value }} <b class="mono">{{ h.weight }}</b></li>{% endfor %}
+            <li><code>{{ r.evidence.code }}</code> {{ r.evidence.value }} <b class="mono">× {{ r.evidence.weight }}</b></li>
+            <li><code>{{ r.intent.code }}</code> {{ r.intent.value }} <b class="mono">× {{ r.intent.weight }}</b></li>
+          </ul>
+          <p class="mono sv-work">{{ r.impact_line }}<br>{{ r.score_line }}</p>
+          <p class="sv-actions"><a class="btn btn-sm" href="{{ r.suggest }}" target="_blank" rel="noopener">Suggest a change</a><a class="au-link" href="#{{ r.anchor }}">Link to this check</a></p>
+        </div>
+      </details>
+      {% endfor %}
+      <p class="sv-none muted" hidden data-svss-none>No check matches.</p>
+    </div>
+  </section>
+
+  <section class="sv-section prose" aria-labelledby="suggest">
+    <h2 id="suggest">Suggest a change</h2>
+    <p>SVSS gets better when people who know search argue with it. If a rating looks wrong, open the check above and press <b>Suggest a change</b>. For the weights or the formula, use the button below. Each suggestion is a public GitHub issue, so please add a source when you can: a search engine's or AI vendor's documentation, or a test you ran.</p>
+    <p>Changes to weights or the formula bump the version (1.0 to 1.1), and every score names the version it was computed with.</p>
+    <p class="sv-actions"><a class="btn" href="{{ suggest_general }}" target="_blank" rel="noopener">Suggest a change to the weights or formula</a><a class="au-link" href="{{ repo }}/blob/main/docs/svss.md" target="_blank" rel="noopener">Read the specification</a><a class="au-link" href="{{ repo }}/issues?q=is%3Aissue+SVSS" target="_blank" rel="noopener">See open suggestions</a></p>
+  </section>
+</main>
+{% endblock %}

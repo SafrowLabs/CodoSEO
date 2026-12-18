@@ -45,6 +45,7 @@ pub mod ses_hook;
 pub mod settings_alerts;
 pub mod settings_keys;
 pub mod sites;
+pub mod svss;
 
 use axum::Router;
 use axum::extract::{OptionalFromRequestParts, State};
@@ -94,6 +95,7 @@ pub fn router() -> Router<AppState> {
         .merge(ses_hook::routes())
         .merge(interest::routes())
         .route("/bot", get(bot::page))
+        .route("/svss", get(svss::page))
         .route(bot::DIRECTORY_PATH, get(bot::directory))
         .route("/robots.txt", get(seo::robots))
         .route("/llms.txt", get(seo::llms))

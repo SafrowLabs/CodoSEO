@@ -44,6 +44,8 @@ pub struct FixRow {
     pub svss: Score,
     /// The vector, and the health score points the fix gives back, for the score's title.
     pub svss_tip: String,
+    /// The check on `/svss`, with its working.
+    pub svss_href: String,
     /// Overall points the fix gives back, to rank rows with the same score.
     pub rank: f64,
     /// "Mark intended": the form's action and the question it confirms with.
@@ -297,6 +299,11 @@ fn svss_tip(v: Vector, points: Option<f64>, score: &str) -> String {
     tip
 }
 
+/// A check's row on `/svss` (`routes::svss::row` names the anchors).
+fn svss_href(area: &str, slug: &str) -> String {
+    format!("/svss#{area}-{}", slug.replace('_', "-"))
+}
+
 /// The `.sdot` class of a band.
 pub fn band_dot(b: Band) -> &'static str {
     match b {
@@ -394,6 +401,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 title: title.into_owned(),
                 evidence: summary_segments(&evidence),
                 svss: d.svss.score(),
+                svss_href: svss_href("seo", id.slug()),
                 svss_tip: svss_tip(d.svss, Some(points), "SEO"),
                 rank: points * SEO_WEIGHT,
                 intend: None,
@@ -475,6 +483,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 title: i.title.clone(),
                 evidence: summary_segments(&i.summary),
                 svss: check.svss().score(),
+                svss_href: svss_href("geo", check.slug()),
                 svss_tip: svss_tip(check.svss(), points, "GEO"),
                 rank: points.unwrap_or(0.0) * GEO_WEIGHT,
                 intend: (!input.demo)
@@ -533,6 +542,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 ),
                 evidence: summary_segments(&evidence),
                 svss: GeoCheck::LlmsTxt.svss().score(),
+                svss_href: svss_href("geo", GeoCheck::LlmsTxt.slug()),
                 svss_tip: svss_tip(
                     GeoCheck::LlmsTxt.svss(),
                     points_of(GeoCheck::LlmsTxt),
@@ -567,6 +577,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 title: title.to_owned(),
                 evidence: summary_segments(evidence),
                 svss: c.check.svss().score(),
+                svss_href: svss_href("geo", c.check.slug()),
                 svss_tip: svss_tip(c.check.svss(), Some(c.points_regained), "GEO"),
                 rank: c.points_regained * GEO_WEIGHT,
                 intend: None,

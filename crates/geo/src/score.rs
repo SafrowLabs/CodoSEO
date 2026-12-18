@@ -163,6 +163,25 @@ impl GeoCheck {
         }
     }
 
+    /// What failing this check means, as an issue title (the SVSS table lists GEO checks by it).
+    pub fn issue_title(self) -> &'static str {
+        match self {
+            GeoCheck::RobotsUnavailable => "robots.txt cannot be read",
+            GeoCheck::BotsBlocked => "AI search bots the owner wants are blocked",
+            GeoCheck::BotsNotBlocked => "Bots the owner wants kept out still get in",
+            GeoCheck::AnswersRestricted => "Page markup takes pages out of AI answers",
+            GeoCheck::FetchBlocked => "A fetch as an AI bot is blocked, challenged or diverted",
+            GeoCheck::ContentMissing => "Important pages are empty without JavaScript",
+            GeoCheck::JsonldInvalid => "JSON-LD does not parse (as the SEO check)",
+            GeoCheck::TitleMissing => "Title is missing (as the SEO check)",
+            GeoCheck::DescriptionMissing => "Meta description is missing (as the SEO check)",
+            GeoCheck::Sitemap => "No sitemap, or sitemap URLs that don't answer 200",
+            GeoCheck::LlmsTxt => "No llms.txt",
+            GeoCheck::ContentSignals => "No Content-Signal line in robots.txt",
+            GeoCheck::MarkdownNegotiation => "Home page has no Markdown version",
+        }
+    }
+
     pub fn tier(self) -> Tier {
         match self {
             GeoCheck::RobotsUnavailable

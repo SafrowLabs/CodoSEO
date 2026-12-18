@@ -460,6 +460,10 @@ return 200 (`sitemap_non_200`), so it takes the higher of the two scores.
 See the full list in [the scored checks table](svss-scores.md). Each row
 gives the check, its score, its rating and its vector.
 
+The hosted app shows the same table at [codoseo.com/svss](https://codoseo.com/svss), with a
+calculator, each check's working, and a button to suggest a different
+rating as a GitHub issue.
+
 Summary of ratings in SVSS 1.0:
 
 | Rating | Checks |

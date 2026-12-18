@@ -70,6 +70,7 @@ pub async fn sitemap(State(state): State<AppState>) -> Result<Response, AppError
          \x20 <url><loc>{origin}/demo</loc></url>\n\
          \x20 <url><loc>{origin}/blog</loc></url>\n\
          \x20 <url><loc>{origin}/bot</loc></url>\n\
+         \x20 <url><loc>{origin}/svss</loc></url>\n\
          \x20 <url><loc>{origin}/license</loc></url>\n\
          \x20 <url><loc>{origin}/license/faq</loc></url>\n\
          \x20 <url><loc>{origin}/ai-bots</loc></url>\n\
