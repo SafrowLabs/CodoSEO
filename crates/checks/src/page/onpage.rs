@@ -44,8 +44,7 @@ pub fn h1_multiple(p: &PageRecord) -> bool {
     p.is_html_ok() && p.fields.h1.len() > 1
 }
 
-/// A heading longer than this many characters is too long (Screaming Frog's default for H1 and
-/// H2).
+/// An H1 or H2 longer than this many characters is too long.
 pub const MAX_HEADING_CHARS: usize = 70;
 
 /// The trimmed text, `None` when blank.

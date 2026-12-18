@@ -11,7 +11,7 @@ use codoseo_core::page::PageRecord;
 
 use super::is_indexable;
 
-/// A URL longer than this many characters is too long (Screaming Frog's default).
+/// A URL longer than this many characters is too long.
 pub const MAX_URL_CHARS: usize = 115;
 
 /// Query keys that carry an internal search: WordPress's `s`, the common `q` and their longer

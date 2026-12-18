@@ -1,4 +1,4 @@
-//! `/s/{site}/explorer`: the URL explorer, modelled on Screaming Frog. Filters down the left
+//! `/s/{site}/explorer`: the URL explorer. Filters down the left
 //! (response codes, indexability, content type, failing checks, rich results), the URL grid with
 //! live search and infinite scroll, and a detail panel with five tabs: URL details, SERP snippet,
 //! structured data, inlinks and rebuilt HTTP headers. All state lives in the URL (`?filter=&q=&sel=&tab=`), so any view

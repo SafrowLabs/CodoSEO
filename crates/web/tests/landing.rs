@@ -106,6 +106,10 @@ async fn the_cloud_landing_renders_the_plans_from_the_code() {
     }
     assert!(body.contains("Screaming Frog audits. CodoSEO watches."));
     assert!(body.contains("For developers and AI agents"));
+    // Comparisons stay factual: credit other tools' trademarks and make no absolute claims about them.
+    assert!(body.contains("are trademarks of their owners; CodoSEO is not affiliated"));
+    assert!(!body.contains("does none of that"));
+    assert!(!body.contains("fetches your pages as"));
 }
 
 #[tokio::test]
