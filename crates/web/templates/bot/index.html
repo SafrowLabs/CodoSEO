@@ -5,7 +5,7 @@
 {% block title %}CodoSEObot, the CodoSEO crawler{% endblock %}
 {% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
 {% block head %}
-<meta name="description" content="CodoSEObot is the signed crawler behind CodoSEO audits. What it fetches, how it identifies itself and signs every request, how to slow it down or block it, and how to reach us.">
+<meta name="description" content="CodoSEObot is the signed crawler behind CodoSEO audits: what it fetches, how it signs every request, how to slow it down or block it, and how to reach us.">
 {% call seo::social(base, "/bot", "CodoSEObot: the crawler behind CodoSEO", "What CodoSEObot fetches, how to verify its requests, and how to slow it down or block it.") %}{% endcall %}
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/bot","url":"{{ base }}/bot","name":"CodoSEObot","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"},"about":{"@id":"{{ base }}/#app"}}

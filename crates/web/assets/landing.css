@@ -534,6 +534,16 @@ a.cf-verified:hover { border-color: #F38020; }
 .sv-work { line-height: 1.7; overflow-wrap: anywhere; color: var(--ink); }
 .sv-actions { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
 .sv-none { padding: 14px; }
+/* /seo: the SEO checks, one row each, the SVSS score linking to its working on /svss. */
+.seo-list { list-style: none; margin: 0; padding: 0; }
+.seo-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 10px 14px; font-size: 13.5px; }
+.seo-row + .seo-row { border-top: 1px solid var(--line-soft); }
+.seo-row .sv-score { text-decoration: none; }
+.seo-row .sv-score:hover { text-decoration: underline; text-underline-offset: 2px; }
+.seo-text { display: grid; gap: 2px; min-width: 0; }
+.seo-text .sv-name { font-weight: 600; }
+.seo-why { color: var(--ink-2); line-height: 1.5; }
+.reg-h2 { margin: 26px 0 10px; font-size: 19px; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); }
 @media (max-width: 760px) {
   .sv-bands { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sv-calc { grid-template-columns: minmax(0, 1fr); }

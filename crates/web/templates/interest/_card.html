@@ -13,7 +13,7 @@
 {% else %}
   <form class="card-pad itr-form" method="post" action="/interest" hx-post="/interest" hx-target="#interest-card" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
     <div>
-      <h2 class="itr-title">Need bigger or JavaScript crawls?</h2>
+      {% if card.account_email.is_none() %}<h1 class="itr-title">Need bigger or JavaScript crawls?</h1>{% else %}<h2 class="itr-title">Need bigger or JavaScript crawls?</h2>{% endif %}
       <p class="itr-lead">{{ card.lead }} Tell us what you need. It helps us decide what to build next.</p>
     </div>
     <fieldset class="itr-wants">

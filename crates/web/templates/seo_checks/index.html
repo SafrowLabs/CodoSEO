@@ -1,0 +1,56 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/seo.html" as seo -%}
+{#- `/Seo`: every SEO check CodoSEO runs. `routes::seo_checks::SeoChecksPage`, read from the check
+    registry, so it lists exactly what an audit checks. -#}
+{% block title %}SEO checks: every issue CodoSEO finds on a site{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
+{% block head %}
+<meta name="description" content="Every SEO check CodoSEO runs on each page, every day: status codes, indexing, titles, links, sitemaps and structured data, with why each one matters.">
+{% call seo::social(base, "/Seo", "SEO checks: every issue CodoSEO finds", "Every SEO check CodoSEO runs on each page, with why it matters and how severe it is.") %}{% endcall %}
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/Seo","url":"{{ base }}/Seo","name":"SEO checks: every issue CodoSEO finds on a site","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"}}
+</script>
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a href="/demo">Demo</a><a class="btn btn-sm" href="/">Audit your site</a></nav>
+</header>
+<main class="l-wrap sv-page">
+  <div class="prose sv-intro">
+    <p class="l-eyebrow">SEO monitoring</p>
+    <h1 class="q-title">SEO checks: every issue CodoSEO finds on a site</h1>
+    <p>CodoSEO crawls every page of your site on a schedule and runs these {{ total }} SEO checks on each one. When a check starts failing, you get an email that says what changed, on which pages, and the fix to forward.</p>
+    <p>Each check has an <a href="/svss">SVSS</a> score from 0 to 10: how much the issue hurts a page's visibility in search and AI answers. Want to see them on a real report? Open the <a href="/demo">live demo</a>, or type your address on the <a href="/">home page</a> for a free audit.</p>
+  </div>
+
+  <nav class="bot-toc sv-toc" aria-label="On this page">
+    {% for g in groups %}<a href="#{{ g.id }}">{{ g.name }}</a>{% endfor %}
+    <a href="#ai">AI search</a>
+  </nav>
+
+  {% for g in groups %}
+  <section class="sv-section" aria-labelledby="{{ g.id }}">
+    <h2 id="{{ g.id }}">{{ g.name }}</h2>
+    <p class="sv-lede">{{ g.what }}</p>
+    <ul class="sv-list seo-list">
+      {% for c in g.checks %}
+      <li class="seo-row">
+        <a class="sv-score mono sv-c is-{{ c.band.slug() }}" href="/svss#{{ c.svss_anchor }}" title="SVSS {{ c.score }}, {{ c.band.label() }}: see how it is scored">{{ c.score }}</a>
+        <span class="seo-text"><b class="sv-name">{{ c.title }}</b><span class="seo-why">{{ c.why }}</span></span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+
+  <section class="sv-section prose" aria-labelledby="ai">
+    <h2 id="ai">AI search checks</h2>
+    <p>Next to the SEO checks, CodoSEO reads what your robots.txt, headers and pages tell ChatGPT, Claude, Perplexity and the other AI crawlers, and whether your pages make sense without JavaScript. The <a href="/ai-bots">AI bot registry</a> lists every crawler it knows, and <a href="/svss">SVSS</a> scores every AI search check alongside the SEO ones.</p>
+  </section>
+</main>
+{% if cloud %}{% include "partials/legal_foot.html" %}{% endif %}
+{% endblock %}

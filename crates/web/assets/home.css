@@ -580,7 +580,7 @@ html { overflow-x: hidden; }
 footer { padding-block: 48px; border-top: 1px solid var(--line); font-size: 14px; color: var(--ink-2); }
 footer .wrap { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 28px; }
 @media (max-width: 900px) { footer .wrap { grid-template-columns: 1fr 1fr; } }
-footer h4 { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 12px; }
+footer h3 { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 12px; }
 footer ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 7px; }
 footer a { text-decoration: none; }
 footer a:hover { text-decoration: underline; }

@@ -23,19 +23,28 @@ const AGENTS: [&str; 6] = [
     "Googlebot",
 ];
 
-/// Paths that are for one visitor or one account, not for search engines.
-const PRIVATE: [&str; 6] = ["/audit/", "/s/", "/login", "/auth/", "/admin", "/go/"];
+/// Paths that are for one visitor or one account, not for search engines. `/login` is not one:
+/// every page links to it, and blocking it only left a blocked page in every crawl.
+const PRIVATE: [&str; 5] = ["/audit/", "/s/", "/auth/", "/admin", "/go/"];
+
+/// How the content may be used, declared per <https://contentsignals.org/>. The AI crawlers,
+/// training ones included, are welcome (see [`AGENTS`]), so every signal is yes.
+const CONTENT_SIGNAL: &str = "search=yes, ai-input=yes, ai-train=yes";
 
 pub fn robots_body(origin: &str) -> String {
     let mut out = String::new();
     for agent in AGENTS {
-        out.push_str(&format!("User-agent: {agent}\nAllow: /\n"));
+        out.push_str(&format!(
+            "User-agent: {agent}\nContent-Signal: {CONTENT_SIGNAL}\nAllow: /\n"
+        ));
         for path in PRIVATE {
             out.push_str(&format!("Disallow: {path}\n"));
         }
         out.push('\n');
     }
     out.push_str(&format!("Sitemap: {origin}/sitemap.xml\n"));
+    // The blog is served apart from the app and keeps its own sitemap of the posts.
+    out.push_str(&format!("Sitemap: {origin}/blog/sitemap.xml\n"));
     out
 }
 
@@ -68,6 +77,7 @@ pub async fn sitemap(State(state): State<AppState>) -> Result<Response, AppError
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
          \x20 <url><loc>{origin}/</loc></url>\n\
          \x20 <url><loc>{origin}/demo</loc></url>\n\
+         \x20 <url><loc>{origin}/Seo</loc></url>\n\
          \x20 <url><loc>{origin}/blog</loc></url>\n\
          \x20 <url><loc>{origin}/bot</loc></url>\n\
          \x20 <url><loc>{origin}/svss</loc></url>\n\

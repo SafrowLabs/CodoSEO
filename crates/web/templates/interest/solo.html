@@ -1,7 +1,8 @@
 {% extends "solo_base.html" %}
 {%- import "partials/mascot.html" as m -%}
 {% block title %}Bigger or JavaScript crawls · CodoSEO{% endblock %}
-{% block head %}{% if card.turnstile_site_key.is_some() %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}{% endblock %}
+{% block robots %}<meta name="robots" content="noindex, follow">{% endblock %}
+{% block head %}<meta name="description" content="Need CodoSEO to crawl more pages or render JavaScript? Tell us what you need and we will email you when bigger and JavaScript crawls are available.">{% if card.turnstile_site_key.is_some() %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}{% endblock %}
 {% block body %}
 <div class="solo-page">
   <div class="itr-wrap">

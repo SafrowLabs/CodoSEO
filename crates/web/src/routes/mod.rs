@@ -41,6 +41,7 @@ pub mod rankorg;
 pub mod rendering;
 pub mod search;
 pub mod seo;
+pub mod seo_checks;
 pub mod ses_hook;
 pub mod settings_alerts;
 pub mod settings_keys;
@@ -96,6 +97,21 @@ pub fn router() -> Router<AppState> {
         .merge(interest::routes())
         .route("/bot", get(bot::page))
         .route("/svss", get(svss::page))
+        .route("/Seo", get(seo_checks::page))
+        .route("/seo", get(seo_checks::other_case))
+        .route("/SEO", get(seo_checks::other_case))
+        .route(
+            seo_checks::LEGACY[0].0,
+            get(|| async { Redirect::permanent(seo_checks::LEGACY[0].1) }),
+        )
+        .route(
+            seo_checks::LEGACY[1].0,
+            get(|| async { Redirect::permanent(seo_checks::LEGACY[1].1) }),
+        )
+        .route(
+            seo_checks::LEGACY[2].0,
+            get(|| async { Redirect::permanent(seo_checks::LEGACY[2].1) }),
+        )
         .route(bot::DIRECTORY_PATH, get(bot::directory))
         .route("/robots.txt", get(seo::robots))
         .route("/llms.txt", get(seo::llms))

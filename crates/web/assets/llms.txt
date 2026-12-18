@@ -88,6 +88,8 @@ Prices exclude taxes. Support is not included (GitHub issues, best effort); paid
 - [Homepage](https://codoseo.com/): free no-signup audit of up to 100 pages
 - [Sign in](https://codoseo.com/login): the hosted web app
 - [Live demo](https://codoseo.com/demo): a sample site audit
+- [SEO checks](https://codoseo.com/Seo): every SEO check CodoSEO runs, and why it matters
+- [SVSS](https://codoseo.com/svss): the 0 to 10 severity score of every check, with the formula
 - [Connect to AI assistants](https://codoseo.com/connect): add the CodoSEO MCP server to Claude and other assistants
 - [AI bot registry](https://codoseo.com/ai-bots): the AI crawlers and agents CodoSEO knows about
 - [Blog](https://codoseo.com/blog)
