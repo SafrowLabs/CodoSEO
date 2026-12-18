@@ -16,6 +16,7 @@ use codoseo_checks::{CHECKS, Thresholds, def};
 use codoseo_core::check::{CheckId, Severity};
 use codoseo_core::output::{LivePhase, LiveProgress, LiveRow, PastCap, StopReason};
 use codoseo_core::plan::{Plan, PlanLimits};
+use codoseo_core::svss::Band;
 use codoseo_geo::Intent;
 use codoseo_geo::findings::{Finding, findings};
 use codoseo_geo::score::{GeoCheck, GeoScore, Status};
@@ -28,7 +29,9 @@ use crate::live_audit::{
     IssueView, PhaseView, RowView, clock, expected_pages, issues, phases, row_view, severity_dot,
 };
 use crate::routes::audit_a11y::{self, A11yExamples, A11yInput, A11ySection};
-use crate::routes::audit_fix::{AiFixInput, FixInput, FixList, FixRow, fix_list, geo_check_label};
+use crate::routes::audit_fix::{
+    AiFixInput, FixInput, FixList, FixRow, band_dot, fix_list, geo_check_label,
+};
 use crate::score_meter::{Line, Meter, dash};
 
 /// Pages listed while the audit runs: the newest.
@@ -162,13 +165,13 @@ fn peek(l: &Limit, fixes: Option<&FixList>) -> Option<Peek> {
         }
         Coverage::Whole => {
             let fixes = fixes?;
-            let mut ranked: Vec<_> = fixes
+            let ranked: Vec<_> = fixes
                 .groups
                 .iter()
                 .flat_map(|g| &g.rows)
                 .filter(|r| r.kind == "seo" && !r.urls.is_empty())
                 .collect();
-            ranked.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+            // Already in the fix list's order: highest SVSS score first.
             let mut rows: Vec<PeekRow> = Vec::new();
             for r in ranked {
                 let (path, url) = &r.urls[0];
@@ -179,7 +182,7 @@ fn peek(l: &Limit, fixes: Option<&FixList>) -> Option<Peek> {
                     path: path.clone(),
                     url: url.clone(),
                     locked: false,
-                    tone: if r.severity == Severity::Critical {
+                    tone: if r.band() <= Band::High {
                         "is-crit"
                     } else {
                         "is-warn"
@@ -665,7 +668,7 @@ impl FreeView {
             score_note: if running {
                 "The SEO meter moves as pages are checked. GEO, Overall and Accessibility come when the pages are done."
             } else {
-                "Points show what a fix gives back to SEO or GEO."
+                "Each fix shows its SVSS severity, from 0 to 10."
             },
             rows: i
                 .rows
@@ -758,29 +761,18 @@ fn meters(
     fix_list: Option<&FixList>,
     facts: &[(&'static str, String)],
 ) -> (Meter, Vec<Meter>) {
-    // The fixes that give back the most points: overall, and those of one kind.
+    // The most severe fixes, overall and of one kind, in the fix list's order, with their
+    // SVSS scores.
     let top = |kind: Option<&str>| -> Vec<Line> {
-        let mut rows: Vec<&FixRow> = fix_list
-            .map(|f| f.groups.iter().flat_map(|g| g.rows.iter()).collect())
-            .unwrap_or_default();
-        rows.retain(|r| kind.is_none_or(|k| r.kind == k));
-        rows.sort_by(|a, b| b.rank.total_cmp(&a.rank));
-        rows.into_iter()
+        fix_list
+            .into_iter()
+            .flat_map(|f| f.groups.iter().flat_map(|g| g.rows.iter()))
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
             .take(3)
-            .map(|r| Line {
-                dot: severity_dot(r.severity),
+            .map(|r: &FixRow| Line {
+                dot: band_dot(r.band()),
                 text: r.title.clone(),
-                pts: match kind {
-                    // Overall points, as the ranking counts them.
-                    None => format!("+{:.1}", r.rank),
-                    // The kind's own points: `+6.1 SEO` without the word.
-                    Some(_) => r
-                        .gain
-                        .as_deref()
-                        .and_then(|g| g.split_whitespace().next())
-                        .unwrap_or_default()
-                        .to_owned(),
-                },
+                pts: format!("{} {}", r.svss, r.band().label()),
                 href: format!("#{}", r.id),
             })
             .collect()
@@ -804,26 +796,22 @@ fn meters(
     };
     let seo_detail = match summary {
         Some(s) => {
-            let count = |sev: Severity| {
+            // The failing SEO checks by SVSS band; Low ones aren't named.
+            let count = |band: Band| {
                 s.counts
                     .iter()
                     .filter_map(|(slug, _)| CheckId::from_slug(slug))
-                    .filter(|&id| def(id).severity == sev)
+                    .filter(|&id| id.is_seo() && def(id).svss.score().band() == band)
                     .count()
             };
-            let (crit, warn) = (count(Severity::Critical), count(Severity::Warning));
-            let mut parts = Vec::new();
-            if crit > 0 {
-                parts.push(format!("{crit} critical"));
-            }
-            if warn > 0 {
-                parts.push(format!(
-                    "{warn} warning{}",
-                    if warn == 1 { "" } else { "s" }
-                ));
-            }
+            let parts: Vec<String> = [Band::Critical, Band::High, Band::Medium]
+                .into_iter()
+                .map(|b| (count(b), b))
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, b)| format!("{n} {}", b.label().to_lowercase()))
+                .collect();
             if parts.is_empty() {
-                "no critical issues".to_owned()
+                "no serious issues".to_owned()
             } else {
                 parts.join(" · ")
             }
@@ -893,7 +881,7 @@ fn meters(
         Meter {
             note: if overall.is_some() {
                 if total > 0 {
-                    "SEO and GEO together. These fixes give back the most points.".to_owned()
+                    "SEO and GEO together. The most severe fixes first, scored 0 to 10.".to_owned()
                 } else {
                     "SEO and GEO together. Nothing to fix on the pages we checked.".to_owned()
                 }

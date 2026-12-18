@@ -1,0 +1,45 @@
+name: SVSS rating
+description: Suggest a different SVSS rating for a check, or a change to the weights or formula.
+title: "SVSS: "
+labels: ["svss"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        SVSS scores how much an issue hurts search visibility, from 0 to 10. The metrics and the formula are in [docs/svss.md](https://github.com/SafrowLabs/CodoSEO/blob/main/docs/svss.md), and every check's score is in [docs/svss-scores.md](https://github.com/SafrowLabs/CodoSEO/blob/main/docs/svss-scores.md).
+  - type: input
+    id: check
+    attributes:
+      label: Check
+      description: The check's ID and title, or "The weights or the formula".
+    validations:
+      required: true
+  - type: input
+    id: current
+    attributes:
+      label: Current vector and score
+      placeholder: SVSS:1.0/IX:B/EV:D/IN:U (score 8.0)
+    validations:
+      required: false
+  - type: input
+    id: proposed
+    attributes:
+      label: Proposed vector or change
+      description: The vector you think is right, or the weight or formula change.
+      placeholder: SVSS:1.0/IX:D/EV:D/IN:U
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: Why
+      description: What the current rating gets wrong, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: Sources
+      description: Documentation from a search engine or AI vendor, a study, or a test you ran. A rating backed by documentation can move to evidence D.
+    validations:
+      required: false

@@ -2607,15 +2607,20 @@ fn score_card(body: &str, key: &str) -> String {
 }
 
 #[tokio::test]
-async fn an_ai_issue_is_ranked_in_the_fix_list_with_its_geo_points() {
+async fn an_ai_issue_is_ranked_in_the_fix_list_by_its_svss_score() {
     let (app, site, cookie, id) = blocked_incident().await;
     let body = audit_body(&app, &site, &cookie).await;
     let row = fix_row(&body, id).expect("the AI issue in the fix list");
     assert!(row.contains(r#"data-kind="ai""#), "{row}");
-    assert!(row.contains(r#"data-sev="critical""#), "{row}");
-    // Not there on the crawl before: new this crawl. It costs GEO points.
+    // Blocked AI search bots: SVSS 7.0, High.
+    assert!(row.contains(r#"data-sev="high""#), "{row}");
+    assert!(
+        row.contains(r#"<b class="fx-score mono">7.0</b>High"#),
+        "{row}"
+    );
+    // Not there on the crawl before: new this crawl. Its title names the GEO points it costs.
     assert!(row.contains("New this crawl"), "{row}");
-    assert!(row.contains(" GEO</span>"), "{row}");
+    assert!(row.contains("GEO points"), "{row}");
     // Mark intended returns to the audit; the fix and its prompt sit behind the "?".
     assert!(
         row.contains(&format!(
@@ -2661,7 +2666,7 @@ async fn accepted_and_snoozed_issues_leave_the_fix_list() {
     let (app, site, cookie, id) = llms_incident().await;
     let body = audit_body(&app, &site, &cookie).await;
     let row = fix_row(&body, id).expect("listed");
-    assert!(row.contains(r#"data-sev="warning""#), "{row}");
+    assert!(row.contains(r#"data-sev="low""#), "{row}");
     // An llms.txt that is unavailable is this incident, not a second "missing" row.
     assert!(!body.contains(r#"id="fx-ai-llms""#), "{body}");
 
@@ -2683,16 +2688,20 @@ async fn accepted_and_snoozed_issues_leave_the_fix_list() {
 }
 
 #[tokio::test]
-async fn a_missing_llms_txt_is_a_notice_in_the_fix_list() {
+async fn a_missing_llms_txt_is_low_in_the_fix_list() {
     let (app, site, cookie) = setup().await;
     app.finished_crawl_with_llms(&site, pages(), (200, OPEN), llms_fetch(404, ""), false)
         .await;
     let body = audit_body(&app, &site, &cookie).await;
     let at = body.find(r#"id="fx-ai-llms""#).expect("the llms.txt row");
     let row = &body[at..at + body[at..].find("Copy fix prompt").unwrap()];
-    assert!(row.contains(r#"data-sev="notice""#), "{row}");
+    assert!(row.contains(r#"data-sev="low""#), "{row}");
+    assert!(
+        row.contains(r#"<b class="fx-score mono">0.8</b>Low"#),
+        "{row}"
+    );
     assert!(row.contains("llms.txt is missing"), "{row}");
-    assert!(row.contains(" GEO</span>"), "{row}");
+    assert!(row.contains("GEO points"), "{row}");
     // The first crawl: nothing is new yet.
     assert!(!body.contains("New this crawl"), "{body}");
 }
@@ -3107,13 +3116,13 @@ async fn content_signals_and_markdown_are_advisory_issues_with_fixes() {
     );
     assert!(body.contains("Advisory"), "{body}");
 
-    // The fix list: both Notices, new this crawl, with their fix and prompt.
+    // The fix list: both Low, new this crawl, with their fix and prompt.
     let audit = audit_body(&app, &site, &cookie).await;
     for i in [&signals, &markdown] {
         let row = fix_row(&audit, i.id).expect("in the fix list");
-        assert!(row.contains(r#"data-sev="notice""#), "{row}");
+        assert!(row.contains(r#"data-sev="low""#), "{row}");
         assert!(row.contains("New this crawl"), "{row}");
-        assert!(row.contains(" GEO</span>"), "{row}");
+        assert!(row.contains("GEO points"), "{row}");
     }
     assert!(
         audit.contains("Content-Signal: search=yes, ai-input=yes, ai-train=no"),

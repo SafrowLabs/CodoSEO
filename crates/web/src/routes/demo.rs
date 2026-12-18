@@ -286,7 +286,7 @@ mod tests {
             .filter(|r| r.kind == "ai")
             .collect();
         assert!(!ai.is_empty());
-        assert!(ai.iter().all(|r| r.gain.is_none() && r.intend.is_none()));
+        assert!(ai.iter().all(|r| r.intend.is_none()));
         assert!(done.bots.is_some());
         assert!(!page.fixes.is_empty());
         assert!(page.fixes.iter().all(|f| !f.remedy.fix.is_empty()));

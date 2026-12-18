@@ -767,20 +767,89 @@
     if (btn) btn.disabled = !ok;
   });
 
+  // ── /svss: the calculator and the checks filter ─
+  // [data-svss-calc] scores the vector its selects make, with the weights it carries (the same
+  // ones the server scores with); it follows SVSS 1.0's formula and CVSS 3.1's round-up.
+  const svssBand = (t) => (t === 0 ? "None" : t < 40 ? "Low" : t < 70 ? "Medium" : t < 90 ? "High" : "Critical");
+  const svssCalc = (form) => {
+    let w;
+    try { w = JSON.parse(form.dataset.weights); } catch { return; }
+    const reach = ["N", "L", "D", "B"], level = ["N", "L", "H"];
+    const idx = { IX: reach, AI: reach, RK: level, CR: level, UX: level, EV: ["D", "O", "P"], IN: ["U", "M", "D"] };
+    const val = (m) => (form.elements[m] ? form.elements[m].value : idx[m][0]);
+    let keep = 1;
+    const parts = [];
+    for (const m of ["IX", "AI", "RK", "CR", "UX"]) {
+      const v = val(m);
+      keep *= 1 - w[m][idx[m].indexOf(v)];
+      if (v !== "N") parts.push(`${m}:${v}`);
+    }
+    parts.push(`EV:${val("EV")}`, `IN:${val("IN")}`);
+    const raw = Math.min(10, 10 * (1 - keep) * w.EV[idx.EV.indexOf(val("EV"))] * w.IN[idx.IN.indexOf(val("IN"))]);
+    const n = Math.round(raw * 100000);
+    const tenths = Math.min(100, n % 10000 === 0 ? n / 10000 : Math.floor(n / 10000) + 1);
+    const band = svssBand(tenths);
+    const score = $("[data-svss-score]", form), label = $("[data-svss-label]", form), vec = $("[data-svss-vector]", form);
+    score.textContent = (tenths / 10).toFixed(1);
+    label.textContent = band;
+    for (const el of [score, label]) el.className = el.className.replace(/\bis-\w+/g, "").trim() + " is-" + band.toLowerCase();
+    // A line break may fall after each "/", never inside a metric.
+    vec.replaceChildren(...["SVSS:1.0", ...parts].flatMap((t, i) => (i ? ["/", document.createElement("wbr"), t] : [t])));
+  };
+  document.addEventListener("change", (e) => {
+    const form = e.target.closest("[data-svss-calc]");
+    if (form) svssCalc(form);
+  });
+  $$("[data-svss-calc]").forEach(svssCalc);
+  // [data-svss-band] and [data-svss-search] narrow the list of checks.
+  const svssFilter = () => {
+    const list = $("[data-svss-list]");
+    if (!list) return;
+    const pressed = $("[data-svss-band][aria-pressed='true']");
+    const band = pressed ? pressed.dataset.svssBand : "all";
+    const q = ($("[data-svss-search]") || { value: "" }).value.trim().toLowerCase();
+    let shown = 0;
+    $$(".sv-row", list).forEach((r) => {
+      const hit = (band === "all" || r.dataset.band === band) && (!q || r.dataset.text.includes(q));
+      r.hidden = !hit;
+      if (hit) shown++;
+    });
+    const none = $("[data-svss-none]", list);
+    if (none) none.hidden = shown > 0;
+  };
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-svss-band]");
+    if (!b) return;
+    $$("[data-svss-band]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    svssFilter();
+  });
+  document.addEventListener("input", (e) => {
+    if (e.target.closest("[data-svss-search]")) svssFilter();
+  });
+  // A link to one check (from an audit's score) opens it.
+  const svssOpen = () => {
+    const id = location.hash.slice(1);
+    const row = id && document.getElementById(id);
+    if (row && row.classList.contains("sv-row")) row.open = true;
+  };
+  svssOpen();
+  window.addEventListener("hashchange", svssOpen);
+
   // ── Site audit: the fix list's filters and page chips ─
-  // [data-fx-filter] shows the rows of one severity or kind; empty groups hide with them.
+  // [data-fx-filter] shows the rows of the SVSS bands or the kind it names (space-separated);
+  // empty groups hide with them.
   // [data-fx-toggle] shows or hides the URL chips it controls.
   document.addEventListener("click", (e) => {
     const f = e.target.closest("[data-fx-filter]");
     if (f) {
       const list = f.closest(".fx");
-      const want = f.dataset.fxFilter;
+      const want = f.dataset.fxFilter.split(" ");
       $$("[data-fx-filter]", list).forEach((b) => b.setAttribute("aria-pressed", String(b === f)));
       let shown = 0;
       $$(".fx-group", list).forEach((g) => {
         let here = 0;
         $$(".fx-row", g).forEach((r) => {
-          const hit = want === "all" || r.dataset.sev === want || r.dataset.kind === want;
+          const hit = want.includes("all") || want.includes(r.dataset.sev) || want.includes(r.dataset.kind);
           r.hidden = !hit;
           if (hit) here++;
         });

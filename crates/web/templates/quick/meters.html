@@ -51,7 +51,7 @@
       {% if o.lines.is_empty() %}
       <p class="qm-empty">Nothing to fix on the pages we checked.</p>
       {% else %}
-      <ol class="qm-lines">{% for l in o.lines %}<li><i class="sdot {{ l.dot }}" aria-hidden="true"></i><a href="{{ l.href }}">{{ l.text }}</a>{% if !l.pts.is_empty() %}<b class="num">{{ l.pts }}</b>{% endif %}</li>{% endfor %}</ol>
+      <ol class="qm-lines">{% for l in o.lines %}<li><i class="sdot {{ l.dot }}" aria-hidden="true"></i><a href="{{ l.href }}">{{ l.text }}</a>{% if !l.pts.is_empty() %}<b class="num {{ l.dot }}">{{ l.pts }}</b>{% endif %}</li>{% endfor %}</ol>
       {% endif %}
       {% if let Some(m) = o.more %}<a class="qm-more" href="{{ m.1 }}">{{ m.0 }} ↓</a>{% endif %}
     </div>
@@ -76,7 +76,7 @@
       </div>
       {% if !m.lines.is_empty() || m.more.is_some() %}
       <div class="qm-foot">
-        <ul class="qm-lines">{% for l in m.lines %}<li><i class="sdot {{ l.dot }}" aria-hidden="true"></i><a href="{{ l.href }}">{{ l.text }}</a>{% if !l.pts.is_empty() %}<b class="num">{{ l.pts }}</b>{% endif %}</li>{% endfor %}</ul>
+        <ul class="qm-lines">{% for l in m.lines %}<li><i class="sdot {{ l.dot }}" aria-hidden="true"></i><a href="{{ l.href }}">{{ l.text }}</a>{% if !l.pts.is_empty() %}<b class="num {{ l.dot }}">{{ l.pts }}</b>{% endif %}</li>{% endfor %}</ul>
         {% if let Some(x) = m.more %}<a class="qm-more" href="{{ x.1 }}">{{ x.0 }} ↓</a>{% endif %}
       </div>
       {% endif %}

@@ -87,10 +87,10 @@
     <aside class="la-rail">
       <section class="card card-pad" aria-label="Issues so far">
         <h2>{% if running %}Issues so far{% else %}Issues found{% endif %}</h2>
-        <p class="muted au-small">Ranked by the points a fix gives back.</p>
+        <p class="muted au-small">Ranked by SVSS severity, from 0 to 10.</p>
         {% if issues.is_empty() %}<p class="la-empty muted">Nothing yet. Issues appear as pages are checked.</p>{% endif %}
         <ul class="la-list">
-          {% for i in issues %}<li><i class="sdot {{ i.dot }}" aria-hidden="true"></i><span class="grow">{{ i.name }} <span class="muted">· {{ i.count }}</span></span><span class="atag t-seo">SEO</span><b class="up num">{{ i.points }}</b></li>{% endfor %}
+          {% for i in issues %}<li><i class="sdot {{ i.dot }}" aria-hidden="true"></i><span class="grow">{{ i.name }} <span class="muted">· {{ i.count }}</span></span><span class="atag t-seo">SEO</span><b class="num la-score">{{ i.points }}</b></li>{% endfor %}
         </ul>
       </section>
       <section class="card card-pad" aria-label="Checked at the end">

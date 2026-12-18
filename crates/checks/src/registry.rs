@@ -1,6 +1,7 @@
 //! Metadata for every check, indexed by `CheckId`.
 
 use codoseo_core::check::{CheckId, Severity};
+use codoseo_core::svss::Vector;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
@@ -43,6 +44,8 @@ pub struct CheckDef {
     pub category: Category,
     pub scope: Scope,
     pub title: &'static str,
+    /// The SVSS base vector: how much this issue hurts search visibility (`docs/svss.md`).
+    pub svss: Vector,
 }
 
 const fn d(
@@ -51,6 +54,7 @@ const fn d(
     category: Category,
     scope: Scope,
     title: &'static str,
+    svss: &str,
 ) -> CheckDef {
     CheckDef {
         id,
@@ -58,6 +62,7 @@ const fn d(
         category,
         scope,
         title,
+        svss: Vector::of(svss),
     }
 }
 
@@ -76,6 +81,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Response,
         Page,
         "Page returns a 4xx error",
+        "IX:B/AI:B/CR:L/UX:H/EV:D/IN:M",
     ),
     d(
         CheckId::Http5xx,
@@ -83,6 +89,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Response,
         Page,
         "Page returns a 5xx error",
+        "IX:B/AI:B/CR:H/UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::FetchFailed,
@@ -90,6 +97,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Response,
         Page,
         "Page could not be fetched",
+        "IX:B/AI:B/CR:H/UX:H/EV:O/IN:U",
     ),
     d(
         CheckId::RedirectLoop,
@@ -97,6 +105,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Response,
         Page,
         "Redirect loop or too many redirects",
+        "IX:B/AI:B/CR:H/UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::Redirected,
@@ -104,6 +113,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Response,
         Page,
         "URL redirects to another URL",
+        "CR:L/UX:L/EV:D/IN:D",
     ),
     d(
         CheckId::RedirectChain,
@@ -111,6 +121,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Response,
         Page,
         "Redirect chain has 2 or more hops",
+        "AI:L/CR:L/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::Noindex,
@@ -118,6 +129,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page is set to noindex",
+        "IX:B/AI:L/EV:D/IN:D",
     ),
     d(
         CheckId::Canonicalised,
@@ -125,6 +137,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page points to a different canonical URL",
+        "IX:D/EV:D/IN:D",
     ),
     d(
         CheckId::CanonicalMissing,
@@ -132,6 +145,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Canonical URL is missing",
+        "IX:L/EV:O/IN:U",
     ),
     d(
         CheckId::BlockedByRobots,
@@ -139,6 +153,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page is blocked by robots.txt",
+        "IX:B/AI:D/CR:H/EV:D/IN:M",
     ),
     d(
         CheckId::CanonicalToNon200,
@@ -146,6 +161,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Site,
         "Canonical URL does not return 200",
+        "IX:D/RK:L/EV:D/IN:U",
     ),
     d(
         CheckId::RobotsBlocksSite,
@@ -153,14 +169,23 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         SiteWide,
         "robots.txt blocks the whole site",
+        "IX:B/AI:B/CR:H/EV:D/IN:U",
     ),
-    d(CheckId::TitleMissing, W, OnPage, Page, "Title is missing"),
+    d(
+        CheckId::TitleMissing,
+        W,
+        OnPage,
+        Page,
+        "Title is missing",
+        "AI:L/RK:H/UX:H/EV:D/IN:U",
+    ),
     d(
         CheckId::TitleTooLong,
         N,
         OnPage,
         Page,
         "Title is over 60 characters",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::TitleTooShort,
@@ -168,6 +193,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Title is under 30 characters",
+        "RK:L/EV:P/IN:U",
     ),
     d(
         CheckId::TitleMultiple,
@@ -175,6 +201,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Page has more than one title",
+        "RK:L/EV:O/IN:U",
     ),
     d(
         CheckId::TitleDuplicate,
@@ -182,6 +209,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Site,
         "Title is used on other pages",
+        "RK:H/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::DescriptionMissing,
@@ -189,6 +217,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Meta description is missing",
+        "AI:L/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::DescriptionTooLong,
@@ -196,6 +225,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Meta description is over 160 characters",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::DescriptionTooShort,
@@ -203,6 +233,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Meta description is under 70 characters",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::DescriptionDuplicate,
@@ -210,14 +241,23 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Site,
         "Meta description is used on other pages",
+        "UX:L/EV:D/IN:U",
     ),
-    d(CheckId::H1Missing, W, OnPage, Page, "H1 heading is missing"),
+    d(
+        CheckId::H1Missing,
+        W,
+        OnPage,
+        Page,
+        "H1 heading is missing",
+        "AI:L/RK:L/EV:O/IN:U",
+    ),
     d(
         CheckId::H1Multiple,
         N,
         OnPage,
         Page,
         "Page has more than one H1",
+        "RK:L/EV:P/IN:D",
     ),
     d(
         CheckId::H1Duplicate,
@@ -225,6 +265,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Site,
         "H1 is used on other pages",
+        "RK:L/EV:P/IN:U",
     ),
     d(
         CheckId::ThinContent,
@@ -232,6 +273,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Content,
         Page,
         "Page has under 200 words",
+        "AI:L/RK:L/EV:P/IN:M",
     ),
     d(
         CheckId::ContentDuplicate,
@@ -239,6 +281,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Content,
         Site,
         "Page content duplicates another page",
+        "IX:D/AI:L/RK:L/CR:L/EV:D/IN:U",
     ),
     d(
         CheckId::ImagesMissingAlt,
@@ -246,6 +289,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Content,
         Page,
         "Images are missing alt text",
+        "AI:L/RK:L/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::LinksToBroken,
@@ -253,6 +297,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Links,
         Site,
         "Page links to a broken URL",
+        "CR:L/UX:H/EV:O/IN:U",
     ),
     d(
         CheckId::LinksToRedirect,
@@ -260,6 +305,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Links,
         Site,
         "Page links to a redirecting URL",
+        "CR:L/EV:O/IN:U",
     ),
     d(
         CheckId::Orphan,
@@ -267,6 +313,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Links,
         Site,
         "Page has no internal links pointing to it",
+        "IX:D/RK:H/CR:H/EV:D/IN:M",
     ),
     d(
         CheckId::NoInternalOutlinks,
@@ -274,6 +321,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Links,
         Page,
         "Page has no internal links out",
+        "CR:L/UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::NofollowInternalLinks,
@@ -281,6 +329,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Links,
         Page,
         "Page has nofollow internal links",
+        "RK:L/CR:L/EV:O/IN:U",
     ),
     d(
         CheckId::DeepPage,
@@ -288,6 +337,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Links,
         Page,
         "Page is more than 3 clicks from the homepage",
+        "RK:L/CR:L/EV:O/IN:M",
     ),
     d(
         CheckId::SitemapNon200,
@@ -295,6 +345,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Sitemap,
         Site,
         "Page is in the sitemap but not 200",
+        "CR:H/EV:D/IN:U",
     ),
     d(
         CheckId::SitemapNoindex,
@@ -302,6 +353,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Sitemap,
         Site,
         "Page is in the sitemap but noindex",
+        "IX:D/CR:L/EV:D/IN:U",
     ),
     d(
         CheckId::SitemapCanonicalised,
@@ -309,6 +361,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Sitemap,
         Site,
         "Page is in the sitemap but canonicalised",
+        "IX:D/CR:L/EV:D/IN:M",
     ),
     d(
         CheckId::NotInSitemap,
@@ -316,6 +369,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Sitemap,
         Site,
         "Indexable page is not in the sitemap",
+        "CR:L/EV:D/IN:M",
     ),
     d(
         CheckId::SitemapMissing,
@@ -323,6 +377,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Sitemap,
         SiteWide,
         "Site has no sitemap",
+        "AI:L/CR:L/EV:D/IN:U",
     ),
     d(
         CheckId::MixedContent,
@@ -330,6 +385,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "HTTPS page loads HTTP resources",
+        "UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::NotHttps,
@@ -337,6 +393,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Page is served over HTTP",
+        "RK:L/UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::SlowResponse,
@@ -344,6 +401,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Response took over 1 second",
+        "RK:L/CR:L/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::OgMissing,
@@ -351,6 +409,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Social,
         Page,
         "Open Graph title or image is missing",
+        "UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::JsonldInvalid,
@@ -358,6 +417,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "JSON-LD does not parse",
+        "UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::HreflangMissingSelf,
@@ -365,6 +425,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Hreflang has no entry for the page itself",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::PolicyAddress,
@@ -372,6 +433,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Policy,
         Page,
         "Page doesn't use the policy's preferred address",
+        "IX:D/RK:L/EV:O/IN:U",
     ),
     d(
         CheckId::PolicyIndexMismatch,
@@ -379,6 +441,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Policy,
         Page,
         "Page is indexed differently from the policy",
+        "IX:B/EV:O/IN:U",
     ),
     d(
         CheckId::PolicyKeepOutPartial,
@@ -386,6 +449,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Policy,
         Page,
         "Kept out by robots.txt only, so search engines can still index it",
+        "IX:L/EV:D/IN:U",
     ),
     d(
         CheckId::PolicyParamCanonical,
@@ -393,6 +457,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Policy,
         Page,
         "URL with an ignored parameter doesn't canonicalise to the clean URL",
+        "IX:D/CR:L/EV:O/IN:U",
     ),
     d(
         CheckId::MustWorkFailed,
@@ -400,6 +465,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Policy,
         Page,
         "Must-work page doesn't answer 200 or isn't indexable",
+        "IX:B/AI:B/CR:L/UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::LinksToBrokenExternal,
@@ -407,6 +473,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Links,
         Site,
         "Page links to a broken page on another site",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::BrokenImages,
@@ -414,6 +481,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Content,
         Site,
         "Page has a broken image",
+        "RK:L/UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::BrokenResources,
@@ -421,6 +489,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Site,
         "Page loads a broken script or stylesheet",
+        "IX:L/UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::HomeVariantBroken,
@@ -428,6 +497,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         SiteWide,
         "An address of the home page doesn't lead to the site",
+        "IX:D/CR:L/UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::HreflangInvalidCode,
@@ -435,6 +505,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Hreflang has an invalid language or region code",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::HreflangToBroken,
@@ -442,6 +513,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Site,
         "Hreflang points to a page that is broken, redirected or not indexable",
+        "IX:D/CR:L/EV:D/IN:U",
     ),
     d(
         CheckId::HreflangNoReturn,
@@ -449,6 +521,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Site,
         "Hreflang target doesn't link back",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::UrlUppercase,
@@ -456,6 +529,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "URL has uppercase letters",
+        "CR:L/EV:P/IN:U",
     ),
     d(
         CheckId::UrlUnderscores,
@@ -463,14 +537,23 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "URL has underscores",
+        "RK:L/EV:D/IN:U",
     ),
-    d(CheckId::UrlSpaces, N, Technical, Page, "URL has spaces"),
+    d(
+        CheckId::UrlSpaces,
+        N,
+        Technical,
+        Page,
+        "URL has spaces",
+        "CR:L/UX:L/EV:O/IN:U",
+    ),
     d(
         CheckId::UrlNonAscii,
         N,
         Technical,
         Page,
         "URL has non-ASCII characters",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::UrlRepeatedSlashes,
@@ -478,6 +561,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "URL has repeated slashes",
+        "CR:L/EV:P/IN:U",
     ),
     d(
         CheckId::UrlRepeatedPath,
@@ -485,6 +569,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "URL repeats part of its path",
+        "CR:H/EV:O/IN:U",
     ),
     d(
         CheckId::UrlTooLong,
@@ -492,6 +577,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "URL is over 115 characters",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::UrlParameters,
@@ -499,6 +585,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Indexable URL has query parameters",
+        "IX:D/CR:L/EV:O/IN:M",
     ),
     d(
         CheckId::UrlInternalSearch,
@@ -506,6 +593,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Internal search results page can be indexed",
+        "IX:D/CR:H/EV:D/IN:U",
     ),
     d(
         CheckId::UrlTrackingParameters,
@@ -513,6 +601,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Internal URL has tracking parameters",
+        "IX:D/CR:L/EV:O/IN:U",
     ),
     d(
         CheckId::HstsMissing,
@@ -520,6 +609,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "HTTPS page has no Strict-Transport-Security header",
+        "EV:P/IN:U",
     ),
     d(
         CheckId::CspMissing,
@@ -527,6 +617,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Page has no Content-Security-Policy",
+        "EV:P/IN:U",
     ),
     d(
         CheckId::ContentTypeOptionsMissing,
@@ -534,6 +625,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Page has no X-Content-Type-Options: nosniff header",
+        "EV:P/IN:U",
     ),
     d(
         CheckId::FrameOptionsMissing,
@@ -541,6 +633,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Page has no X-Frame-Options header",
+        "EV:P/IN:U",
     ),
     d(
         CheckId::ReferrerPolicyMissing,
@@ -548,6 +641,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Page has no Referrer-Policy",
+        "EV:P/IN:U",
     ),
     d(
         CheckId::InsecureForm,
@@ -555,6 +649,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Form sends what is typed into it over plain HTTP",
+        "UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::UnsafeCrossOriginLinks,
@@ -562,6 +657,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Link opens another site in a new tab without noopener",
+        "EV:D/IN:U",
     ),
     d(
         CheckId::ProtocolRelativeUrls,
@@ -569,6 +665,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Technical,
         Page,
         "Page uses protocol-relative addresses (//)",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::TitleTooWide,
@@ -576,6 +673,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Title is over 561 pixels wide",
+        "UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::DescriptionTooWide,
@@ -583,6 +681,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Meta description is over 985 pixels wide",
+        "UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::TitleSameAsH1,
@@ -590,6 +689,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Title is the same as the H1",
+        "RK:L/EV:P/IN:D",
     ),
     d(
         CheckId::DescriptionMultiple,
@@ -597,6 +697,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Page has more than one meta description",
+        "UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::TitleOutsideHead,
@@ -604,6 +705,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Title is outside the page head",
+        "RK:H/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::DescriptionOutsideHead,
@@ -611,6 +713,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Meta description is outside the page head",
+        "UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::H1TooLong,
@@ -618,14 +721,23 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "H1 is over 70 characters",
+        "UX:L/EV:P/IN:U",
     ),
-    d(CheckId::H2Missing, N, OnPage, Page, "H2 heading is missing"),
+    d(
+        CheckId::H2Missing,
+        N,
+        OnPage,
+        Page,
+        "H2 heading is missing",
+        "RK:L/EV:P/IN:M",
+    ),
     d(
         CheckId::H2Duplicate,
         N,
         OnPage,
         Site,
         "Page has the same H2 headings as another page",
+        "RK:L/EV:P/IN:U",
     ),
     d(
         CheckId::H2TooLong,
@@ -633,6 +745,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "H2 is over 70 characters",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::HeadingsOutOfOrder,
@@ -640,6 +753,7 @@ pub static CHECKS: [CheckDef; 137] = [
         OnPage,
         Page,
         "Headings skip a level or come before the H1",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::SchemaTypeUnknown,
@@ -647,6 +761,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Structured data uses a type Schema.org doesn't have",
+        "UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::SchemaPropertyUnknown,
@@ -654,6 +769,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Structured data uses a property its type doesn't have",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::RichResultMissingRequired,
@@ -661,6 +777,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Rich result markup is missing a required property",
+        "UX:H/EV:D/IN:U",
     ),
     d(
         CheckId::RichResultMissingRecommended,
@@ -668,6 +785,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Rich result markup is missing a recommended property",
+        "UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::StructuredDataUnreadable,
@@ -675,6 +793,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Structured data can't be read as written",
+        "AI:L/UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::CanonicalMultiple,
@@ -682,6 +801,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page has more than one canonical tag",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::CanonicalConflicting,
@@ -689,6 +809,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page has canonical tags that point to different URLs",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::CanonicalRelative,
@@ -696,6 +817,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Canonical URL is relative",
+        "IX:L/EV:O/IN:M",
     ),
     d(
         CheckId::CanonicalFragment,
@@ -703,6 +825,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Canonical URL has a # fragment",
+        "IX:D/EV:O/IN:U",
     ),
     d(
         CheckId::CanonicalOutsideHead,
@@ -710,6 +833,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Canonical tag is outside the page head",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::CanonicalHeaderMismatch,
@@ -717,6 +841,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "HTTP header and HTML name different canonicals",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::CanonicalChain,
@@ -724,6 +849,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Site,
         "Canonical points to a page with its own canonical elsewhere",
+        "IX:D/CR:L/EV:O/IN:U",
     ),
     d(
         CheckId::HreflangXDefaultMissing,
@@ -731,6 +857,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Hreflang has no x-default entry",
+        "UX:L/EV:D/IN:M",
     ),
     d(
         CheckId::HreflangDuplicate,
@@ -738,6 +865,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Hreflang lists one language for two URLs",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::HreflangLangMismatch,
@@ -745,6 +873,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Page,
         "Hreflang language differs from the page's html lang",
+        "IX:L/EV:P/IN:M",
     ),
     d(
         CheckId::HreflangReturnCodeMismatch,
@@ -752,6 +881,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Schema,
         Site,
         "Hreflang target uses a different language for itself",
+        "IX:D/EV:O/IN:U",
     ),
     d(
         CheckId::PaginationMultiple,
@@ -759,6 +889,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page has more than one rel next or rel prev",
+        "CR:L/EV:P/IN:U",
     ),
     d(
         CheckId::PaginationToBroken,
@@ -766,6 +897,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Site,
         "Rel next or prev points to a broken or noindex page",
+        "CR:L/EV:P/IN:U",
     ),
     d(
         CheckId::PaginationCanonicalToFirst,
@@ -773,6 +905,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Site,
         "Paginated page is canonicalised to the first page",
+        "IX:D/CR:H/EV:D/IN:U",
     ),
     d(
         CheckId::OgIncomplete,
@@ -780,6 +913,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Social,
         Page,
         "Open Graph url, type or description is missing",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::OgUrlMismatch,
@@ -787,6 +921,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Social,
         Page,
         "Open Graph URL differs from the canonical",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::OgDuplicate,
@@ -794,6 +929,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Social,
         Page,
         "Page repeats an Open Graph tag",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::TwitterCardMissing,
@@ -801,6 +937,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Social,
         Page,
         "X (Twitter) card tag is missing",
+        "UX:L/EV:P/IN:M",
     ),
     d(
         CheckId::TwitterCardInvalid,
@@ -808,6 +945,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Social,
         Page,
         "X (Twitter) card type is not valid",
+        "UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::OgImageInsecure,
@@ -815,6 +953,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Social,
         Page,
         "Open Graph image is relative or not HTTPS",
+        "UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::NofollowPage,
@@ -822,6 +961,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page is set to nofollow",
+        "RK:L/CR:L/EV:D/IN:D",
     ),
     d(
         CheckId::Noarchive,
@@ -829,6 +969,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page is set to noarchive",
+        "AI:D/EV:D/IN:D",
     ),
     d(
         CheckId::Nosnippet,
@@ -836,6 +977,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page is set to nosnippet",
+        "AI:B/UX:H/EV:D/IN:M",
     ),
     d(
         CheckId::MaxSnippetZero,
@@ -843,6 +985,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page is set to max-snippet:0",
+        "AI:B/UX:H/EV:D/IN:M",
     ),
     d(
         CheckId::UnavailableAfterPast,
@@ -850,6 +993,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page's unavailable_after date has passed",
+        "IX:B/EV:D/IN:M",
     ),
     d(
         CheckId::MetaRefresh,
@@ -857,6 +1001,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page reloads itself with a meta refresh",
+        "UX:H/EV:O/IN:M",
     ),
     d(
         CheckId::MetaRefreshRedirect,
@@ -864,6 +1009,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Page redirects with a meta refresh",
+        "IX:L/CR:L/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::RobotsMetaOutsideHead,
@@ -871,6 +1017,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Robots meta tag is outside the page head",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::RobotsConflict,
@@ -878,6 +1025,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Indexability,
         Page,
         "Robots meta tag and X-Robots-Tag header disagree",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::RenderTitleChanged,
@@ -885,6 +1033,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "Title changes once JavaScript runs",
+        "RK:L/EV:O/IN:M",
     ),
     d(
         CheckId::RenderH1Changed,
@@ -892,6 +1041,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "H1 changes once JavaScript runs",
+        "RK:L/EV:P/IN:M",
     ),
     d(
         CheckId::RenderCanonicalChanged,
@@ -899,6 +1049,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "Canonical changes once JavaScript runs",
+        "IX:D/EV:D/IN:U",
     ),
     d(
         CheckId::RenderRobotsChanged,
@@ -906,6 +1057,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "Robots meta tag changes once JavaScript runs",
+        "IX:B/EV:D/IN:M",
     ),
     d(
         CheckId::RenderContentJsOnly,
@@ -913,6 +1065,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "Most of the text appears only after JavaScript runs",
+        "IX:L/AI:D/RK:L/EV:O/IN:U",
     ),
     d(
         CheckId::RenderLinksJsOnly,
@@ -920,6 +1073,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "Internal links appear only after JavaScript runs",
+        "AI:L/CR:H/EV:D/IN:U",
     ),
     d(
         CheckId::RenderEmptyShell,
@@ -927,6 +1081,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "Page is an empty app shell until JavaScript runs",
+        "IX:L/AI:B/RK:L/CR:L/EV:O/IN:U",
     ),
     d(
         CheckId::RenderResourcesBlocked,
@@ -934,6 +1089,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Rendering,
         Page,
         "robots.txt blocks scripts or styles the page needs",
+        "IX:D/RK:L/EV:D/IN:U",
     ),
     d(
         CheckId::NearDuplicate,
@@ -941,6 +1097,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Content,
         Site,
         "Page content is nearly the same as another page",
+        "IX:L/AI:L/RK:L/EV:O/IN:M",
     ),
     d(
         CheckId::A11yLangMissing,
@@ -948,6 +1105,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Page language is not set",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::A11yZoomDisabled,
@@ -955,6 +1113,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Viewport stops visitors from zooming",
+        "UX:L/EV:O/IN:U",
     ),
     d(
         CheckId::A11yFieldUnlabelled,
@@ -962,6 +1121,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Form field has no label",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::A11yLinkUnnamed,
@@ -969,6 +1129,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Link has no text a screen reader can read",
+        "RK:L/UX:L/EV:D/IN:U",
     ),
     d(
         CheckId::A11yButtonUnnamed,
@@ -976,6 +1137,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Button has no text a screen reader can read",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::A11yIframeUntitled,
@@ -983,6 +1145,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Iframe has no title",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::A11yDuplicateIdRef,
@@ -990,6 +1153,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Label or ARIA reference points at a repeated id",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::A11yTabindexPositive,
@@ -997,6 +1161,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "Element has a tabindex above 0",
+        "UX:L/EV:P/IN:U",
     ),
     d(
         CheckId::A11yRoleInvalid,
@@ -1004,6 +1169,7 @@ pub static CHECKS: [CheckDef; 137] = [
         Accessibility,
         Page,
         "ARIA role is not a valid role",
+        "UX:L/EV:P/IN:U",
     ),
 ];
 

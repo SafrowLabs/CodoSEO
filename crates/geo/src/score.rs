@@ -33,6 +33,7 @@
 
 use codoseo_checks::{Scope, def};
 use codoseo_core::check::{CheckId, Severity};
+use codoseo_core::svss::Vector;
 use serde::{Deserialize, Serialize};
 
 use crate::findings::{Finding, FindingKind, evaluated_kinds, findings};
@@ -134,6 +135,50 @@ impl GeoCheck {
             GeoCheck::LlmsTxt => "llms_txt",
             GeoCheck::ContentSignals => "content_signals",
             GeoCheck::MarkdownNegotiation => "markdown_negotiation",
+        }
+    }
+
+    /// The SVSS base vector (`docs/svss.md`). The four checks that read SEO checks take those
+    /// checks' vectors; the sitemap one takes the worse of a missing sitemap and one whose URLs
+    /// don't answer 200.
+    pub fn svss(self) -> Vector {
+        match self {
+            GeoCheck::RobotsUnavailable => Vector::of("IX:B/AI:B/CR:H/EV:D/IN:U"),
+            GeoCheck::BotsBlocked => Vector::of("AI:B/EV:D/IN:U"),
+            GeoCheck::BotsNotBlocked => Vector::of("AI:L/EV:O/IN:U"),
+            GeoCheck::AnswersRestricted => Vector::of("AI:B/UX:L/EV:D/IN:M"),
+            GeoCheck::FetchBlocked => Vector::of("IX:D/AI:B/CR:H/EV:O/IN:U"),
+            GeoCheck::ContentMissing => Vector::of("IX:L/AI:B/EV:O/IN:U"),
+            GeoCheck::JsonldInvalid => def(CheckId::JsonldInvalid).svss,
+            GeoCheck::TitleMissing => def(CheckId::TitleMissing).svss,
+            GeoCheck::DescriptionMissing => def(CheckId::DescriptionMissing).svss,
+            GeoCheck::Sitemap => [CheckId::SitemapMissing, CheckId::SitemapNon200]
+                .map(|id| def(id).svss)
+                .into_iter()
+                .max_by_key(|v| v.score())
+                .expect("two vectors"),
+            GeoCheck::LlmsTxt => Vector::of("AI:L/EV:P/IN:M"),
+            GeoCheck::ContentSignals => Vector::of("AI:L/EV:P/IN:M"),
+            GeoCheck::MarkdownNegotiation => Vector::of("AI:L/EV:P/IN:M"),
+        }
+    }
+
+    /// What failing this check means, as an issue title (the SVSS table lists GEO checks by it).
+    pub fn issue_title(self) -> &'static str {
+        match self {
+            GeoCheck::RobotsUnavailable => "robots.txt cannot be read",
+            GeoCheck::BotsBlocked => "AI search bots the owner wants are blocked",
+            GeoCheck::BotsNotBlocked => "Bots the owner wants kept out still get in",
+            GeoCheck::AnswersRestricted => "Page markup takes pages out of AI answers",
+            GeoCheck::FetchBlocked => "A fetch as an AI bot is blocked, challenged or diverted",
+            GeoCheck::ContentMissing => "Important pages are empty without JavaScript",
+            GeoCheck::JsonldInvalid => "JSON-LD does not parse (as the SEO check)",
+            GeoCheck::TitleMissing => "Title is missing (as the SEO check)",
+            GeoCheck::DescriptionMissing => "Meta description is missing (as the SEO check)",
+            GeoCheck::Sitemap => "No sitemap, or sitemap URLs that don't answer 200",
+            GeoCheck::LlmsTxt => "No llms.txt",
+            GeoCheck::ContentSignals => "No Content-Signal line in robots.txt",
+            GeoCheck::MarkdownNegotiation => "Home page has no Markdown version",
         }
     }
 
