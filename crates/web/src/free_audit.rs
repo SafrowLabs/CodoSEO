@@ -668,7 +668,7 @@ impl FreeView {
             score_note: if running {
                 "The SEO meter moves as pages are checked. GEO, Overall and Accessibility come when the pages are done."
             } else {
-                "Points show what a fix gives back to SEO or GEO."
+                "Each fix shows its SVSS severity, from 0 to 10."
             },
             rows: i
                 .rows
@@ -772,7 +772,7 @@ fn meters(
             .map(|r: &FixRow| Line {
                 dot: band_dot(r.band()),
                 text: r.title.clone(),
-                pts: r.svss.to_string(),
+                pts: format!("{} {}", r.svss, r.band().label()),
                 href: format!("#{}", r.id),
             })
             .collect()
@@ -796,26 +796,22 @@ fn meters(
     };
     let seo_detail = match summary {
         Some(s) => {
-            let count = |sev: Severity| {
+            // The failing SEO checks by SVSS band; Low ones aren't named.
+            let count = |band: Band| {
                 s.counts
                     .iter()
                     .filter_map(|(slug, _)| CheckId::from_slug(slug))
-                    .filter(|&id| def(id).severity == sev)
+                    .filter(|&id| id.is_seo() && def(id).svss.score().band() == band)
                     .count()
             };
-            let (crit, warn) = (count(Severity::Critical), count(Severity::Warning));
-            let mut parts = Vec::new();
-            if crit > 0 {
-                parts.push(format!("{crit} critical"));
-            }
-            if warn > 0 {
-                parts.push(format!(
-                    "{warn} warning{}",
-                    if warn == 1 { "" } else { "s" }
-                ));
-            }
+            let parts: Vec<String> = [Band::Critical, Band::High, Band::Medium]
+                .into_iter()
+                .map(|b| (count(b), b))
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, b)| format!("{n} {}", b.label().to_lowercase()))
+                .collect();
             if parts.is_empty() {
-                "no critical issues".to_owned()
+                "no serious issues".to_owned()
             } else {
                 parts.join(" · ")
             }
@@ -885,7 +881,7 @@ fn meters(
         Meter {
             note: if overall.is_some() {
                 if total > 0 {
-                    "SEO and GEO together. These fixes give back the most points.".to_owned()
+                    "SEO and GEO together. The most severe fixes first, scored 0 to 10.".to_owned()
                 } else {
                     "SEO and GEO together. Nothing to fix on the pages we checked.".to_owned()
                 }

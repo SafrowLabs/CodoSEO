@@ -975,18 +975,26 @@ fn outcome_words(outcome: &str, status: Option<u16>) -> String {
 }
 
 pub(crate) fn issues(counts: &[(CheckId, u32)], pages: u32) -> Vec<IssueView> {
+    // Highest SVSS score first, as in the fix list; the points back break ties.
     let mut gains = points_regained(counts, pages.max(1));
-    gains.sort_by(|a, b| b.1.total_cmp(&a.1));
+    gains.sort_by(|a, b| {
+        def(b.0)
+            .svss
+            .score()
+            .cmp(&def(a.0).svss.score())
+            .then(b.1.total_cmp(&a.1))
+    });
     gains
         .into_iter()
         .take(ISSUES_SHOWN)
-        .filter_map(|(id, pts)| {
+        .filter_map(|(id, _)| {
             let n = counts.iter().find(|c| c.0 == id)?.1;
+            let score = def(id).svss.score();
             Some(IssueView {
-                dot: severity_dot(def(id).severity),
+                dot: crate::routes::audit_fix::band_dot(score.band()),
                 name: def(id).title,
                 count: fmt::pages(n),
-                points: format!("+{pts:.1}"),
+                points: format!("{score} {}", score.band().label()),
             })
         })
         .collect()

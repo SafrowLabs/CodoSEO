@@ -309,6 +309,15 @@
 .qm-lines a { flex: 1 1 auto; min-width: 0; color: var(--ink-2); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qm-lines a:hover { text-decoration: underline; }
 .qm-lines b { flex: none; font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--ok); }
+/* An SVSS score takes its band's color: `7.0 High`. */
+.qm-lines b.is-critical { color: var(--err); }
+.qm-lines b.is-high { color: var(--orange); }
+.qm-lines b.is-medium { color: var(--warn); }
+.qm-lines b.is-low, .qm-lines b.is-none { color: var(--muted); }
+.qm-lead .qm-lines b.is-critical { color: #f07a66; }
+.qm-lead .qm-lines b.is-high { color: #f8a05a; }
+.qm-lead .qm-lines b.is-medium { color: #f5bd4f; }
+.qm-lead .qm-lines b.is-low, .qm-lead .qm-lines b.is-none { color: #a9b5af; }
 .qm-more { align-self: flex-start; font-size: 13px; font-weight: 600; color: var(--ink); text-underline-offset: 3px; }
 /* The pages card: a light card with the count, the bar and the sign-in row. */
 .q-cover { display: flex; flex-direction: column; gap: 18px; margin: 0; padding: 24px; border-radius: var(--r-lg); background: var(--accent-soft); border: 1px solid color-mix(in oklab, var(--accent) 45%, var(--line)); }
