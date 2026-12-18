@@ -205,6 +205,13 @@ instructions. User agent values are optional for a signed bot; CodoSEObot's are 
 follows robots.txt and `Crawl-delay`, keeps a reasonable request rate, and does what its public
 documentation says.
 
+The hosted CodoSEObot (`Signature-Agent: "https://codoseo.com"`) is verified: it is listed in
+[Cloudflare Radar's bots directory](https://radar.cloudflare.com/bots/directory/codoseobot).
+The landing page and the `/bot` page show a "Verified bot on Cloudflare" badge linking there, but
+only on a deployment whose signing origin is `https://codoseo.com` and that keeps CodoSEObot's
+name (no `CRAWLER_USER_AGENT`). A self-hosted or licensed copy signs under its own origin, so it
+never shows the badge; it needs its own registration.
+
 ## Behaviour change: the user agent (December 2026)
 
 In the same release the default user agent changed from `CodoSEObot/0.1 (+https://codoseo.com/bot)`

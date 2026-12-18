@@ -444,3 +444,12 @@
 .q-reach .gr-legend { padding-top: 0; }
 .q-reach-score { min-width: 200px; display: flex; flex-direction: column; }
 .q-reach .gr-svg { max-width: 920px; margin: 0 auto; }
+
+/* "Verified bot on Cloudflare" badge (partials/cf_verified.html): 40 px tall, like a directory badge. */
+a.cf-verified { display: inline-flex; align-items: center; gap: 9px; height: 40px; padding: 0 14px 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); text-decoration: none; line-height: 1.1; white-space: nowrap; }
+a.cf-verified:hover { border-color: #F38020; }
+.cf-verified .cf-logo { width: 30px; height: 30px; flex: none; fill: #F38020; }
+.cf-verified .cf-text { display: flex; flex-direction: column; }
+.cf-verified .cf-k { font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.cf-verified .cf-v { font-size: 15px; font-weight: 700; letter-spacing: -.01em; }
+.bot-verified { margin: 4px 0 18px; }

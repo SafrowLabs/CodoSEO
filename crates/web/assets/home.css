@@ -618,3 +618,11 @@ p.err::before { content: '!'; flex: none; width: 16px; height: 16px; border-radi
 .ghost { font-size: 14px; color: var(--h-fg-2); padding: 0 10px; text-decoration: none; }
 .ghost:hover { color: var(--h-fg); }
 @media (max-width: 600px) { .ghost { display: none; } }
+
+/* "Verified bot on Cloudflare" badge (partials/cf_verified.html): 40 px tall, like a directory badge. */
+a.cf-verified { display: inline-flex; align-items: center; gap: 9px; height: 40px; padding: 0 14px 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); text-decoration: none; line-height: 1.1; white-space: nowrap; }
+a.cf-verified:hover { border-color: #F38020; }
+.cf-verified .cf-logo { width: 30px; height: 30px; flex: none; fill: #F38020; }
+.cf-verified .cf-text { display: flex; flex-direction: column; }
+.cf-verified .cf-k { font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.cf-verified .cf-v { font-size: 15px; font-weight: 700; letter-spacing: -.01em; }

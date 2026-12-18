@@ -550,7 +550,7 @@ The hosted service crawls as CodoSEObot: `Mozilla/5.0 (compatible; CodoSEObot/1.
 - Caps HTML bodies at 5 MB and does not download non-HTML resources
 - Writes crawl progress to stderr, only when stderr is a terminal
 
-The hosted service also signs every CodoSEObot request with [Web Bot Auth](docs/web-bot-auth.md) so sites can verify them; the CLI and self-hosted servers send their own names and never sign as CodoSEObot.
+The hosted service also signs every CodoSEObot request with [Web Bot Auth](docs/web-bot-auth.md) so sites can verify them; the CLI and self-hosted servers send their own names and never sign as CodoSEObot. Cloudflare lists the hosted CodoSEObot as a [verified bot](https://radar.cloudflare.com/bots/directory/codoseobot), so sites behind Cloudflare can recognise it.
 
 ---
 

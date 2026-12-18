@@ -45,6 +45,8 @@ pub struct BotPage {
     pub max_retry_after: u64,
     pub base: String,
     pub umami: Option<UmamiConfig>,
+    /// CodoSEObot is listed as a verified bot in Cloudflare Radar on this deployment.
+    pub cloudflare_verified: bool,
 }
 
 pub async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
@@ -69,6 +71,7 @@ pub async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
         max_retry_after: MAX_RETRY_AFTER.as_secs(),
         base: state.config.origin(),
         umami: state.config.umami.clone(),
+        cloudflare_verified: state.config.cloudflare_verified_bot(),
     })?
     .into_response())
 }
