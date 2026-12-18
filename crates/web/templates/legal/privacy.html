@@ -1,11 +1,11 @@
 {% extends "solo_base.html" %}
 {%- import "partials/mascot.html" as m -%}
 {%- import "partials/seo.html" as seo -%}
-{% block title %}Privacy Policy — CodoSEO{% endblock %}
+{% block title %}CodoSEO Privacy Policy: what we collect and why{% endblock %}
 {% block robots %}<meta name="robots" content="index, follow">{% endblock %}
 {% block head %}
-<meta name="description" content="What the hosted CodoSEO service collects, why, who processes it, how long it is kept, which cookies it sets, and how to see, correct, export or delete your data.">
-{% call seo::social(base, "/privacy", "Privacy Policy — CodoSEO", "What the hosted CodoSEO service collects, how long it keeps it, and your rights.") %}{% endcall %}
+<meta name="description" content="What the CodoSEO service collects, why, who processes it, how long it is kept, which cookies it sets, and how to see, correct, export or delete your data.">
+{% call seo::social(base, "/privacy", "CodoSEO Privacy Policy: what we collect and why", "What the hosted CodoSEO service collects, how long it keeps it, and your rights.") %}{% endcall %}
 <link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
 {% include "partials/analytics.html" %}
 {% endblock %}

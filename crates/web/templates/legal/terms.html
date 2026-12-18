@@ -1,11 +1,11 @@
 {% extends "solo_base.html" %}
 {%- import "partials/mascot.html" as m -%}
 {%- import "partials/seo.html" as seo -%}
-{% block title %}Terms of Service — CodoSEO{% endblock %}
+{% block title %}CodoSEO Terms of Service: plans, use and payments{% endblock %}
 {% block robots %}<meta name="robots" content="index, follow">{% endblock %}
 {% block head %}
-<meta name="description" content="The terms for using the hosted CodoSEO service at codoseo.com: accounts, plans, acceptable use, crawling only the sites you may monitor, payments and liability.">
-{% call seo::social(base, "/terms", "Terms of Service — CodoSEO", "The terms for using the hosted CodoSEO service at codoseo.com.") %}{% endcall %}
+<meta name="description" content="The terms for the hosted CodoSEO service at codoseo.com: accounts, plans, acceptable use, crawling only sites you may monitor, payments and liability.">
+{% call seo::social(base, "/terms", "CodoSEO Terms of Service: plans, use and payments", "The terms for using the hosted CodoSEO service at codoseo.com.") %}{% endcall %}
 <link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
 {% include "partials/analytics.html" %}
 {% endblock %}

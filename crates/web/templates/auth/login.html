@@ -1,7 +1,8 @@
 {% extends "solo_base.html" %}
 {%- import "partials/mascot.html" as m -%}
-{% block title %}Sign in — CodoSEO{% endblock %}
-{% block head %}{% if card.turnstile_site_key.is_some() %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}{% endblock %}
+{% block title %}Sign in to CodoSEO: SEO and AI visibility monitoring{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow">{% endblock %}
+{% block head %}<meta name="description" content="Sign in to CodoSEO with a magic link by email, no password needed, to see your sites, crawls, alerts and the fixes to forward.">{% if card.turnstile_site_key.is_some() %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}{% endblock %}
 {% block body %}
 <div class="auth">
   <div class="auth-side">

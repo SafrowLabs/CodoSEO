@@ -1,11 +1,11 @@
 {% extends "solo_base.html" %}
 {%- import "partials/mascot.html" as m -%}
 {%- import "partials/seo.html" as seo -%}
-{% block title %}Refund Policy — CodoSEO{% endblock %}
+{% block title %}CodoSEO Refund Policy: cancelling and refunds{% endblock %}
 {% block robots %}<meta name="robots" content="index, follow">{% endblock %}
 {% block head %}
 <meta name="description" content="Cancel a CodoSEO plan any time, and get a full refund if you ask within 7 days of your first payment. How cancelling and refunds work.">
-{% call seo::social(base, "/refunds", "Refund Policy — CodoSEO", "Cancel any time, and get a full refund within 7 days of your first payment.") %}{% endcall %}
+{% call seo::social(base, "/refunds", "CodoSEO Refund Policy: cancelling and refunds", "Cancel any time, and get a full refund within 7 days of your first payment.") %}{% endcall %}
 <link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
 {% include "partials/analytics.html" %}
 {% endblock %}

@@ -1115,7 +1115,6 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
     for rule in [
         "Disallow: /audit/",
         "Disallow: /s/",
-        "Disallow: /login",
         "Disallow: /auth/",
         "Disallow: /admin",
         "Disallow: /go/",
@@ -1123,6 +1122,8 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
         assert!(res.body.contains(rule), "{rule}: {}", res.body);
     }
     assert!(!res.body.contains("Disallow: /bot"));
+    // Every page links to the sign-in page, so it stays crawlable.
+    assert!(!res.body.contains("Disallow: /login"), "{}", res.body);
     // A bot with its own group ignores `*`, so the private paths are in every group.
     for agent in ["GPTBot", "ClaudeBot", "Googlebot"] {
         let group = res
@@ -1131,13 +1132,19 @@ async fn the_bot_page_robots_and_llms_txt_are_served_in_the_cloud() {
             .find(|g| g.starts_with(&format!("User-agent: {agent}")))
             .unwrap_or_else(|| panic!("{agent}"));
         assert!(
-            group.contains("Disallow: /audit/") && group.contains("Disallow: /s/"),
+            group.contains("Disallow: /audit/")
+                && group.contains("Disallow: /s/")
+                && group.contains("Content-Signal: search=yes, ai-input=yes, ai-train=yes"),
             "{agent}: {group}"
         );
     }
     assert!(
         res.body
             .contains("Sitemap: https://codoseo.com/sitemap.xml")
+    );
+    assert!(
+        res.body
+            .contains("Sitemap: https://codoseo.com/blog/sitemap.xml")
     );
 
     let res = app.get("/llms.txt", None).await;

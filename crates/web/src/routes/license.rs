@@ -179,12 +179,14 @@ pub fn product_json_ld(base: &str) -> Value {
         "name": "CodoSEO Commercial Licence",
         "description": "A white-label licence to run CodoSEO, the open-source SEO crawler and monitoring app, as your own branded SaaS and keep your changes private. One-time payment, one brand, 12 months of updates.",
         "url": format!("{base}/license"),
+        "image": format!("{base}/og.png"),
         "brand": {"@type": "Brand", "name": "CodoSEO"},
         "offers": TIERS.iter().map(|t| json!({
             "@type": "Offer",
             "name": format!("{} ({} Service Revenue a year)", t.name, t.cap),
             "price": t.price_usd.to_string(),
             "priceCurrency": "USD",
+            "availability": "https://schema.org/InStock",
             "url": format!("{base}/license"),
         })).collect::<Vec<_>>(),
     })

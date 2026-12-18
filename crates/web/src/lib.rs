@@ -34,7 +34,7 @@ pub mod unsubscribe;
 use std::net::SocketAddr;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
@@ -69,7 +69,10 @@ pub fn app(state: AppState) -> Router {
             auth::origin::check_origin,
         ))
         .layer(middleware::from_fn(error::error_pages))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .with_state(state)
 }
 
@@ -101,9 +104,25 @@ pub async fn serve(
 
 /// Headers every response gets: no framing, no MIME sniffing, a strict referrer policy, and
 /// no caching of signed-in HTML.
-async fn security_headers(req: Request, next: Next) -> Response {
+async fn security_headers(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    // Browsers only honour HSTS over HTTPS; an instance served over plain HTTP sends none, so a
+    // self-hoster who adds HTTPS later isn't pinned to it by accident.
+    if state.config.origin().starts_with("https://") {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
+    // A policy that limits what can never be needed (plugins, a moved <base>, being framed, as
+    // X-Frame-Options says) without restricting scripts, styles or images, so no page breaks.
+    if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("object-src 'none'; base-uri 'self'; frame-ancestors 'none'"),
+        );
+    }
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
