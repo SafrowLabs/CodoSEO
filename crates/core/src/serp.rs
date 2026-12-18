@@ -5,10 +5,9 @@
 //! Arial's advance widths (2048 units per em), grouped by width, with a sensible default for
 //! characters outside the table.
 
-/// Where Google cuts a title on desktop. 561 px is Screaming Frog's default, so the two tools
-/// flag the same titles.
+/// Where Google cuts a title on desktop, in pixels.
 pub const TITLE_LIMIT_PX: u32 = 561;
-/// Where Google cuts a description on desktop (about two lines); Screaming Frog's default.
+/// Where Google cuts a description on desktop (about two lines), in pixels.
 pub const DESCRIPTION_LIMIT_PX: u32 = 985;
 
 const UNITS_PER_EM: u64 = 2048;
