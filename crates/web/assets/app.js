@@ -768,19 +768,20 @@
   });
 
   // ── Site audit: the fix list's filters and page chips ─
-  // [data-fx-filter] shows the rows of one severity or kind; empty groups hide with them.
+  // [data-fx-filter] shows the rows of the SVSS bands or the kind it names (space-separated);
+  // empty groups hide with them.
   // [data-fx-toggle] shows or hides the URL chips it controls.
   document.addEventListener("click", (e) => {
     const f = e.target.closest("[data-fx-filter]");
     if (f) {
       const list = f.closest(".fx");
-      const want = f.dataset.fxFilter;
+      const want = f.dataset.fxFilter.split(" ");
       $$("[data-fx-filter]", list).forEach((b) => b.setAttribute("aria-pressed", String(b === f)));
       let shown = 0;
       $$(".fx-group", list).forEach((g) => {
         let here = 0;
         $$(".fx-row", g).forEach((r) => {
-          const hit = want === "all" || r.dataset.sev === want || r.dataset.kind === want;
+          const hit = want.includes("all") || want.includes(r.dataset.sev) || want.includes(r.dataset.kind);
           r.hidden = !hit;
           if (hit) here++;
         });

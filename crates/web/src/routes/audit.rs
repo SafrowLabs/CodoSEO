@@ -18,12 +18,13 @@ use axum::extract::{Path, Query, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use codoseo_checks::{CHECKS, Category, Scope, def};
-use codoseo_core::check::{CheckId, Severity};
+use codoseo_core::check::CheckId;
 use codoseo_core::crawl::CrawlLimits;
 use codoseo_core::output::StopReason;
 use codoseo_core::plan::{Plan, PlanLimits};
 use codoseo_core::report::CrawlSummary;
 use codoseo_core::structured::Feature;
+use codoseo_core::svss::Band;
 use codoseo_geo::Intent;
 use codoseo_geo::report::AccessReport;
 use codoseo_store::crawls::{self, Crawl, CrawlStatus, LiveFilter, StoredSummary};
@@ -1134,14 +1135,11 @@ fn cards(k: CardInput<'_>) -> Vec<ScoreCard> {
         }
     } else {
         let mut change = Vec::new();
-        for (sev, name, class) in [
-            (Severity::Critical, "critical", "c-err"),
-            (Severity::Warning, "warning", ""),
-            (Severity::Notice, "notice", ""),
-        ] {
-            let n = fixes.count(sev);
+        for band in Band::ALL {
+            let n = fixes.count(band);
             if n > 0 {
-                change.push(part(format!("{n} {name}"), class));
+                let class = if band == Band::Critical { "c-err" } else { "" };
+                change.push(part(format!("{n} {}", band.label().to_lowercase()), class));
             }
         }
         ScoreCard {
@@ -1155,7 +1153,7 @@ fn cards(k: CardInput<'_>) -> Vec<ScoreCard> {
             detail: vec![part("See the fix list ↓", "c-link")],
             dots: Vec::new(),
             href: Some("#fix".to_owned()),
-            tone: if fixes.critical > 0 {
+            tone: if fixes.urgent > 0 {
                 "is-err"
             } else {
                 "is-warn"
@@ -1440,7 +1438,7 @@ mod tests {
         assert_eq!(card(&d, "a11y").value, "—");
         assert!(d.a11y.is_none());
         assert_eq!(text(&card(&d, "seo").change), "First crawl");
-        assert_eq!(text(&card(&d, "issues").change), "1 critical");
+        assert_eq!(text(&card(&d, "issues").change), "1 medium");
         assert!(d.trend.waiting.is_some(), "one crawl: no chart");
         assert!(d.bots.is_none());
 
@@ -1486,7 +1484,7 @@ mod tests {
         assert_eq!(section.rows.len(), 2);
         // The fix list and the issue count are SEO and AI only.
         assert_eq!(d.fixes.total, 1);
-        assert_eq!(text(&card(&d, "issues").change), "1 critical");
+        assert_eq!(text(&card(&d, "issues").change), "1 medium");
         assert!(d.areas.iter().all(|b| b.label != "Accessibility"));
     }
 

@@ -534,7 +534,7 @@ The action installs the release binary (checksum verified), annotates the run an
 
 ### Health score
 
-The score is 0–100 and reads only the SEO checks: the 115 standard ones and the site policy checks the policy turns on (never the accessibility checks, which have a [score of their own](docs/scores.md#accessibility)). Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list ranks failing checks by the points fixing each one alone would give back, from the same formula (`codoseo_checks::points_regained`), side by side with the AI access issues and the GEO points they cost ([docs/scores.md](docs/scores.md)).
+The score is 0–100 and reads only the SEO checks: the 115 standard ones and the site policy checks the policy turns on (never the accessibility checks, which have a [score of their own](docs/scores.md#accessibility)). Each check carries a weight proportional to its severity (critical > warning > notice) and the fraction of affected pages. A site where every page fails every check scores 0; a site with no failures scores 100. The site audit's **Fix these, in order** list puts failing SEO checks and AI access issues in one list, ranked by severity on the open [SVSS](docs/svss.md) scale: a 0-10 score per issue, like CVSS for security bugs, shown as `9.8 Critical` (every check's score is in [docs/svss-scores.md](docs/svss-scores.md)). Issues with the same score are ordered by the health score points fixing each one alone would give back (`codoseo_checks::points_regained`).
 
 ---
 

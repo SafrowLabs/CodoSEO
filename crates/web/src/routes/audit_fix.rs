@@ -1,6 +1,6 @@
 //! The site audit's "Fix these, in order" list: one ranked list of the SEO checks that fail and
-//! the open AI access issues, grouped Critical, Warning, Notice, each with the points fixing it
-//! gives back, whether it is new since the previous crawl, the fix and a coding-agent prompt.
+//! the open AI access issues, grouped and ranked by SVSS score (`docs/svss.md`), each with
+//! whether it is new since the previous crawl, the fix and a coding-agent prompt.
 //! Its footer says which blocks the owner marked as intended (they cost nothing), what the
 //! crawl fixed since the previous one, and what passes.
 //!
@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use codoseo_checks::{Scope, Thresholds, def, points_regained, title_for};
 use codoseo_core::check::{CheckId, Severity};
+use codoseo_core::svss::{Band, Score, Vector};
 use codoseo_geo::findings::{Evidence, FindingKind};
 use codoseo_geo::llms::LlmsState;
 use codoseo_geo::remedy::{agent_prompt, copy_fix};
@@ -39,11 +40,11 @@ pub struct FixRow {
     pub fresh: bool,
     pub title: String,
     pub evidence: Vec<Seg>,
-    /// `+6.1 SEO`; `None` when the score that would move is unknown.
-    pub gain: Option<String>,
-    /// What the gain means, for its title.
-    pub gain_tip: String,
-    /// Overall points the fix gives back, for the ranking.
+    /// The issue's SVSS base score (`docs/svss.md`), which the row shows and ranks by.
+    pub svss: Score,
+    /// The vector, and the health score points the fix gives back, for the score's title.
+    pub svss_tip: String,
+    /// Overall points the fix gives back, to rank rows with the same score.
     pub rank: f64,
     /// "Mark intended": the form's action and the question it confirms with.
     pub intend: Option<(String, String)>,
@@ -63,12 +64,8 @@ pub struct FixRow {
 }
 
 impl FixRow {
-    pub fn severity_slug(&self) -> &'static str {
-        severity_slug(self.severity)
-    }
-
-    pub fn severity_label(&self) -> &'static str {
-        severity_label(self.severity)
+    pub fn band(&self) -> Band {
+        self.svss.band()
     }
 
     pub fn kind_label(&self) -> &'static str {
@@ -92,27 +89,28 @@ pub fn severity_label(s: Severity) -> &'static str {
     }
 }
 
-/// One severity's rows under its sticky header.
+/// One SVSS band's rows under its sticky header.
 pub struct FixGroup {
-    pub severity: Severity,
+    pub band: Band,
     pub hint: &'static str,
     pub rows: Vec<FixRow>,
 }
 
 impl FixGroup {
     pub fn slug(&self) -> &'static str {
-        severity_slug(self.severity)
+        self.band.slug()
     }
 
     pub fn label(&self) -> &'static str {
-        severity_label(self.severity)
+        self.band.label()
     }
 }
 
 pub struct FixList {
     pub groups: Vec<FixGroup>,
     pub total: usize,
-    pub critical: usize,
+    /// Rows scored Critical or High, for the "Critical & High" filter.
+    pub urgent: usize,
     pub seo: usize,
     pub ai: usize,
     /// Bots blocked as the owner intended: not counted.
@@ -132,10 +130,10 @@ impl FixList {
         self.total == 0
     }
 
-    pub fn count(&self, s: Severity) -> usize {
+    pub fn count(&self, b: Band) -> usize {
         self.groups
             .iter()
-            .filter(|g| g.severity == s)
+            .filter(|g| g.band == b)
             .map(|g| g.rows.len())
             .sum()
     }
@@ -288,18 +286,37 @@ pub fn geo_check_of(kind: FindingKind) -> GeoCheck {
     }
 }
 
-/// `+6.1 SEO`, with what it means; `(None, "")` for a gain too small to show.
-fn gain(points: f64, score: &str, weight: f64) -> (Option<String>, String) {
-    if points < 0.05 {
-        return (None, String::new());
+/// The score's title: the band, the vector, and the health score points fixing it gives back
+/// when they are known and big enough to name.
+fn svss_tip(v: Vector, points: Option<f64>, score: &str) -> String {
+    let s = v.score();
+    let mut tip = format!("SVSS {s} {}: {v}", s.band().label());
+    if let Some(p) = points.filter(|p| *p >= 0.05) {
+        tip.push_str(&format!(". Fixing it gives back {p:.1} {score} points"));
     }
-    (
-        Some(format!("+{points:.1} {score}")),
-        format!(
-            "Fixing this gives back {points:.1} {score} points ({:.1} overall)",
-            points * weight
-        ),
-    )
+    tip
+}
+
+/// The `.sdot` class of a band.
+pub fn band_dot(b: Band) -> &'static str {
+    match b {
+        Band::Critical => "is-critical",
+        Band::High => "is-high",
+        Band::Medium => "is-medium",
+        Band::Low => "is-low",
+        Band::None => "is-none",
+    }
+}
+
+/// What a band's header says under its name.
+pub fn band_hint(b: Band) -> &'static str {
+    match b {
+        Band::Critical => "Fix these first. They keep pages out of search or AI answers.",
+        Band::High => "Costing you rankings, traffic or AI visibility.",
+        Band::Medium => "Worth fixing soon.",
+        Band::Low => "Small wins when you have time.",
+        Band::None => "No effect on search visibility.",
+    }
 }
 
 pub fn fix_list(input: FixInput<'_>) -> FixList {
@@ -344,7 +361,6 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
             } else {
                 format!("On {} of {}. {why}", fmt::thousands(n), fmt::pages(pages))
             };
-            let (gain, gain_tip) = gain(points, "SEO", SEO_WEIGHT);
             let urls: Vec<(String, String)> = if id == CheckId::HomeVariantBroken {
                 // Not pages of the crawl: the addresses themselves, with what each answered.
                 s.report_summary
@@ -377,8 +393,8 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 fresh: has_previous && diff.new_seo.contains(&id),
                 title: title.into_owned(),
                 evidence: summary_segments(&evidence),
-                gain,
-                gain_tip,
+                svss: d.svss.score(),
+                svss_tip: svss_tip(d.svss, Some(points), "SEO"),
                 rank: points * SEO_WEIGHT,
                 intend: None,
                 fix: fix.to_owned(),
@@ -435,10 +451,6 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 .count()
                 .max(1);
             let points = points_of(check).map(|p| p / sharing as f64);
-            let (gain, gain_tip) = match points {
-                Some(p) => gain(p, "GEO", GEO_WEIGHT),
-                None => (None, String::new()),
-            };
             let f = ai_incident::fix(ai.origin, Some(ai.report), i, &ev);
             let urls: Vec<(String, String)> = ai_incident::affected_urls(&ev)
                 .into_iter()
@@ -462,8 +474,8 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 fresh,
                 title: i.title.clone(),
                 evidence: summary_segments(&i.summary),
-                gain,
-                gain_tip,
+                svss: check.svss().score(),
+                svss_tip: svss_tip(check.svss(), points, "GEO"),
                 rank: points.unwrap_or(0.0) * GEO_WEIGHT,
                 intend: (!input.demo)
                     .then(|| intended_change(i.kind, &i.subject, &ev))
@@ -499,10 +511,6 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
             )
         });
         if missing && !llms_incident {
-            let (gain, gain_tip) = match points_of(GeoCheck::LlmsTxt) {
-                Some(p) => gain(p, "GEO", GEO_WEIGHT),
-                None => (None, String::new()),
-            };
             let rank = points_of(GeoCheck::LlmsTxt).unwrap_or(0.0) * GEO_WEIGHT;
             let llms_url = format!("{}/llms.txt", ai.origin.trim_end_matches('/'));
             let fix = format!(
@@ -524,8 +532,12 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                     0,
                 ),
                 evidence: summary_segments(&evidence),
-                gain,
-                gain_tip,
+                svss: GeoCheck::LlmsTxt.svss().score(),
+                svss_tip: svss_tip(
+                    GeoCheck::LlmsTxt.svss(),
+                    points_of(GeoCheck::LlmsTxt),
+                    "GEO",
+                ),
                 rank,
                 intend: None,
                 fix,
@@ -547,7 +559,6 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
             let title = geo_check_label(c.check);
             let evidence = "This check fails. It costs you in AI answers.";
             let fix = "Audit the site again to get the exact change for this check.";
-            let (gain, gain_tip) = gain(c.points_regained, "GEO", GEO_WEIGHT);
             rows.push(FixRow {
                 id: format!("fx-ai-{}", rows.len()),
                 severity: c.severity.unwrap_or(Severity::Warning),
@@ -555,8 +566,8 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
                 fresh: false,
                 title: title.to_owned(),
                 evidence: summary_segments(evidence),
-                gain,
-                gain_tip,
+                svss: c.check.svss().score(),
+                svss_tip: svss_tip(c.check.svss(), Some(c.points_regained), "GEO"),
                 rank: c.points_regained * GEO_WEIGHT,
                 intend: None,
                 fix: fix.to_owned(),
@@ -570,19 +581,16 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
         }
     }
 
-    // Most severe first; inside a severity, the most points back first.
+    // Highest SVSS score first; with the same score, the most points back first.
     rows.sort_by(|a, b| {
-        a.severity
-            .cmp(&b.severity)
+        b.svss
+            .cmp(&a.svss)
             .then(b.rank.total_cmp(&a.rank))
             .then(a.kind.cmp(b.kind))
             .then(a.title.cmp(&b.title))
     });
     let total = rows.len();
-    let critical = rows
-        .iter()
-        .filter(|r| r.severity == Severity::Critical)
-        .count();
+    let urgent = rows.iter().filter(|r| r.band() <= Band::High).count();
     let seo = rows.iter().filter(|r| r.kind == "seo").count();
     let all_prompts = rows
         .iter()
@@ -592,16 +600,10 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
     let mut groups: Vec<FixGroup> = Vec::new();
     for r in rows {
         match groups.last_mut() {
-            Some(g) if g.severity == r.severity => g.rows.push(r),
+            Some(g) if g.band == r.band() => g.rows.push(r),
             _ => groups.push(FixGroup {
-                severity: r.severity,
-                hint: match r.severity {
-                    Severity::Critical => {
-                        "Fix these first. They stop pages from ranking or being cited."
-                    }
-                    Severity::Warning => "Costing you traffic or AI visibility.",
-                    Severity::Notice => "Small wins when you have time.",
-                },
+                band: r.band(),
+                hint: band_hint(r.band()),
                 rows: vec![r],
             }),
         }
@@ -631,7 +633,7 @@ pub fn fix_list(input: FixInput<'_>) -> FixList {
     FixList {
         groups,
         total,
-        critical,
+        urgent,
         seo,
         ai: total - seo,
         intended,
@@ -1368,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_groups_by_severity_and_ranks_by_points() {
+    fn the_list_groups_by_svss_band_and_ranks_by_score() {
         let prev = stored(&[("http_4xx", 2)], None);
         let cur = stored(
             &[
@@ -1382,14 +1384,37 @@ mod tests {
         );
         let l = list(&cur, Some(&prev));
         assert_eq!(l.total, 5);
-        assert_eq!((l.critical, l.seo, l.ai), (1, 5, 0));
+        assert_eq!((l.urgent, l.seo, l.ai), (1, 5, 0));
         let slugs: Vec<&str> = l.groups.iter().map(FixGroup::slug).collect();
-        assert_eq!(slugs, ["critical", "warning", "notice"]);
-        let warning: Vec<&str> = l.groups[1].rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(warning[0], "fx-seo-description_missing", "{warning:?}");
-        let gone = &l.groups[0].rows[0];
+        assert_eq!(slugs, ["high", "medium", "low"]);
+        // Inside a band the higher score comes first, whatever the page counts.
+        let low: Vec<&str> = l.groups[2].rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            low,
+            [
+                "fx-seo-links_to_broken",
+                "fx-seo-description_missing",
+                "fx-seo-og_missing"
+            ]
+        );
+        let scores: Vec<String> = l.groups[2]
+            .rows
+            .iter()
+            .map(|r| r.svss.to_string())
+            .collect();
+        assert_eq!(scores, ["3.8", "2.4", "1.0"]);
+        let gone = &l.groups[1].rows[0];
+        assert_eq!(gone.id, "fx-seo-http_4xx");
+        assert_eq!(gone.svss.to_string(), "6.8");
+        assert!(
+            gone.svss_tip.starts_with("SVSS 6.8 Medium: SVSS:1.0/IX:B/"),
+            "{}",
+            gone.svss_tip
+        );
+        assert!(gone.svss_tip.contains("SEO points"), "{}", gone.svss_tip);
         assert!(!gone.fresh, "failing on the previous crawl too");
-        assert!(l.groups[1].rows.iter().all(|r| r.fresh));
+        assert!(l.groups[0].rows.iter().all(|r| r.fresh));
+        assert!(l.groups[2].rows.iter().all(|r| r.fresh));
         assert_eq!(
             gone.urls,
             vec![("/gone".to_owned(), "https://example.com/gone".to_owned())]
@@ -1398,7 +1423,6 @@ mod tests {
             gone.all_href.as_deref(),
             Some("/s/x/explorer?filter=check:http_4xx")
         );
-        assert!(gone.gain.as_deref().unwrap().ends_with(" SEO"));
         assert!(gone.prompt.contains("https://example.com/gone"));
         assert!(l.all_prompts.contains("Issue: Page returns a 4xx error"));
         // The broken link fails, so it's not among the passing facts.

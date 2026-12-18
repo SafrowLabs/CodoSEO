@@ -19,6 +19,7 @@ pub mod simhash;
 pub mod sitemap;
 pub mod snapshot;
 pub mod structured;
+pub mod svss;
 pub mod url;
 
 pub use ::url::Url;

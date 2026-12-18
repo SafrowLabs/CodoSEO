@@ -237,10 +237,10 @@ async fn issue_rows_link_to_explorer_filters() {
     assert!(body.contains("site-wide"), "{body}");
     assert!(!body.contains(&format!("{base}sitemap_missing")), "{body}");
 
-    // Critical rows come before warnings.
-    let critical = body.find("Page returns a 4xx error").unwrap();
-    let warning = body.find("Title is missing").unwrap();
-    assert!(critical < warning);
+    // Higher SVSS scores come first: a missing title (7.0 High) before a 4xx (6.8 Medium).
+    let high = body.find("Title is missing").unwrap();
+    let medium = body.find("Page returns a 4xx error").unwrap();
+    assert!(high < medium);
 }
 
 #[tokio::test]
@@ -586,12 +586,16 @@ async fn one_crawl_without_an_ai_report_shows_honest_empty_states() {
     assert!(!body.contains("New this crawl"), "{body}");
     assert!(!body.contains("fixed since last crawl"), "{body}");
     assert!(body.contains("no crawl scheduled"), "{body}");
-    // The fix list: the critical 404 first, the sitemap as a site-wide notice.
+    // The fix list, by SVSS score: the missing title (7.0 High) before the 404 (6.8 Medium).
     let fixes = body.find("Fix these, in order").unwrap();
-    let first = body[fixes..].find("Page returns a 4xx error").unwrap();
     let title = body[fixes..].find("Title is missing").unwrap();
-    assert!(first < title, "critical before warning");
-    assert!(body.contains(" SEO</span>"), "{body}");
+    let gone = body[fixes..].find("Page returns a 4xx error").unwrap();
+    assert!(title < gone, "higher score first");
+    assert!(
+        body.contains(r#"<b class="fx-score mono">7.0</b>High"#),
+        "{body}"
+    );
+    assert!(body.contains("SEO points"), "{body}");
     assert!(body.contains("Issues by area"), "{body}");
     // Passing facts and the count of passing checks close the list.
     assert!(body.contains("✓ 0 server errors"), "{body}");
