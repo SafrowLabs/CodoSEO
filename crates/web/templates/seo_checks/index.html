@@ -1,15 +1,15 @@
 {% extends "solo_base.html" %}
 {%- import "partials/mascot.html" as m -%}
 {%- import "partials/seo.html" as seo -%}
-{#- `/seo`: every SEO check CodoSEO runs. `routes::seo_checks::SeoChecksPage`, read from the check
+{#- `/Seo`: every SEO check CodoSEO runs. `routes::seo_checks::SeoChecksPage`, read from the check
     registry, so it lists exactly what an audit checks. -#}
 {% block title %}SEO checks: every issue CodoSEO finds on a site{% endblock %}
 {% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
 {% block head %}
 <meta name="description" content="Every SEO check CodoSEO runs on each page, every day: status codes, indexing, titles, links, sitemaps and structured data, with why each one matters.">
-{% call seo::social(base, "/seo", "SEO checks: every issue CodoSEO finds", "Every SEO check CodoSEO runs on each page, with why it matters and how severe it is.") %}{% endcall %}
+{% call seo::social(base, "/Seo", "SEO checks: every issue CodoSEO finds", "Every SEO check CodoSEO runs on each page, with why it matters and how severe it is.") %}{% endcall %}
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/seo","url":"{{ base }}/seo","name":"SEO checks: every issue CodoSEO finds on a site","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"}}
+{"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/Seo","url":"{{ base }}/Seo","name":"SEO checks: every issue CodoSEO finds on a site","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"}}
 </script>
 <link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
 {% include "partials/analytics.html" %}

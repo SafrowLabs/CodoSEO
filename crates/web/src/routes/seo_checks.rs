@@ -1,6 +1,7 @@
 //! `/seo`: every SEO check CodoSEO runs, grouped by what it looks at, with why it matters and its
 //! SVSS score. Read from the check registry and the fix list's texts, so it lists exactly the
-//! checks an audit runs. `/Seo` and `/SEO` (old links from outside) redirect here.
+//! checks an audit runs. It lives at `/Seo`, the address an old link from outside already uses;
+//! `/seo` and `/SEO` redirect there.
 
 use askama::Template;
 use axum::extract::State;
@@ -15,6 +16,9 @@ use crate::error::AppError;
 use crate::render::html;
 use crate::routes::audit_fix::seo_hint;
 use crate::state::AppState;
+
+/// Where the page lives.
+pub const PATH: &str = "/Seo";
 
 /// One check on the page.
 pub struct CheckView {
@@ -165,9 +169,9 @@ pub async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
     .into_response())
 }
 
-/// Old links from outside use `/Seo` or `/SEO`; paths are case-sensitive, so send them on.
-pub async fn old_case() -> Redirect {
-    Redirect::permanent("/seo")
+/// Paths are case-sensitive, so `/seo` and `/SEO` are other URLs: send them to the one page.
+pub async fn other_case() -> Redirect {
+    Redirect::permanent(PATH)
 }
 
 #[cfg(test)]
