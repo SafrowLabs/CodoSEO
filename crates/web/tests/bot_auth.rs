@@ -309,3 +309,40 @@ fn the_config_never_prints_the_key() {
         assert!(!shown.contains(&needle), "{shown}");
     }
 }
+
+const RADAR: &str = "https://radar.cloudflare.com/bots/directory/codoseobot";
+
+#[tokio::test]
+async fn the_hosted_signed_bot_shows_the_cloudflare_verified_badge() {
+    let key = new_key();
+    let app = TestApp::with_config(cloud_config_with(&[("CODOSEO_BOT_SIGNING_KEY", &key)])).await;
+    for path in ["/", "/bot"] {
+        let body = app.get(path, None).await.body;
+        assert!(body.contains(RADAR), "{path}: {body}");
+        assert!(body.contains("class=\"cf-verified\""), "{path}: {body}");
+    }
+    // The landing row leads with it even without LANDING_BADGES.
+    assert!(app.get("/", None).await.body.contains("data-badge-rail"));
+}
+
+#[tokio::test]
+async fn no_other_install_claims_the_cloudflare_verified_badge() {
+    let key = new_key();
+    let unsigned = cloud_config();
+    let elsewhere = config_with("cloud", "https://audit.example", &key);
+    let renamed = cloud_config_with(&[
+        ("CODOSEO_BOT_SIGNING_KEY", &key),
+        (
+            "CRAWLER_USER_AGENT",
+            "AcmeAudit/1.0 (+https://acme.example/bot)",
+        ),
+    ]);
+    for config in [unsigned, elsewhere, renamed] {
+        assert!(!config.cloudflare_verified_bot());
+        let app = TestApp::with_config(config).await;
+        for path in ["/", "/bot"] {
+            let body = app.get(path, None).await.body;
+            assert!(!body.contains(RADAR), "{path}: {body}");
+        }
+    }
+}

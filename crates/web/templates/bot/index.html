@@ -1,6 +1,7 @@
 {% extends "solo_base.html" %}
 {%- import "partials/mascot.html" as m -%}
 {%- import "partials/seo.html" as seo -%}
+{%- import "partials/cf_verified.html" as cf -%}
 {% block title %}CodoSEObot, the CodoSEO crawler{% endblock %}
 {% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
 {% block head %}
@@ -20,6 +21,7 @@
 <main class="l-wrap q-page prose bot-page">
   <p class="l-eyebrow">For site owners and operators</p>
   <h1 class="q-title">CodoSEObot</h1>
+  {% if cloudflare_verified %}<p class="bot-verified">{% call cf::badge() %}{% endcall %}</p>{% endif %}
   <p>CodoSEObot is the crawler of <a href="/">CodoSEO</a>, an SEO and AI search audit service. It audits one site at a time: a site a CodoSEO user chose to audit, usually the site's owner or an agency working for them. It crawls that site once for an instant audit, or on a weekly or daily schedule for a site an account monitors. It reads public pages to find problems such as broken links, redirect chains, missing titles, noindex tags and pages AI search bots can't reach. It never submits forms and never changes anything.</p>
 
   <nav class="bot-toc" aria-label="On this page">
@@ -37,7 +39,7 @@
   <h2 id="access">How it accesses your site</h2>
   <ul>
     <li><strong>An intermediary for CodoSEO's users.</strong> People using CodoSEO, on its website, through its API or from an AI assistant connected to it, choose which site to audit and, for a monitored site, how often. CodoSEObot then fetches that site on their behalf. It is not a proxy, a browser extension or an agent a person drives page by page: the crawler decides what to request, starting at the site's address, following links and sitemaps, and keeping to robots.txt.</li>
-    <li><strong>A signed agent.</strong> It connects from CodoSEO's own servers, under its own user agent (below){% if directory_url.is_some() %}, and signs every request with Web Bot Auth{% endif %}. CodoSEO alone operates it{% if directory_url.is_some() %}, and the signing key never leaves CodoSEO's servers, so no one else can send a request signed as CodoSEObot{% endif %}.</li>
+    <li><strong>A signed agent.</strong> It connects from CodoSEO's own servers, under its own user agent (below){% if directory_url.is_some() %}, and signs every request with Web Bot Auth{% endif %}. CodoSEO alone operates it{% if directory_url.is_some() %}, and the signing key never leaves CodoSEO's servers, so no one else can send a request signed as CodoSEObot{% endif %}.{% if cloudflare_verified %} Cloudflare lists it as a verified bot: see <a href="{{ crate::config::CLOUDFLARE_RADAR_BOT_URL }}">CodoSEObot in Cloudflare Radar</a>.{% endif %}</li>
     <li><strong>Public pages only.</strong> It never logs in, except with a password or access header that a site's owner entered for their own site after proving they own it.</li>
   </ul>
 
@@ -72,7 +74,7 @@ Signature: sig1=:…:</pre>
     <li>The signature is Ed25519 and covers the host the request was sent to and the <code>Signature-Agent</code> header. It is valid for one minute after <code>created</code>.</li>
     <li>The public keys are published as a JSON Web Key Set at <a href="{{ dir }}"><code>{{ dir }}</code></a>, with a signature from each key over the response. The key set is served with <code>Cache-Control: no-store</code>, so a verifier always checks against the keys in use. <code>keyid</code> is the key's JWK thumbprint{% if let Some(current) = keyids.first() %}; the current one is <code>{{ current }}</code>{% endif %}.</li>
     <li>Signed: every request with a CodoSEObot user agent, whether over https or plain http: crawls, robots.txt and sitemaps, link checks, <code>/llms.txt</code>, list checks, AI access rechecks, ownership checks and the rendered sample's first fetch.</li>
-    <li>Many CDNs and bot managers check these signatures for you. To check one yourself, any RFC 9421 library with Ed25519 works: fetch the key set, take the key whose thumbprint is the <code>keyid</code>, rebuild the signature base and verify it.</li>
+    <li>Many CDNs and bot managers check these signatures for you.{% if cloudflare_verified %} Cloudflare does: it lists CodoSEObot as a <a href="{{ crate::config::CLOUDFLARE_RADAR_BOT_URL }}">verified bot</a> and recognises its signed requests.{% endif %} To check one yourself, any RFC 9421 library with Ed25519 works: fetch the key set, take the key whose thumbprint is the <code>keyid</code>, rebuild the signature base and verify it.</li>
   </ul>
   <p>So a request that says CodoSEObot but carries no valid signature is not from CodoSEO. Requests CodoSEO can't sign go out under the other names listed <a href="#other-agents">below</a>, never as CodoSEObot.</p>
   {% else %}
@@ -107,7 +109,7 @@ Disallow: /</pre>
     <button type="button" class="btn btn-sm" data-copy="User-agent: CodoSEObot
 Disallow: /" aria-label="Copy the rule that blocks CodoSEObot"><svg class="icon"><use href="#i-copy"/></svg>Copy</button>
   </div>
-  <p>If your firewall or bot protection stops CodoSEObot and you want audits to work, allow requests whose user agent contains <code>CodoSEObot</code>{% if ip.is_some() %}, or the address above{% endif %}.{% if directory_url.is_some() %} Where your tools check Web Bot Auth, a valid CodoSEObot signature is the stronger check (see above).{% endif %}</p>
+  <p>If your firewall or bot protection stops CodoSEObot and you want audits to work, allow requests whose user agent contains <code>CodoSEObot</code>{% if ip.is_some() %}, or the address above{% endif %}.{% if directory_url.is_some() %} Where your tools check Web Bot Auth, a valid CodoSEObot signature is the stronger check (see above).{% endif %}{% if cloudflare_verified %} On Cloudflare, CodoSEObot is a verified bot, so a bot rule set to allow verified bots lets it through without a rule of its own.{% endif %}</p>
 
   <h2 id="other-agents">Other CodoSEO user agents</h2>
   <p>These are not CodoSEObot. They are never signed and never use the CodoSEObot name, so they can't be mistaken for it. They read the <code>CodoSEObot</code> group of robots.txt (or <code>*</code>), so a rule that blocks CodoSEObot blocks them too.</p>

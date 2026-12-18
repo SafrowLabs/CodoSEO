@@ -4,6 +4,7 @@
     the person responsible for rankings, not the person who deploys the code. Keep the FAQPage
     JSON-LD in step with the visible FAQ section. -#}
 {%- import "partials/seo.html" as seo -%}
+{%- import "partials/cf_verified.html" as cf -%}
 <!doctype html>
 <html lang="en" data-theme="light">
 <head>
@@ -32,7 +33,7 @@
 {"@type":"Question","name":"Does CodoSEO check accessibility?","acceptedAnswer":{"@type":"Answer","text":"Yes, in part. Every crawl and every free audit runs {{ a11y_checks.len() }} automated accessibility checks of your HTML, each tied to a WCAG 2.2 AA success criterion: page language, zoom, labels on form fields, readable text on links and buttons, image alt text and more. They get their own score, kept for every crawl, and never change your SEO score. Automated checks find some common problems, not all of them, so a manual review is still needed."}},
 {"@type":"Question","name":"Can I share reports with clients or my manager?","acceptedAnswer":{"@type":"Answer","text":"Yes. Every site has a score trend and a ranked list of open problems. Export any list as CSV or JSON, or give a teammate access to the site."}},
 {"@type":"Question","name":"Is CodoSEO free?","acceptedAnswer":{"@type":"Answer","text":"The free plan watches one site every week with email alerts. Lite at ${{ lite_price }} a month and Pro at ${{ pro_price }} a month add more sites, daily checks and Slack alerts. The software itself is open source, so a developer can also run it on your own server for nothing."}},
-{"@type":"Question","name":"Will it slow down my site?","acceptedAnswer":{"@type":"Answer","text":"No. CodoSEO is polite: it obeys your robots.txt, slows down when your server is busy, and names itself CodoSEObot so your developers can spot it in the logs."}}
+{"@type":"Question","name":"Will it slow down my site?","acceptedAnswer":{"@type":"Answer","text":"No. CodoSEO is polite: it obeys your robots.txt, slows down when your server is busy, and names itself CodoSEObot so your developers can spot it in the logs.{% if cloudflare_verified %} Cloudflare lists CodoSEObot as a verified bot, so sites behind Cloudflare can recognise it and let it through.{% endif %}"}}
 ]}
 ]}
 </script>
@@ -336,7 +337,7 @@ from pricing.html.</code></div>
       <div><b>Nothing to install.</b> Type a site address. The first check runs in about a minute.</div>
       <div><b>Fix, recheck, done.</b> Each finding has the fix written out. Recheck it without waiting for tomorrow.</div>
       <div><b>Your site, your rules.</b> Crawl a staging site behind a password, skip or keep to paths, set depth and speed, or check a list of URLs without crawling.</div>
-      <div><b>Polite and signed.</b> Obeys robots.txt, slows down when your server is busy, and signs every request as <a href="/bot">CodoSEObot</a>.</div>
+      <div><b>Polite and signed.</b> Obeys robots.txt, slows down when your server is busy, and signs every request as <a href="/bot">CodoSEObot</a>{% if cloudflare_verified %}, a <a href="{{ crate::config::CLOUDFLARE_RADAR_BOT_URL }}" target="_blank" rel="noopener">verified bot on Cloudflare</a>{% endif %}.</div>
     </div>
   </div>
 </section>
@@ -517,7 +518,7 @@ Then, using CodoSEO, audit https://your-site.com. Give me the SEO and AI visibil
       <details><summary>Does CodoSEO check accessibility?</summary><p>Yes, in part. Every crawl and every free audit runs {{ a11y_checks.len() }} automated accessibility checks of your HTML, each tied to a WCAG 2.2 AA success criterion: page language, zoom, labels on form fields, readable text on links and buttons, image alt text and more. They get their own score, kept for every crawl, and never change your SEO score. Automated checks find some common problems, not all of them, so a manual review is still needed.</p></details>
       <details><summary>Can I share reports with clients or my manager?</summary><p>Yes. Every site has a score trend and a ranked list of open problems. Export any list as CSV or JSON, or give a teammate access to the site.</p></details>
       <details><summary>Is CodoSEO free?</summary><p>The free plan watches one site every week with email alerts. Lite at ${{ lite_price }} a month and Pro at ${{ pro_price }} a month add more sites, daily checks and Slack alerts. The software itself is open source, so a developer can also run it on your own server for nothing.</p></details>
-      <details><summary>Will it slow down my site?</summary><p>No. CodoSEO is polite: it obeys your robots.txt, slows down when your server is busy, and names itself CodoSEObot so your developers can spot it in the logs.</p></details>
+      <details><summary>Will it slow down my site?</summary><p>No. CodoSEO is polite: it obeys your robots.txt, slows down when your server is busy, and names itself CodoSEObot so your developers can spot it in the logs.{% if cloudflare_verified %} Cloudflare lists CodoSEObot as a <a href="{{ crate::config::CLOUDFLARE_RADAR_BOT_URL }}" target="_blank" rel="noopener">verified bot</a>, so sites behind Cloudflare can recognise it and let it through.{% endif %}</p></details>
     </div>
   </div>
 </section>
@@ -536,15 +537,19 @@ Then, using CodoSEO, audit https://your-site.com. Give me the SEO and AI visibil
   </div>
 </section>
 
-{%- if !badges.is_empty() %}
+{%- if cloudflare_verified || !badges.is_empty() %}
 
-{#- Directory badges from LANDING_BADGES. Static and wrapped by default; home.js
-    turns the row into a slow loop only when the badges overflow it. #}
+{#- Cloudflare's verified bot badge (only where CodoSEObot is that bot), then the directory
+    badges from LANDING_BADGES. Static and wrapped by default; home.js turns the row into a slow
+    loop only when the badges overflow it. #}
 <section class="listed" aria-label="Directories that list CodoSEO">
   <div class="wrap">
     <p class="listed-h">Listed on</p>
     <div class="listed-rail" data-badge-rail>
       <ul class="listed-track">
+        {%- if cloudflare_verified %}
+        <li>{% call cf::badge() %}{% endcall %}</li>
+        {%- endif %}
         {%- for b in badges %}
         <li><a href="{{ b.link_url }}" target="_blank" rel="noopener"><img src="{{ b.image_url }}" alt="{{ b.alt }}" width="{{ b.width }}" height="{{ b.height }}" loading="lazy" decoding="async"></a></li>
         {%- endfor %}

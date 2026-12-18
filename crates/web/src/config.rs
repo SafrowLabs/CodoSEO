@@ -147,6 +147,12 @@ impl DodoConfig {
     }
 }
 
+/// The hosted service's `Signature-Agent`: the one signing identity Cloudflare verified.
+pub const CODOSEO_AGENT_ORIGIN: &str = "https://codoseo.com";
+
+/// CodoSEObot's entry in Cloudflare Radar's verified bots directory.
+pub const CLOUDFLARE_RADAR_BOT_URL: &str = "https://radar.cloudflare.com/bots/directory/codoseobot";
+
 #[derive(Clone)]
 pub struct Config {
     pub mode: Mode,
@@ -494,6 +500,18 @@ impl Config {
     /// The origin every POST must come from (`scheme://host[:port]`).
     pub fn origin(&self) -> String {
         self.base_url.origin().ascii_serialization()
+    }
+
+    /// Whether this deployment's crawler is the CodoSEObot that Cloudflare lists as a verified
+    /// bot ([`CLOUDFLARE_RADAR_BOT_URL`]): requests signed with `Signature-Agent:
+    /// "https://codoseo.com"` under CodoSEObot's own name. False for every other install (a
+    /// self-hosted copy, a licensee's own name, a test server), so none of them claims it.
+    pub fn cloudflare_verified_bot(&self) -> bool {
+        self.crawler_user_agent.is_none()
+            && self
+                .bot_auth
+                .as_deref()
+                .is_some_and(|a| a.agent_origin() == CODOSEO_AGENT_ORIGIN)
     }
 
     /// Points the app at `base_url` (the `--bind` address when `BASE_URL` is unset), rebuilding

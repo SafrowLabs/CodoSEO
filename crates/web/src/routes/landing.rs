@@ -49,6 +49,8 @@ pub struct Landing {
     pub a11y_checks: Vec<(&'static str, String)>,
     /// The "Listed on" directory badges (`LANDING_BADGES`); the row is left out when empty.
     pub badges: Vec<crate::badges::Badge>,
+    /// CodoSEObot is a Cloudflare verified bot on this deployment: the row leads with that badge.
+    pub cloudflare_verified: bool,
 }
 
 pub struct CategoryView {
@@ -593,6 +595,7 @@ fn view(state: &AppState, url: &str, error: Option<String>, pages: Option<i64>) 
         pages_crawled: pages.map(fmt::thousands),
         a11y_checks: a11y_checks(),
         badges: state.config.landing_badges.clone(),
+        cloudflare_verified: state.config.cloudflare_verified_bot(),
     }
 }
 
