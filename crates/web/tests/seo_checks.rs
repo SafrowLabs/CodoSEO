@@ -28,6 +28,20 @@ async fn the_seo_page_lists_the_checks_with_their_scores() {
 }
 
 #[tokio::test]
+async fn old_paths_linked_from_elsewhere_redirect() {
+    let app = TestApp::with_config(cloud_config()).await;
+    for (old, to) in [
+        ("/what-is-seo", "/Seo"),
+        ("/Order_Content", "/"),
+        ("/Wordpress_webdesign", "/"),
+    ] {
+        let res = app.get(old, None).await;
+        assert_eq!(res.status, StatusCode::PERMANENT_REDIRECT, "{old}");
+        assert_eq!(res.header("location"), Some(to), "{old}");
+    }
+}
+
+#[tokio::test]
 async fn no_public_page_is_an_orphan() {
     let app = TestApp::with_config(cloud_config()).await;
     let landing = app.get("/", None).await.body;

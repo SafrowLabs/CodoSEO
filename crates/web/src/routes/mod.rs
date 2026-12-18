@@ -100,6 +100,18 @@ pub fn router() -> Router<AppState> {
         .route("/Seo", get(seo_checks::page))
         .route("/seo", get(seo_checks::other_case))
         .route("/SEO", get(seo_checks::other_case))
+        .route(
+            seo_checks::LEGACY[0].0,
+            get(|| async { Redirect::permanent(seo_checks::LEGACY[0].1) }),
+        )
+        .route(
+            seo_checks::LEGACY[1].0,
+            get(|| async { Redirect::permanent(seo_checks::LEGACY[1].1) }),
+        )
+        .route(
+            seo_checks::LEGACY[2].0,
+            get(|| async { Redirect::permanent(seo_checks::LEGACY[2].1) }),
+        )
         .route(bot::DIRECTORY_PATH, get(bot::directory))
         .route("/robots.txt", get(seo::robots))
         .route("/llms.txt", get(seo::llms))

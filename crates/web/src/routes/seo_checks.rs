@@ -169,6 +169,14 @@ pub async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
     .into_response())
 }
 
+/// Paths an earlier site on this domain used that pages elsewhere still link to (cited on
+/// Persian Wikipedia), each sent to the closest page here, or the home page if none is close.
+pub const LEGACY: [(&str, &str); 3] = [
+    ("/what-is-seo", PATH),
+    ("/Order_Content", "/"),
+    ("/Wordpress_webdesign", "/"),
+];
+
 /// Paths are case-sensitive, so `/seo` and `/SEO` are other URLs: send them to the one page.
 pub async fn other_case() -> Redirect {
     Redirect::permanent(PATH)
