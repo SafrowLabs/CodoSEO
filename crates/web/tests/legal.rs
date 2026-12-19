@@ -53,7 +53,7 @@ async fn the_terms_carry_the_key_clauses() {
     for needle in [
         "is run by <strong>CodoSEO</strong>, a business in India",
         "<h2>9. Sponsors and links to other sites</h2>",
-        "RankOrg does not run the service and gets no data from us.",
+        "Sponsors do not run the service and get no data from us.",
         "You may only add, audit and crawl websites you own or are authorised to monitor.",
         "You are solely responsible for every site you add and for any crawling we do on your behalf.",
         "We honour robots.txt",
@@ -97,7 +97,7 @@ async fn the_privacy_policy_matches_what_the_code_keeps() {
         "Umami",
         // RankOrg is a sponsor, not the operator, and gets nothing.
         "is run by <strong>CodoSEO</strong>, a business in India",
-        "we share no personal data or crawl data with it",
+        "we share no personal data or crawl data with them",
         "Digital Personal Data Protection Act, 2023",
         "<strong>We do not sell your personal data</strong>",
     ] {
@@ -106,17 +106,11 @@ async fn the_privacy_policy_matches_what_the_code_keeps() {
 }
 
 #[tokio::test]
-async fn rankorg_is_named_only_as_a_sponsor() {
+async fn the_legal_pages_name_no_sponsor() {
     let app = cloud().await;
     for path in ["/terms", "/privacy", "/refunds"] {
         let body = app.get(path, None).await.body;
-        for wrong in [
-            "run by <strong>RankOrg",
-            "run by RankOrg",
-            "RankOrg decides",
-            "RankOrg is not liable",
-            "show ads",
-        ] {
+        for wrong in ["RankOrg", "show ads"] {
             assert!(!body.contains(wrong), "{path}: {wrong}");
         }
     }
