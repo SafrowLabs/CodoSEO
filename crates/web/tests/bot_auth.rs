@@ -322,7 +322,18 @@ async fn the_hosted_signed_bot_shows_the_cloudflare_verified_badge() {
         assert!(body.contains("class=\"cf-verified\""), "{path}: {body}");
     }
     // The landing row leads with it even without LANDING_BADGES.
-    assert!(app.get("/", None).await.body.contains("data-badge-rail"));
+    let landing = app.get("/", None).await.body;
+    assert!(landing.contains("data-badge-rail"));
+    // And the line under the hero's audit form says it in plain text.
+    let note = landing
+        .split(r#"id="audit-hint">"#)
+        .nth(1)
+        .and_then(|s| s.split("</p>").next())
+        .unwrap();
+    assert!(note.starts_with("Free · up to "), "{note}");
+    assert!(note.contains(r#"class="cf-inline""#), "{note}");
+    assert!(note.contains(RADAR), "{note}");
+    assert!(note.contains("Verified on Cloudflare</a>"), "{note}");
 }
 
 #[tokio::test]

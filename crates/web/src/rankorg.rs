@@ -19,9 +19,33 @@ pub fn link(base: &Url, domain: &str, medium: &str) -> Url {
     url
 }
 
+/// Shown to RankOrg as `utm_campaign` for clicks from the landing page.
+pub const LANDING_CAMPAIGN: &str = "codoseo_landing";
+
+/// RankOrg's address for a link on the landing page: UTM tags only (the page is the same for
+/// every visitor, so there is no domain). `content` names the spot: `banner` or `footer`.
+pub fn landing_link(base: &Url, content: &str) -> Url {
+    let mut url = base.clone();
+    url.query_pairs_mut()
+        .append_pair("utm_source", "codoseo")
+        .append_pair("utm_medium", "landing")
+        .append_pair("utm_campaign", LANDING_CAMPAIGN)
+        .append_pair("utm_content", content);
+    url
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_landing_link_carries_utm_tags_and_no_domain() {
+        let base = Url::parse("https://rankorg.com").unwrap();
+        assert_eq!(
+            landing_link(&base, "banner").as_str(),
+            "https://rankorg.com/?utm_source=codoseo&utm_medium=landing&utm_campaign=codoseo_landing&utm_content=banner"
+        );
+    }
 
     #[test]
     fn carries_the_domain_and_utm_tags_only_and_keeps_the_base_query() {

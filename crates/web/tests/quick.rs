@@ -129,7 +129,7 @@ async fn the_cloud_landing_shows_the_url_box_and_self_hosted_is_unchanged() {
         "</b><span>SEO &amp; GEO checks</span>",
         "<b>25+</b><span>AI bots tracked</span>",
         "For developers and AI agents",
-        r#"href="https://rankorg.com/""#,
+        r#"href="https://rankorg.com/?utm_source=codoseo&#38;utm_medium=landing"#,
         r#"href="https://safrow.com/""#,
     ] {
         assert!(res.body.contains(needle), "{needle}: {}", res.body);

@@ -1,5 +1,6 @@
 {%- import "partials/mascot.html" as m -%}
 {%- import "partials/fix_list.html" as fx -%}
+{%- import "partials/rankorg_ad.html" as ro -%}
 {%- import "partials/site_graphs.html" as sg -%}
 {%- import "partials/a11y.html" as ax -%}
 <section id="audit-main" class="q-main"{% if main.polling %} hx-get="/audit/{{ main.id }}/live" hx-trigger="every 2s" hx-swap="outerHTML" data-quiet{% endif %}>
@@ -110,8 +111,8 @@
     {% if let Some(f) = v.fixes %}<div class="q-fixlist">{% call fx::card(f, 0, "", true, true) %}{% endcall %}</div>{% endif %}
     {% endif %}
   </div>
+  {% if !v.running %}<div class="q-rankorg">{% call ro::banner(v.rankorg, "You know what to fix on {}. Next, more people need to find it. RankOrg finds what your buyers search for, writes the blog posts and publishes them on your site, while you run your business."|format(main.domain), "Grow {} with RankOrg"|format(main.domain), "Grow it with RankOrg", "btn-y", "audit") %}{% endcall %}</div>{% endif %}
   {% if v.a11y_shown %}<div class="q-a11y">{% call ax::section(v.a11y, "Not available for this audit: it ran before the accessibility checks. A new audit of the site includes them.") %}{% endcall %}</div>{% endif %}
-  {% if !v.running %}<p class="q-rankorg"><a href="{{ v.rankorg }}" target="_blank" rel="noopener">Write articles that rank for {{ main.domain }} ↗</a> <span class="muted">RankOrg starts from the pages we just checked.</span></p>{% endif %}
   {% endif %}
 {% endif %}
 </section>
