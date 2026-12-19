@@ -23,14 +23,15 @@
     <h2 id="summary">Plain-language summary</h2>
     <ul>
       <li>We collect what it takes to run the service: your email, the sites you add and what we find on their public pages.</li>
-      <li>We do not sell your data, show ads or use tracking cookies. Card details go to Dodo Payments, never to us.</li>
+      <li>We do not sell your data or use tracking cookies. Card details go to Dodo Payments, never to us.</li>
+      <li>RankOrg sponsors CodoSEO and gets no data from us: its banner is a plain link.</li>
       <li>Alert destinations are stored encrypted, and sign-in links, sessions and API keys only as hashes.</li>
       <li>Email <a href="mailto:{{ crate::routes::legal::CONTACT }}">{{ crate::routes::legal::CONTACT }}</a> to see, correct, export or delete your data.</li>
     </ul>
   </section>
 
   <h2>1. Who we are</h2>
-  <p>The hosted CodoSEO service at <a href="/">codoseo.com</a> is run by <strong>RankOrg</strong>, a business in India. RankOrg decides how and why your personal data is processed for the service, so it is the data fiduciary (or "controller") for it. This policy covers the hosted service only. A self-hosted copy of CodoSEO is run by whoever hosts it, and sends nothing to us.</p>
+  <p>The hosted CodoSEO service at <a href="/">codoseo.com</a> is run by <strong>CodoSEO</strong>, a business in India. CodoSEO decides how and why your personal data is processed for the service, so it is the data fiduciary (or "controller") for it. This policy covers the hosted service only. A self-hosted copy of CodoSEO is run by whoever hosts it, and sends nothing to us.</p>
   <p>We wrote this policy with India's Digital Personal Data Protection Act, 2023 in mind, and we offer the rights below to everyone, wherever you live.</p>
 
   <h2>2. What we collect</h2>
@@ -45,6 +46,10 @@
   <p>Sign-in links and session tokens are random values that we store only as a SHA-256 hash, so a copy of our database cannot be used to sign in. A sign-in link works once and expires after 15 minutes; a session lasts 30 days.</p>
   <h3>Sites you add and crawl data</h3>
   <p>The domains you add, their crawl settings, and what CodoSEObot finds on their <strong>public</strong> pages: addresses, status codes, response times, redirects, titles, meta tags, headings, links, structured data, and files such as robots.txt, sitemaps and llms.txt. We also keep check results, health scores, the changes between crawls, and the AI access (GEO) results for each site. We do not store the full HTML of pages.</p>
+  <h3>Emails we cannot deliver</h3>
+  <p>If an email to an address bounces or the recipient reports it as spam, we keep that address on a do-not-email list so we stop sending to it. Ask us to take an address off the list.</p>
+  <h3>Page speed tests</h3>
+  <p>On signed-in plans, we send the addresses of the pages we test to Google's PageSpeed Insights API, which loads those public pages and returns their speed scores. We send nothing about you or your account.</p>
   <h3>Alerts</h3>
   <p>The places you ask us to send alerts: email addresses, Slack and Discord webhook URLs, and your own webhook URLs and their signing secrets. These are <strong>stored encrypted</strong> (AES-256-GCM, with a key that is not kept in the database). We also keep the alert rules you set, and a short-lived queue of the alerts and emails we send.</p>
   <h3>API and MCP</h3>
@@ -56,7 +61,7 @@
   <p>For paid plans we keep your plan, its status and renewal dates, your Dodo Payments customer and subscription IDs, and the notifications Dodo Payments sends us about your subscription. <strong>We never receive or store card numbers</strong>: Dodo Payments collects payment details on its own checkout.</p>
   <h3>Server logs and analytics</h3>
   <ul>
-    <li>Like any website, our servers and network process technical data such as IP addresses, browser user agents and the pages requested, to deliver the service, keep it secure and fix problems. These logs are kept for a short time.</li>
+    <li>Like any website, our servers and network process technical data such as IP addresses, browser user agents and the pages requested, to deliver the service, keep it secure and fix problems. Every request to codoseo.com passes through Cloudflare, which delivers the pages and blocks attacks. These logs are kept for a short time.</li>
     <li>On the public pages (such as the home page, audit reports and these legal pages), we use <a href="https://umami.is" rel="noopener">Umami</a>, a privacy-focused analytics tool that does not use cookies, to count visits. The signed-in app does not load it.</li>
   </ul>
 
@@ -74,15 +79,17 @@
   <p>We share data only with the service providers we need to run CodoSEO, and only what they need:</p>
   <ul>
     <li><strong>Dodo Payments</strong>, our merchant of record, for checkout, payments, taxes, invoices and subscription management.</li>
-    <li><strong>Our email delivery provider</strong>, to send sign-in links, alerts and other service emails.</li>
+    <li><strong>Our email delivery provider</strong>, to send sign-in links, alerts and other service emails, and to tell us which emails bounced.</li>
     <li><strong>Our hosting provider</strong>, which runs the servers and database the service lives on.</li>
-    <li><strong>Cloudflare</strong>, for the Turnstile check on the sign-in forms.</li>
+    <li><strong>Cloudflare</strong>, which sits in front of codoseo.com to deliver its pages and block attacks, and runs the Turnstile check on forms that send an email.</li>
+    <li><strong>Google PageSpeed Insights</strong>, for page speed tests on signed-in plans: it receives the addresses of the pages tested.</li>
     <li><strong>Google</strong>, only if you choose to sign in with Google.</li>
     <li><strong>GitHub</strong>, only if you choose to sign in with GitHub.</li>
     <li><strong>Umami</strong> analytics, for cookie-free visit counts on the public pages.</li>
     <li><strong>Slack, Discord or your own webhook endpoints</strong>, only when you set them up as alert channels: alerts about your sites go to them.</li>
   </ul>
-  <p>If you click a RankOrg link on an audit, the link carries only your domain and tags that say where the click came from to rankorg.com, nothing from the crawl. Some of these providers may process data outside India; where they do, we rely on their contractual and legal safeguards.</p>
+  <p><strong>RankOrg</strong> sponsors CodoSEO, and its banner appears on the home page and on audit reports. RankOrg does not run the service or process data for us, and we share no personal data or crawl data with it. If you click a RankOrg link, your browser opens rankorg.com, and the link carries only the audited site's domain (on an audit report) and tags that say the click came from CodoSEO. We count those clicks ourselves.</p>
+  <p>Some of these providers may process data outside India; where they do, we rely on their contractual and legal safeguards.</p>
   <p>We may also disclose data when the law requires it, for example to law enforcement, or to protect the service and others from abuse.</p>
 
   <h2>5. How long we keep it</h2>
@@ -101,8 +108,9 @@
     <li><code>codoseo_session</code>: keeps you signed in, for up to 30 days.</li>
     <li><code>codoseo_audit</code>: links audits you start without an account to your browser so you can claim them, for up to 7 days.</li>
     <li><code>codoseo_oauth</code>: protects GitHub and Google sign-in, for 10 minutes.</li>
+    <li><code>codoseo_site</code>: remembers the last site you opened in the app, for up to a year.</li>
   </ul>
-  <p>Your browser's local storage also remembers your theme and whether the sidebar is collapsed. That never leaves your device. Cloudflare Turnstile, when shown on a sign-in form, may store its own technical data to tell people from bots.</p>
+  <p>Your browser's local storage also remembers your theme and your label setting on the site map. That never leaves your device. Cloudflare Turnstile, when shown on a form, may store its own technical data to tell people from bots.</p>
 
   <h2>7. Your rights</h2>
   <p>Wherever you live, you can ask us to:</p>

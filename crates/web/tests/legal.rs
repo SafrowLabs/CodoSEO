@@ -36,7 +36,7 @@ async fn each_legal_page_is_public_indexable_and_dated() {
             format!("<h1 class=\"q-title\">{title}</h1>"),
             format!(r#"<link rel="canonical" href="https://codoseo.com{path}">"#),
             r#"<meta name="robots" content="index, follow">"#.to_owned(),
-            r#"<time datetime="2026-12-04">4 December 2026</time>"#.to_owned(),
+            r#"<time datetime="2026-12-19">19 December 2026</time>"#.to_owned(),
             "Plain-language summary".to_owned(),
             "mailto:contact@codoseo.com".to_owned(),
             r#"aria-current="page""#.to_owned(),
@@ -51,7 +51,9 @@ async fn each_legal_page_is_public_indexable_and_dated() {
 async fn the_terms_carry_the_key_clauses() {
     let res = cloud().await.get("/terms", None).await;
     for needle in [
-        "RankOrg",
+        "is run by <strong>CodoSEO</strong>, a business in India",
+        "<h2>9. Sponsors and links to other sites</h2>",
+        "RankOrg does not run the service and gets no data from us.",
         "You may only add, audit and crawl websites you own or are authorised to monitor.",
         "You are solely responsible for every site you add and for any crawling we do on your behalf.",
         "We honour robots.txt",
@@ -77,6 +79,7 @@ async fn the_privacy_policy_matches_what_the_code_keeps() {
         "codoseo_session",
         "codoseo_audit",
         "codoseo_oauth",
+        "codoseo_site",
         // How secrets are stored.
         "<strong>stored encrypted</strong>",
         "<strong>only as a SHA-256 hash</strong>",
@@ -89,12 +92,39 @@ async fn the_privacy_policy_matches_what_the_code_keeps() {
         "<strong>Dodo Payments</strong>",
         "<strong>Our email delivery provider</strong>",
         "<strong>Cloudflare</strong>",
+        "<strong>Google PageSpeed Insights</strong>",
+        "do-not-email list",
         "Umami",
+        // RankOrg is a sponsor, not the operator, and gets nothing.
+        "is run by <strong>CodoSEO</strong>, a business in India",
+        "we share no personal data or crawl data with it",
         "Digital Personal Data Protection Act, 2023",
         "<strong>We do not sell your personal data</strong>",
     ] {
         assert!(res.body.contains(needle), "{needle}: {}", res.body);
     }
+}
+
+#[tokio::test]
+async fn rankorg_is_named_only_as_a_sponsor() {
+    let app = cloud().await;
+    for path in ["/terms", "/privacy", "/refunds"] {
+        let body = app.get(path, None).await.body;
+        for wrong in [
+            "run by <strong>RankOrg",
+            "run by RankOrg",
+            "RankOrg decides",
+            "RankOrg is not liable",
+            "show ads",
+        ] {
+            assert!(!body.contains(wrong), "{path}: {wrong}");
+        }
+    }
+    let body = app.get("/", None).await.body;
+    assert!(
+        body.contains(r#"<span class="ro-k">Sponsored</span>"#),
+        "{body}"
+    );
 }
 
 #[tokio::test]

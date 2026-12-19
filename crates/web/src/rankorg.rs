@@ -1,4 +1,4 @@
-//! The RankOrg link (spec sections 8 and 14): RankOrg is a sibling product, and CodoSEO only
+//! The RankOrg link (spec sections 8 and 14): RankOrg sponsors CodoSEO, and CodoSEO only
 //! links to it. A link carries the domain the user audits and UTM tags, nothing from the crawl:
 //! CodoSEObot's data stays with CodoSEO (see the /bot page).
 
