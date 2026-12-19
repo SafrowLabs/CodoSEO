@@ -691,6 +691,12 @@ Each library crate is published to [crates.io](https://crates.io/crates/codoseo)
 
 Issues and pull requests are welcome. Contributors sign the [Contributor Licence Agreement](CLA.md) once (a bot asks on your first pull request), keep the copyright in their code, and are not paid. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the checks and the tests.
 
+## Sponsors
+
+CodoSEO is sponsored by [RankOrg](https://rankorg.com/?utm_source=codoseo&utm_medium=github&utm_campaign=codoseo_readme), which finds what your buyers search for, then writes and publishes the blog posts that bring them in from Google and AI search.
+
+Want to sponsor CodoSEO or be featured? Email [contact@codoseo.com](mailto:contact@codoseo.com).
+
 ---
 
 ## License

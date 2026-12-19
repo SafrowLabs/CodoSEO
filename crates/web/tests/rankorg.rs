@@ -100,6 +100,42 @@ async fn the_audit_preview_links_through_the_counter_only_once_it_is_done() {
         !done.contains("rankorg.example"),
         "the real address only appears after the redirect"
     );
+    // The link is the banner's button, named after the audited site, and comes before the
+    // accessibility section; the old one-line link is gone.
+    for needle in [
+        r#"class="ro-ad""#,
+        "Get customers from Google and",
+        "Grow example.com with RankOrg",
+        "Grow it with RankOrg",
+        r#"data-umami-event="rankorg-click" data-umami-event-place="audit""#,
+    ] {
+        assert!(done.contains(needle), "{needle}");
+    }
+    assert!(!done.contains("Write articles that rank"));
+    if let Some(a11y) = done.find(r#"class="q-a11y""#) {
+        assert!(done.find(r#"class="ro-ad""#).unwrap() < a11y);
+    }
+}
+
+#[tokio::test]
+async fn the_landing_links_to_rankorg_with_landing_utm_tags() {
+    let app = app().await;
+    let body = app.get("/", None).await.body;
+    for content in ["banner", "footer"] {
+        let href = format!(
+            r#"href="{RANKORG}?utm_source=codoseo&#38;utm_medium=landing&#38;utm_campaign=codoseo_landing&#38;utm_content={content}""#
+        );
+        assert!(body.contains(&href), "{href}: {body}");
+    }
+    assert!(body.contains("Try RankOrg free"));
+    assert!(body.contains(r#"data-umami-event-place="landing""#));
+    // The banner sits between the FAQ and the closing call to action.
+    let (faq, banner, cta) = (
+        body.find(r#"id="faq""#).unwrap(),
+        body.find(r#"class="ro-ad""#).unwrap(),
+        body.find(r#"class="band cta""#).unwrap(),
+    );
+    assert!(faq < banner && banner < cta);
 }
 
 #[tokio::test]

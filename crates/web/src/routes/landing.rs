@@ -49,8 +49,12 @@ pub struct Landing {
     pub a11y_checks: Vec<(&'static str, String)>,
     /// The "Listed on" directory badges (`LANDING_BADGES`); the row is left out when empty.
     pub badges: Vec<crate::badges::Badge>,
-    /// CodoSEObot is a Cloudflare verified bot on this deployment: the row leads with that badge.
+    /// CodoSEObot is a Cloudflare verified bot on this deployment: the hero says so and the
+    /// "Listed on" row leads with the badge.
     pub cloudflare_verified: bool,
+    /// RankOrg links with UTM tags: the banner after the FAQ and the footer.
+    pub rankorg_banner: String,
+    pub rankorg_footer: String,
 }
 
 pub struct CategoryView {
@@ -596,6 +600,8 @@ fn view(state: &AppState, url: &str, error: Option<String>, pages: Option<i64>) 
         a11y_checks: a11y_checks(),
         badges: state.config.landing_badges.clone(),
         cloudflare_verified: state.config.cloudflare_verified_bot(),
+        rankorg_banner: crate::rankorg::landing_link(&state.config.rankorg_url, "banner").into(),
+        rankorg_footer: crate::rankorg::landing_link(&state.config.rankorg_url, "footer").into(),
     }
 }
 
