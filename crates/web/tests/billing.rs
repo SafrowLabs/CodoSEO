@@ -689,8 +689,9 @@ async fn with_billing_on_the_landing_sends_the_paid_cards_to_billing() {
     assert_eq!(res.status, StatusCode::OK);
     for event in ["choose-lite", "choose-pro"] {
         assert!(
-            res.body
-                .contains(&format!(r#"href="/billing" data-umami-event="{event}""#)),
+            res.body.contains(&format!(
+                r#"href="/login?next=%2Fbilling" data-umami-event="{event}""#
+            )),
             "{event}: {}",
             res.body
         );
