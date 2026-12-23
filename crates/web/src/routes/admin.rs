@@ -11,7 +11,9 @@ use codoseo_store::accounts::Account;
 use codoseo_store::events::{self, EventKind, FunnelCount};
 use codoseo_store::interest::{self, SizeBucket};
 use codoseo_store::jobs::{self, FailedJob};
+use codoseo_store::telemetry::{self, InstallStats};
 use codoseo_store::{quick, stats};
+use time::OffsetDateTime;
 
 use crate::auth::{CurrentUser, email};
 use crate::config::Mode;
@@ -89,6 +91,40 @@ pub struct InterestView {
     pub more: bool,
 }
 
+/// The self-hosted installs that send usage data (`POST /telemetry`).
+pub struct InstallsView {
+    /// `(label, value)`
+    pub totals: Vec<(&'static str, String)>,
+    /// `(title, rows)`: the installs active in the last 30 days, split one way each.
+    pub splits: Vec<(&'static str, Vec<(String, String)>)>,
+}
+
+fn installs_view(s: InstallStats) -> InstallsView {
+    let rows = |split: Vec<(String, i64)>| {
+        split
+            .into_iter()
+            .map(|(value, n)| (value, fmt::thousands(n)))
+            .collect::<Vec<_>>()
+    };
+    let splits = if s.active_30d == 0 {
+        Vec::new()
+    } else {
+        vec![
+            ("Version", rows(s.versions)),
+            ("Platform", rows(s.platforms)),
+            ("Sites", rows(s.sites)),
+        ]
+    };
+    InstallsView {
+        totals: vec![
+            ("active in 7 days", fmt::thousands(s.active_7d)),
+            ("active in 30 days", fmt::thousands(s.active_30d)),
+            ("new in 30 days", fmt::thousands(s.new_30d)),
+        ],
+        splits,
+    }
+}
+
 #[derive(Template)]
 #[template(path = "admin/index.html")]
 pub struct AdminPage {
@@ -99,6 +135,8 @@ pub struct AdminPage {
     pub totals: Vec<(&'static str, String)>,
     pub jobs: Vec<JobRow>,
     pub interest: InterestView,
+    /// Cloud only: a self-hosted install receives no usage data.
+    pub installs: Option<InstallsView>,
 }
 
 fn label(kind: EventKind) -> &'static str {
@@ -243,6 +281,13 @@ async fn page(State(state): State<AppState>, user: CurrentUser) -> Result<Respon
     let agents = events::agent_funnel_counts(pool, 30).await?;
     let jobs = jobs::failed_jobs(pool, FAILED_JOBS_SHOWN).await?;
     let totals = stats::totals(pool).await?;
+    let installs = match state.config.mode {
+        Mode::Cloud => {
+            let today = OffsetDateTime::now_utc().date();
+            Some(installs_view(telemetry::install_stats(pool, today).await?))
+        }
+        Mode::SelfHost => None,
+    };
     Ok(html(&AdminPage {
         shell,
         tables: vec![
@@ -260,6 +305,7 @@ async fn page(State(state): State<AppState>, user: CurrentUser) -> Result<Respon
         ],
         jobs: jobs.iter().map(job_row).collect(),
         interest: interest_view(pool).await?,
+        installs,
     })?
     .into_response())
 }

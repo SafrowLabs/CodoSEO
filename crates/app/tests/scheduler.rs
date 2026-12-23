@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use codoseo::scheduler::{SchedulerContext, TickReport, next_weekly, tick};
+use codoseo_notify::Mailer;
 use codoseo_web::Mode;
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
@@ -29,6 +30,7 @@ fn ctx(db: &TestDb, mode: Mode) -> SchedulerContext {
         mode,
         base_url: url::Url::parse("https://codoseo.com").unwrap(),
         heartbeat_url: None,
+        telemetry_url: None,
         http: reqwest::Client::new(),
         unsubscribe: codoseo_web::unsubscribe::Signer::derive("test secret"),
     }
@@ -893,6 +895,125 @@ async fn the_heartbeat_url_is_pinged_and_its_failure_is_never_fatal() {
     // Nothing is listening at all.
     c.heartbeat_url = Some(url::Url::parse("http://127.0.0.1:9/ping").unwrap());
     assert_clean(&tick(&c, noon() + SignedDuration::from_secs(120)).await);
+}
+
+// ---- anonymous usage data ----------------------------------------------------------------
+
+/// The hosted service on a real port, with its own database.
+async fn hosted_service(db: &TestDb) -> url::Url {
+    let config = codoseo_web::Config::from_lookup(|k| {
+        let v = match k {
+            "CODOSEO_MODE" => "cloud",
+            "BASE_URL" => "https://codoseo.com",
+            "SECRET_KEY" => "test-secret",
+            "SMTP_URL" => "smtp://127.0.0.1:2525",
+            _ => return None,
+        };
+        Some(v.to_owned())
+    })
+    .unwrap();
+    let mailer = Mailer::from_config(config.smtp_url.as_deref(), &config.mail_from).unwrap();
+    let state = codoseo_web::AppState::new(db.pool.clone(), config, mailer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/telemetry", listener.local_addr().unwrap());
+    tokio::spawn(codoseo_web::serve(state, listener, std::future::pending()));
+    url.parse().unwrap()
+}
+
+async fn installs(db: &TestDb) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM telemetry_installs")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_install_sends_its_usage_data_to_the_hosted_service_once_a_day() {
+    let (install, hosted) = (TestDb::new().await, TestDb::new().await);
+    let mut c = ctx(&install, Mode::SelfHost);
+    c.telemetry_url = Some(hosted_service(&hosted).await);
+    account(&install, "owner@example.test", "self_hosted", "UTC", 1).await;
+
+    let first = tick(&c, noon()).await;
+    assert_clean(&first);
+    assert!(!first.telemetry_sent, "not on the day it starts");
+    assert_eq!(installs(&hosted).await, 0);
+
+    let tomorrow = noon() + SignedDuration::from_hours(24);
+    let report = tick(&c, tomorrow).await;
+    assert_clean(&report);
+    assert!(report.telemetry_sent);
+    let row: (String, String, String) =
+        sqlx::query_as("SELECT version, users, sites FROM telemetry_installs")
+            .fetch_one(&hosted.pool)
+            .await
+            .expect("the hosted service took it");
+    assert_eq!(
+        row,
+        (env!("CARGO_PKG_VERSION").into(), "1".into(), "0".into())
+    );
+
+    let again = tick(&c, tomorrow + SignedDuration::from_secs(60)).await;
+    assert!(!again.telemetry_sent);
+}
+
+#[tokio::test]
+async fn usage_data_that_is_off_or_undeliverable_never_fails_a_tick() {
+    let db = TestDb::new().await;
+    let mut c = ctx(&db, Mode::SelfHost);
+    let day = |n: i64| noon() + SignedDuration::from_hours(24 * n);
+
+    // Turned off by a variable, or the hosted service itself: not even an ID is made.
+    tick(&c, day(0)).await;
+    assert!(!tick(&c, day(1)).await.telemetry_sent);
+
+    // Nothing is listening, as in a closed network.
+    c.telemetry_url = Some("http://127.0.0.1:9/telemetry".parse().unwrap());
+    assert_clean(&tick(&c, day(2)).await);
+    let report = tick(&c, day(3)).await;
+    assert_clean(&report);
+    assert!(report.telemetry_sent);
+
+    // Turned off by the owner.
+    codoseo_store::telemetry::set_enabled(&db.pool, false)
+        .await
+        .unwrap();
+    let report = tick(&c, day(4)).await;
+    assert_clean(&report);
+    assert!(!report.telemetry_sent);
+}
+
+#[tokio::test]
+async fn only_a_self_hosted_install_that_allows_it_has_somewhere_to_send() {
+    let db = TestDb::new().await;
+    let url = |env: &'static [(&str, &str)]| {
+        let config = codoseo_web::Config::from_lookup(|k| {
+            env.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| (*v).to_owned())
+        })
+        .unwrap();
+        SchedulerContext::from_config(db.pool.clone(), &config).telemetry_url
+    };
+    assert_eq!(
+        url(&[]).unwrap().as_str(),
+        format!(
+            "{}{}",
+            codoseo_web::config::CODOSEO_AGENT_ORIGIN,
+            codoseo_web::routes::telemetry::PATH
+        )
+    );
+    assert_eq!(url(&[("CODOSEO_TELEMETRY", "off")]), None);
+    assert_eq!(url(&[("DO_NOT_TRACK", "1")]), None);
+    assert_eq!(
+        url(&[
+            ("CODOSEO_MODE", "cloud"),
+            ("BASE_URL", "https://codoseo.com"),
+            ("SECRET_KEY", "test-secret"),
+            ("SMTP_URL", "smtp://127.0.0.1:2525"),
+        ]),
+        None
+    );
 }
 
 #[tokio::test]

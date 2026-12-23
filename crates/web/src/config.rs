@@ -211,7 +211,15 @@ pub struct Config {
     /// still starts (a bad secret must not take the site down); the server roles log this as
     /// an error, and `codoseo bot-key check` fails on the same input.
     pub bot_auth_error: Option<String>,
+    /// The variable that turns this install's anonymous usage data off, if one does:
+    /// [`TELEMETRY_VAR`] or [`DO_NOT_TRACK_VAR`]. The hosted service never sends any.
+    pub telemetry_off_by: Option<&'static str>,
 }
+
+/// `off` stops a self-hosted install's daily anonymous usage data (docs/telemetry.md).
+pub const TELEMETRY_VAR: &str = "CODOSEO_TELEMETRY";
+/// The cross-tool opt-out (<https://consoledonottrack.com>); it wins over [`TELEMETRY_VAR`].
+pub const DO_NOT_TRACK_VAR: &str = "DO_NOT_TRACK";
 
 /// The most pages `CODOSEO_PROBE_URLS` may ask for (the worker clamps to it too).
 pub const MAX_PROBE_URLS: u8 = 10;
@@ -272,6 +280,7 @@ impl std::fmt::Debug for Config {
             .field("psi", &self.psi)
             .field("bot_auth", &self.bot_auth)
             .field("bot_auth_error", &self.bot_auth_error)
+            .field("telemetry_off_by", &self.telemetry_off_by)
             .finish()
     }
 }
@@ -295,6 +304,21 @@ pub enum ConfigError {
     Missing(&'static str),
     #[error("{name} is invalid: {reason}")]
     Invalid { name: &'static str, reason: String },
+}
+
+/// Which variable turns usage data off. `DO_NOT_TRACK` counts as set unless it says no;
+/// `CODOSEO_TELEMETRY` leaves it on only when it says yes, so a misspelt "off" is still off.
+fn telemetry_off_by(get: &impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let says = |name: &str, words: [&str; 4]| {
+        get(name).map(|v| words.iter().any(|w| v.trim().eq_ignore_ascii_case(w)))
+    };
+    if says(DO_NOT_TRACK_VAR, ["0", "false", "no", "off"]) == Some(false) {
+        Some(DO_NOT_TRACK_VAR)
+    } else if says(TELEMETRY_VAR, ["1", "true", "yes", "on"]) == Some(false) {
+        Some(TELEMETRY_VAR)
+    } else {
+        None
+    }
 }
 
 const DEFAULT_BIND: &str = "0.0.0.0:8080";
@@ -476,6 +500,7 @@ impl Config {
             psi: get("CODOSEO_PSI_KEY").is_some_and(|v| !v.trim().is_empty()),
             bot_auth,
             bot_auth_error,
+            telemetry_off_by: telemetry_off_by(&get),
         })
     }
 
@@ -938,6 +963,32 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_is_on_unless_a_variable_turns_it_off() {
+        let off_by = |env: &[(&str, &str)]| cfg(env).unwrap().telemetry_off_by;
+        for on in ["", " ", "on", "1", "TRUE", " yes "] {
+            assert_eq!(off_by(&[(TELEMETRY_VAR, on)]), None, "{on:?}");
+        }
+        // A value nobody listed was meant to turn it off.
+        for off in ["off", "OFF", "0", "false", "no", "disabled"] {
+            assert_eq!(
+                off_by(&[(TELEMETRY_VAR, off)]),
+                Some(TELEMETRY_VAR),
+                "{off:?}"
+            );
+        }
+        for on in ["", "0", "false"] {
+            assert_eq!(off_by(&[(DO_NOT_TRACK_VAR, on)]), None, "{on:?}");
+        }
+        for off in ["1", "true", "yes"] {
+            assert_eq!(
+                off_by(&[(DO_NOT_TRACK_VAR, off), (TELEMETRY_VAR, "on")]),
+                Some(DO_NOT_TRACK_VAR),
+                "{off:?}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_mode_is_rejected() {
         assert!(cfg(&[("CODOSEO_MODE", "nope")]).is_err());
     }
@@ -954,7 +1005,7 @@ mod tests {
         assert_eq!(u.website_id, "b9cc7518-902b-4283-adf6-e621a5a3bdf7");
         let one: Vec<_> = CLOUD.iter().chain(keys[1..].iter()).copied().collect();
         assert!(cfg(&one).unwrap().umami.is_none());
-        // Self-hosted makes no outside requests, so it never loads the tracker.
+        // Self-hosted pages load nothing from outside, so never the tracker.
         assert!(cfg(&keys).unwrap().umami.is_none());
         for bad in ["not a url", "javascript:alert(1)"] {
             let bad = [("UMAMI_SCRIPT_URL", bad), keys[1]];

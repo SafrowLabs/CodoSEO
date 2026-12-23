@@ -31,7 +31,7 @@
   </section>
 
   <h2>1. Who we are</h2>
-  <p>The hosted CodoSEO service at <a href="/">codoseo.com</a> is run by <strong>CodoSEO</strong>, a business in India. CodoSEO decides how and why your personal data is processed for the service, so it is the data fiduciary (or "controller") for it. This policy covers the hosted service only. A self-hosted copy of CodoSEO is run by whoever hosts it, and sends nothing to us.</p>
+  <p>The hosted CodoSEO service at <a href="/">codoseo.com</a> is run by <strong>CodoSEO</strong>, a business in India. CodoSEO decides how and why your personal data is processed for the service, so it is the data fiduciary (or "controller") for it. This policy covers the hosted service only. A self-hosted copy of CodoSEO is run by whoever hosts it, and sends us nothing except the <a href="#self-hosted">anonymous usage data</a> described below, which its owner can turn off.</p>
   <p>We wrote this policy with India's Digital Personal Data Protection Act, 2023 in mind, and we offer the rights below to everyone, wherever you live.</p>
 
   <h2>2. What we collect</h2>
@@ -59,6 +59,8 @@
   <p>The same applies when an AI assistant connected to our <a href="/connect">hosted connector</a> audits a site for you without an API key: we keep the site's address and results and the same hashed IP address, and set no cookie. We receive only what the assistant sends in its request, such as the address to audit, never your conversation with it.</p>
   <h3>Billing</h3>
   <p>For paid plans we keep your plan, its status and renewal dates, your Dodo Payments customer and subscription IDs, and the notifications Dodo Payments sends us about your subscription. <strong>We never receive or store card numbers</strong>: Dodo Payments collects payment details on its own checkout.</p>
+  <h3 id="self-hosted">Self-hosted installs</h3>
+  <p>Once a day, a self-hosted CodoSEO sends us a random install ID, its version, operating system and processor type, and rough ranges (such as "2-5") for how many sites, users and recent crawls it has. We use this to count installs and to decide which versions and platforms to support. It never includes a domain, URL, email address, name or crawl data, and we do not save an IP address with it. The owner can turn it off on the install's Account page, or by setting <code>CODOSEO_TELEMETRY=off</code> or <code>DO_NOT_TRACK=1</code>. The CodoSEO command-line tool sends us no usage data.</p>
   <h3>Server logs and analytics</h3>
   <ul>
     <li>Like any website, our servers and network process technical data such as IP addresses, browser user agents and the pages requested, to deliver the service, keep it secure and fix problems. Every request to codoseo.com passes through Cloudflare, which delivers the pages and blocks attacks. These logs are kept for a short time.</li>
@@ -99,6 +101,7 @@
     <li><strong>Sign-in links and sessions</strong>: deleted once they expire (15 minutes and 30 days).</li>
     <li><strong>API usage counts</strong>: 35 days. <strong>Revoked API keys</strong>: deleted 90 days after you revoke them.</li>
     <li><strong>Queued alerts and emails</strong>: deleted 14 days after they are sent, or 30 days after they fail.</li>
+    <li><strong>Self-hosted installs' usage data</strong>: only the latest from each install, deleted a year after we last hear from it.</li>
     <li><strong>Your account, sites and alert settings</strong>: for as long as you keep your account. When you delete it, we delete them, except records we must keep by law, such as payment records.</li>
   </ul>
 

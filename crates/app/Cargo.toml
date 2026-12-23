@@ -45,7 +45,7 @@ rmcp.workspace = true
 dirs.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["json"] }
 jiff.workspace = true
 time.workspace = true
 xxhash-rust.workspace = true

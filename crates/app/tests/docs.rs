@@ -89,3 +89,41 @@ fn the_api_and_mcp_docs_list_every_ai_change_kind() {
         }
     }
 }
+
+/// docs/telemetry.md promises to list everything a self-hosted install sends, so a new field has
+/// to be written up there (and in the privacy policy) before this passes.
+#[test]
+fn the_usage_data_doc_lists_every_field_that_is_sent() {
+    use codoseo_store::telemetry::{Ping, Range, SCHEMA};
+    let ping = Ping {
+        schema: SCHEMA,
+        install_id: uuid::Uuid::new_v4(),
+        version: "0.1.0".into(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        sites: Range::To5,
+        users: Range::One,
+        crawls_30d: Range::To100,
+    };
+    let sent = serde_json::to_value(&ping).unwrap();
+    let mut sent: Vec<&String> = sent.as_object().unwrap().keys().collect();
+    sent.sort();
+
+    let text = std::fs::read_to_string(docs().join("telemetry.md")).expect("telemetry.md");
+    let mut listed: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `")?.split_once("` |"))
+        .map(|(field, _)| field.to_owned())
+        .collect();
+    listed.sort();
+    assert_eq!(sent, listed.iter().collect::<Vec<_>>());
+
+    // The example is a real one.
+    let json = text
+        .split_once("```json")
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .expect("an example")
+        .0;
+    let example: Ping = serde_json::from_str(json).expect("the example parses");
+    assert_eq!(example.problem(), None);
+}

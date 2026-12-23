@@ -11,7 +11,9 @@ use codoseo_store::jobs::JobQueue;
 use codoseo_store::plans;
 use codoseo_store::schedule::{self, DueSite};
 use codoseo_store::suppressions::Scope;
+use codoseo_store::telemetry;
 use codoseo_web::auth::session;
+use codoseo_web::config::TELEMETRY_VAR;
 use codoseo_web::metrics;
 use codoseo_web::unsubscribe::{Signer, Unsubscribe};
 use codoseo_web::{Config, Mode};
@@ -110,6 +112,9 @@ const DUE_BATCH: i64 = 100;
 const PAID_SCHEDULED_PRIORITY: i16 = 3;
 const FREE_SCHEDULED_PRIORITY: i16 = 5;
 
+/// The hosted service's endpoint for usage data (`codoseo_web::routes::telemetry`).
+const TELEMETRY_URL: &str = "https://codoseo.com/telemetry";
+
 /// Everything a tick needs besides the time.
 #[derive(Clone)]
 pub struct SchedulerContext {
@@ -120,6 +125,9 @@ pub struct SchedulerContext {
     pub base_url: Url,
     /// `SCHEDULER_HEARTBEAT_URL`: pinged with a GET after each tick (a dead-man's switch).
     pub heartbeat_url: Option<Url>,
+    /// Where the daily anonymous usage data goes (docs/telemetry.md). `None` in the cloud and
+    /// when a variable turned it off; the owner's switch is read before each send.
+    pub telemetry_url: Option<Url>,
     pub http: reqwest::Client,
     /// Signs the unsubscribe link in the "Keep monitoring?" email.
     pub unsubscribe: Signer,
@@ -146,6 +154,8 @@ impl SchedulerContext {
             base_url: config.base_url.clone(),
             unsubscribe: Signer::derive(&config.secret_key),
             heartbeat_url,
+            telemetry_url: (config.mode == Mode::SelfHost && config.telemetry_off_by.is_none())
+                .then(|| Url::parse(TELEMETRY_URL).expect("static url")),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .user_agent(concat!("CodoSEO/", env!("CARGO_PKG_VERSION")))
@@ -183,6 +193,7 @@ pub fn spawn(
 pub async fn scheduler_loop(ctx: SchedulerContext, shutdown: CancellationToken) {
     let mut interval = tokio::time::interval(TICK_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    announce_telemetry(&ctx).await;
     loop {
         tokio::select! {
             _ = interval.tick() => {}
@@ -215,6 +226,8 @@ pub struct TickReport {
     pub warnings_reset: u64,
     pub paused: u64,
     pub active_events: u64,
+    /// The day's usage data was due and sent off, whether or not it arrived.
+    pub telemetry_sent: bool,
     /// Steps that failed, by name. The other steps still ran.
     pub failures: Vec<(&'static str, String)>,
 }
@@ -278,6 +291,10 @@ pub async fn tick(ctx: &SchedulerContext, now: Timestamp) -> TickReport {
     match schedule::record_heartbeat(&ctx.pool, at).await {
         Ok(()) => ping_heartbeat(ctx).await,
         Err(e) => report.fail("heartbeat", e),
+    }
+    match send_telemetry(ctx, at).await {
+        Ok(sent) => report.telemetry_sent = sent,
+        Err(e) => report.fail("telemetry", e),
     }
     metrics::scheduler_tick(unix_now());
     report
@@ -425,6 +442,33 @@ async fn warn_inactive(ctx: &SchedulerContext, now: OffsetDateTime) -> Result<u6
 /// "Dec", for the reminder's pause date.
 fn month_name(m: time::Month) -> String {
     m.to_string().chars().take(3).collect()
+}
+
+/// Says at startup that usage data is on and how to turn it off, a day before the first is sent.
+async fn announce_telemetry(ctx: &SchedulerContext) {
+    if ctx.telemetry_url.is_some() && telemetry::enabled(&ctx.pool).await.unwrap_or(false) {
+        tracing::info!(
+            "anonymous usage data is on: version, platform and rough counts, once a day, never a \
+             domain, URL or email. The Account page shows exactly what is sent and turns it off; \
+             so does {TELEMETRY_VAR}=off. See docs/telemetry.md"
+        );
+    }
+}
+
+/// Sends the day's usage data if it is due. An install that can't reach the endpoint (a closed
+/// network) is fine as it is, so a failed send is only a debug line and waits for the next day.
+async fn send_telemetry(ctx: &SchedulerContext, now: OffsetDateTime) -> Result<bool, sqlx::Error> {
+    let Some(url) = &ctx.telemetry_url else {
+        return Ok(false);
+    };
+    let Some(ping) = telemetry::take_due(&ctx.pool, now).await? else {
+        return Ok(false);
+    };
+    let sent = ctx.http.post(url.clone()).json(&ping).send().await;
+    if let Err(error) = sent.and_then(|r| r.error_for_status()) {
+        tracing::debug!(%error, "usage data was not delivered");
+    }
+    Ok(true)
 }
 
 /// Pings `SCHEDULER_HEARTBEAT_URL`, if set. A failure is logged and nothing more.
