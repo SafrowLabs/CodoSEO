@@ -520,6 +520,7 @@ async fn a_digest_goes_out_on_monday_at_eight_in_the_accounts_time_zone() {
         mode: Mode::Cloud,
         base_url: Url::parse("https://codoseo.test").unwrap(),
         heartbeat_url: None,
+        telemetry_url: None,
         http: reqwest::Client::new(),
         unsubscribe: codoseo_web::unsubscribe::Signer::derive("test secret"),
     };

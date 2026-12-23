@@ -100,6 +100,15 @@ After each monitored crawl the worker fetches a few important pages as the AI se
 | `SENTRY_DSN` | none | web, worker, all, migrate | Report panics and errors to Sentry. Nothing is sent without it. An invalid DSN is logged and ignored. |
 | `SENTRY_ENVIRONMENT` | the value of `CODOSEO_MODE`, or `selfhost` | same | Environment name attached to Sentry events. |
 
+## Anonymous usage data
+
+Self-hosted installs only: once a day the scheduler sends the version, platform and rough counts to codoseo.com. [telemetry.md](telemetry.md) lists everything in it.
+
+| Variable | Default | Roles | Meaning |
+|---|---|---|---|
+| `CODOSEO_TELEMETRY` | on | web, all | `off` stops it. Any value other than `on`, `1`, `true` or `yes` counts as `off`. The owner can also turn it off under **Account**. |
+| `DO_NOT_TRACK` | none | web, all | The [cross-tool opt-out](https://consoledonottrack.com). Any value other than `0`, `false`, `no` or `off` stops it, whatever `CODOSEO_TELEMETRY` says. |
+
 ## Web Bot Auth (signed crawler requests)
 
 Off unless `CODOSEO_BOT_SIGNING_KEY` is set. Set it on the web app and the worker with the same value. How to make a key, rotate it and test it is in [web-bot-auth.md](web-bot-auth.md).

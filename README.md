@@ -600,7 +600,7 @@ This repository is also a Claude Code plugin marketplace: `/plugin marketplace a
 
 ## Web app and self-hosting
 
-The web app lets you add sites, run crawls, and work through them in a URL explorer (filters for status, indexability, content type and every check; a SERP preview; inlinks; reconstructed headers), a site audit (Overall, SEO and GEO scores, one ranked fix list across SEO and AI with a fix prompt for each issue, the score trend, which AI products can reach your pages, then response codes, response time, crawl depth and issues by area), and a changes view that compares each crawl with the one before. It can crawl on a schedule and alert you by email, Slack, Discord or webhook. After a migration or a redesign, **Check a list of URLs** (on the Crawls page) takes the old addresses, pasted or as a `.txt` or `.csv` file, and shows where each one ends up: the redirect chain with each hop's status, whether it lands on a live, indexable page, and the page's issues, with a CSV download. A list check is not a crawl: it fetches exactly the listed addresses (no query parameter stripped) on the site's own hosts, at the site's crawl speed and under its robots.txt and access settings (its pages to skip and keep to don't apply), and never changes the audit, scores, changes or alerts. It counts as a manual crawl against the plan's allowance, and each site keeps its last 10. It runs on Postgres and needs nothing else: no Redis, no outside requests (fonts and scripts are bundled).
+The web app lets you add sites, run crawls, and work through them in a URL explorer (filters for status, indexability, content type and every check; a SERP preview; inlinks; reconstructed headers), a site audit (Overall, SEO and GEO scores, one ranked fix list across SEO and AI with a fix prompt for each issue, the score trend, which AI products can reach your pages, then response codes, response time, crawl depth and issues by area), and a changes view that compares each crawl with the one before. It can crawl on a schedule and alert you by email, Slack, Discord or webhook. After a migration or a redesign, **Check a list of URLs** (on the Crawls page) takes the old addresses, pasted or as a `.txt` or `.csv` file, and shows where each one ends up: the redirect chain with each hop's status, whether it lands on a live, indexable page, and the page's issues, with a CSV download. A list check is not a crawl: it fetches exactly the listed addresses (no query parameter stripped) on the site's own hosts, at the site's crawl speed and under its robots.txt and access settings (its pages to skip and keep to don't apply), and never changes the audit, scores, changes or alerts. It counts as a manual crawl against the plan's allowance, and each site keeps its last 10. It runs on Postgres and needs nothing else: no Redis, and its pages load nothing from outside (fonts and scripts are bundled).
 
 ![The site audit: the Overall, SEO and GEO score cards, the ranked fix list, the score trend and the AI bots table](docs/images/site-audit/site-audit-light.png)
 
@@ -621,6 +621,8 @@ docker compose up -d
 ```
 
 Then open <http://localhost:8080>. The first account to sign in becomes the owner. Sign-in uses magic links; without an email server (`SMTP_URL`) the link is printed in the container log (`docker compose logs codoseo`).
+
+Once a day a self-hosted install sends anonymous usage data: its version, platform and rough counts, never a domain, URL or email. Turn it off under **Account** or with `CODOSEO_TELEMETRY=off`; [docs/telemetry.md](docs/telemetry.md) shows everything that is sent. The command-line tool sends none.
 
 ### Hosted plans
 
@@ -652,6 +654,7 @@ DATABASE_URL=postgres://localhost/codoseo codoseo all
 
 - [docs/self-hosting.md](docs/self-hosting.md): install, email, GitHub sign-in, reverse proxy, upgrades, backups
 - [docs/configuration.md](docs/configuration.md): every environment variable
+- [docs/telemetry.md](docs/telemetry.md): the anonymous usage data a self-hosted install sends, and how to turn it off
 - [docs/deploy-coolify.md](docs/deploy-coolify.md): Coolify template and the two-container layout
 - [docs/operations.md](docs/operations.md): logs, metrics, health checks, upgrades
 - [docs/mcp.md](docs/mcp.md) and [docs/api.md](docs/api.md): agent access, and the [deploy webhook](docs/api.md#deploy-webhook) that rechecks a monitored site after each deploy

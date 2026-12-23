@@ -14,10 +14,16 @@ use crate::state::AppState;
 
 /// Exact paths that take machine-to-machine POSTs authenticated some other way (signatures,
 /// API keys): Dodo's billing webhook and the SES feedback hook, which are signed, and the MCP
-/// server, which takes a Bearer key and never a cookie. An exact match, so nothing under or
+/// server, which takes a Bearer key and never a cookie. Usage data from self-hosted installs is
+/// anonymous, so it has nothing to authenticate and reads no cookie. An exact match, so nothing under or
 /// beside these paths is exempt by accident (`/mcp/` isn't routed, so it has no exemption
 /// either).
-const EXEMPT_PATHS: &[&str] = &["/billing/webhook", mcp::PATH, crate::routes::ses_hook::PATH];
+const EXEMPT_PATHS: &[&str] = &[
+    "/billing/webhook",
+    mcp::PATH,
+    crate::routes::ses_hook::PATH,
+    crate::routes::telemetry::PATH,
+];
 
 /// The REST API: Bearer-authenticated, it never looks at cookies, so a cross-site form post has
 /// nothing to ride on. Under this prefix (with the slash) only. Unsubscribe links take a

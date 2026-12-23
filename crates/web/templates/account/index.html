@@ -30,6 +30,16 @@
         <div style="flex:1"><b style="font-weight:500">Allow new signups</b><div class="hint">{% if signups_open %}Anyone who can reach this instance can create an account.{% else %}Only existing accounts can sign in.{% endif %}</div></div>
         <button class="switch" type="submit" role="switch" aria-checked="{{ signups_open }}" aria-label="Allow new signups"></button>
       </form>
+      {% if let Some(t) = telemetry %}
+      <div class="card-pad" style="border-top:1px solid var(--line-soft);display:grid;grid-template-columns:minmax(0,1fr);gap:10px">
+        <form method="post" action="/account/telemetry" style="display:flex;align-items:center;gap:14px">
+          <input type="hidden" name="on" value="{% if t.on %}false{% else %}true{% endif %}">
+          <div style="flex:1"><b style="font-weight:500">Share anonymous usage data</b><div class="hint">{% if let Some(name) = t.off_by %}Off: <code>{{ name }}</code> is set for this install.{% else if t.on %}Sent to codoseo.com once a day, so we know how many installs there are and which versions they run. Never a domain, URL or email.{% else %}Off. Nothing is sent.{% endif %}</div></div>
+          {% if t.off_by.is_none() %}<button class="switch" type="submit" role="switch" aria-checked="{{ t.on }}" aria-label="Share anonymous usage data"></button>{% endif %}
+        </form>
+        <details class="hint" data-telemetry-payload><summary style="cursor:pointer">{% if t.on %}See exactly what is sent{% else %}See what it would send{% endif %}</summary><pre class="mono" style="margin:8px 0 0;overflow-x:auto">{{ t.payload }}</pre></details>
+      </div>
+      {% endif %}
     </div>
     {% endif %}
   </div>

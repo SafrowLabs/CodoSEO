@@ -30,6 +30,7 @@ pub struct RetentionReport {
     pub api_usage_deleted: u64,
     pub revoked_keys_deleted: u64,
     pub backlink_lookups_deleted: u64,
+    pub quiet_installs_forgotten: u64,
 }
 
 /// Runs every cleanup pass once. `self_hosted_history_days` overrides the self-hosted
@@ -138,6 +139,7 @@ pub async fn run(
     let api_usage_deleted = crate::api_keys::delete_old_usage(pool).await?;
     let revoked_keys_deleted = crate::api_keys::delete_old_revoked(pool).await?;
     let backlink_lookups_deleted = crate::backlink_lookups::delete_old(pool).await?;
+    let quiet_installs_forgotten = crate::telemetry::forget_quiet(pool).await?;
 
     Ok(RetentionReport {
         crawls_trimmed,
@@ -152,6 +154,7 @@ pub async fn run(
         api_usage_deleted,
         revoked_keys_deleted,
         backlink_lookups_deleted,
+        quiet_installs_forgotten,
     })
 }
 

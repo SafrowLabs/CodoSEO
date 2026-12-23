@@ -1,6 +1,6 @@
 # Self-hosting
 
-CodoSEO needs Postgres and one container. There is no Redis, no queue service and no outside requests (fonts and scripts are bundled). The `all` role runs the web app, a crawl worker, the job runner and the scheduler in one process, and applies pending migrations when it starts.
+CodoSEO needs Postgres and one container. There is no Redis and no queue service, and its pages load nothing from outside (fonts and scripts are bundled). Once a day it sends [anonymous usage data](telemetry.md) (its version, platform and rough counts, never a domain, URL or email), which you can [turn off](#usage-data). The `all` role runs the web app, a crawl worker, the job runner and the scheduler in one process, and applies pending migrations when it starts.
 
 ## Docker Compose
 
@@ -29,6 +29,7 @@ Settings you may want in `.env` (all optional; [configuration.md](configuration.
 | `ADMIN_EMAILS` | none | Admin pages. |
 | `RETENTION_DAYS_SELFHOST` | `365` | Days of crawl history to keep. |
 | `CRAWLER_USER_AGENT` | `CodoSEO-SelfHosted/1.0` | Your crawler's own name and contact URL. |
+| `CODOSEO_TELEMETRY` | on | `off` stops the daily [anonymous usage data](telemetry.md). |
 
 A template with all of these is in `deploy/.env.example`.
 
@@ -68,6 +69,10 @@ codoseo.example.com {
 Self-hosted crawls may reach private and internal addresses (an intranet, a staging server on your network), which the hosted cloud refuses. Crawls identify as `CodoSEO-SelfHosted/1.0`, never as CodoSEObot, and are not signed. There are no plan limits, but each crawl stops at 100,000 pages or 24 hours.
 
 To crawl under a name of your own, set `CRAWLER_USER_AGENT` to your crawler's name and a contact URL, for example `Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)`. A name that claims to be CodoSEObot is refused at startup. A white-label deployment under the [commercial licence](../COMMERCIAL-LICENSE.md) must set it; see the [licensing FAQ](licensing.md).
+
+## Usage data
+
+Once a day the app tells codoseo.com that this install exists: a random ID, the version, the platform, and ranges such as "2-5" for how many sites, users and recent crawls it has. It never sends a domain, URL, email or crawl data. The first one goes out a day after the first start. The owner can see exactly what is sent, and turn it off, under **Account**; `CODOSEO_TELEMETRY=off` and `DO_NOT_TRACK=1` turn it off too. Everything about it is in [telemetry.md](telemetry.md).
 
 ## Without Docker
 

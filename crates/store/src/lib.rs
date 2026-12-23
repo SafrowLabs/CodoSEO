@@ -43,3 +43,4 @@ pub mod sitemaps;
 pub mod sites;
 pub mod stats;
 pub mod suppressions;
+pub mod telemetry;
