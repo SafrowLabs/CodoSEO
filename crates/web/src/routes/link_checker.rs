@@ -3,19 +3,22 @@
 //! ([`codoseo_store::backlink_lookups`]) and `/dofollow-link-checker/{id}` shows which links are
 //! there, whether they are dofollow, and what could not be checked.
 //!
+//! The pages are pasted, or come from the visitor's own Google Search Console links export
+//! ([`crate::link_import`]): one page from each linking site first.
+//!
 //! No account, no email and nothing watched afterwards. It opens pages on other sites for anyone
 //! who asks, so it has its own Turnstile action, hourly and daily runs per visitor and a cap on
 //! runs waiting; the checker itself keeps to each site's robots.txt and pace.
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{Form, Path, State};
+use axum::extract::multipart::Field;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use codoseo_core::backlink::{BacklinkCheck, LinkState, Reading};
 use codoseo_core::plan::{Plan, PlanLimits};
-use codoseo_crawler::list::InputKind;
 use codoseo_store::backlink_lookups::{
     self as lookups, KEEP_DAYS, LookupStatus, MAX_PAGES, Started,
 };
@@ -27,6 +30,7 @@ use crate::abuse::{self, ClientIp};
 use crate::config::UmamiConfig;
 use crate::error::AppError;
 use crate::fmt;
+use crate::link_import::{self, Links, MAX_FILE_BYTES};
 use crate::render::{Hx, html};
 use crate::routes::backlinks::{AnchorView, badge, linking_pages};
 use crate::routes::quick::require_cloud;
@@ -42,7 +46,12 @@ const MAX_TEXT: usize = 64 * 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(PATH, get(page).post(start))
+        .route(
+            PATH,
+            get(page)
+                .post(start)
+                .layer(DefaultBodyLimit::max(MAX_FILE_BYTES + 128 * 1024)),
+        )
         .route(&format!("{PATH}/{{id}}"), get(result))
         .route(ALIAS, get(alias))
 }
@@ -69,6 +78,8 @@ pub struct CheckerPage {
     pub form: FormView,
     pub turnstile_site_key: Option<String>,
     pub max: usize,
+    /// The largest file read, in MB.
+    pub max_mb: usize,
     /// Links a site has on Lite and on Pro.
     pub lite: String,
     pub pro: String,
@@ -87,6 +98,7 @@ fn render_form(state: &AppState, status: StatusCode, form: FormView) -> Result<R
             form,
             turnstile_site_key: state.config.turnstile.as_ref().map(|t| t.site_key.clone()),
             max: MAX_PAGES,
+            max_mb: MAX_FILE_BYTES / 1024 / 1024,
             lite: plan_links(Plan::Lite),
             pro: plan_links(Plan::Pro),
         })?,
@@ -99,28 +111,73 @@ async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
     render_form(&state, StatusCode::OK, FormView::default())
 }
 
-#[derive(Deserialize)]
-pub struct CheckerForm {
-    #[serde(default)]
+/// What the form sent.
+#[derive(Default)]
+struct Sent {
     site: String,
-    #[serde(default)]
     pages: String,
+    file: Option<Result<Links, String>>,
     /// Added to the form by Cloudflare's Turnstile script.
-    #[serde(rename = "cf-turnstile-response", default)]
     turnstile: Option<String>,
+}
+
+/// A text field up to `max` bytes; `None` when it is longer or not text.
+async fn text(field: &mut Field<'_>, max: usize) -> Option<String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > max {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).ok()
+}
+
+async fn read_form(mut multipart: Multipart) -> Result<Sent, String> {
+    let mut sent = Sent::default();
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| link_import::upload_error(&e))?
+    {
+        match field.name() {
+            Some("site") => sent.site = text(&mut field, 4096).await.unwrap_or_default(),
+            Some("pages") => sent.pages = text(&mut field, MAX_TEXT).await.unwrap_or_default(),
+            Some("cf-turnstile-response") => sent.turnstile = text(&mut field, 4096).await,
+            Some("file") if field.file_name().is_some_and(|n| !n.is_empty()) => {
+                // The form sends the site before the file.
+                let site = parse_start_url(&sent.site).ok();
+                let read = link_import::read(&mut field, site.as_ref()).await;
+                // A file cut off mid-way ends the form too.
+                let failed = read.is_err();
+                sent.file = Some(read);
+                if failed {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(sent)
 }
 
 async fn start(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
-    Form(form): Form<CheckerForm>,
+    multipart: Multipart,
 ) -> Result<Response, AppError> {
     require_cloud(&state)?;
-    let text = if form.pages.len() > MAX_TEXT {
-        String::new()
-    } else {
-        form.pages
+    let form = match read_form(multipart).await {
+        Ok(form) => form,
+        Err(error) => {
+            let form = FormView {
+                error: Some(error),
+                ..FormView::default()
+            };
+            return render_form(&state, StatusCode::BAD_REQUEST, form);
+        }
     };
+    let text = form.pages;
     let refuse = |status: StatusCode, error: String, left_out: Vec<String>| {
         render_form(
             &state,
@@ -139,11 +196,29 @@ async fn start(
         Ok(_) => return refuse(bad, "That address is too long.".to_owned(), Vec::new()),
         Err(e) => return refuse(bad, e, Vec::new()),
     };
-    let pages = linking_pages(&text, InputKind::Lines, &site, MAX_PAGES, state.config.mode);
+    let mut pages = linking_pages(&text, &site, MAX_PAGES, state.config.mode);
+    // `of`: how many pages the file listed, when it holds more than are opened.
+    let mut of = None;
+    match form.file {
+        None => {}
+        Some(Err(e)) => return refuse(bad, e, Vec::new()),
+        Some(Ok(links)) => {
+            let room = MAX_PAGES - pages.urls.len();
+            let pick = link_import::pick(&links, &site, &pages.urls, room, state.config.mode);
+            if pick.usable == 0 && pages.urls.is_empty() {
+                let why = link_import::nothing_usable(&links, &site);
+                return refuse(bad, why, Vec::new());
+            }
+            of = (pick.usable > pick.urls.len()).then_some(links.listed);
+            pages.urls.extend(pick.urls);
+        }
+    }
     if pages.urls.is_empty() {
         return refuse(
             bad,
-            "Add at least one page on another site that should link to yours.".to_owned(),
+            "Upload your Search Console file, or paste at least one page on another site that \
+             should link to yours."
+                .to_owned(),
             pages.left_out,
         );
     }
@@ -170,7 +245,10 @@ async fn start(
         .unwrap_or_default();
     let urls: Vec<String> = pages.urls.iter().map(Url::to_string).collect();
     match lookups::start(&state.pool, site.as_str(), &urls, &hashes).await? {
-        Started::Queued(id) => Ok(Redirect::to(&format!("{PATH}/{id}")).into_response()),
+        Started::Queued(id) => {
+            let of = of.map(|n| format!("?of={n}")).unwrap_or_default();
+            Ok(Redirect::to(&format!("{PATH}/{id}{of}")).into_response())
+        }
         Started::Busy => refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "Many checks are running right now. Please try again in a minute.".to_owned(),
@@ -278,6 +356,8 @@ pub struct ResultsPage {
     pub umami: Option<UmamiConfig>,
     pub domain: String,
     pub results: ResultsView,
+    /// `9,451`: the pages in the visitor's file, when these are only some of them.
+    pub of: Option<String>,
     pub keep_days: i32,
     pub lite: String,
     pub pro: String,
@@ -326,10 +406,16 @@ fn results_view(l: &lookups::Lookup) -> ResultsView {
     }
 }
 
+#[derive(Deserialize)]
+struct ResultQuery {
+    of: Option<u32>,
+}
+
 async fn result(
     State(state): State<AppState>,
     hx: Hx,
     Path(id): Path<String>,
+    Query(q): Query<ResultQuery>,
 ) -> Result<Response, AppError> {
     require_cloud(&state)?;
     let id: Uuid = id.parse().map_err(|_| AppError::NotFound)?;
@@ -347,6 +433,10 @@ async fn result(
     Ok(html(&ResultsPage {
         umami: state.config.umami.clone(),
         domain,
+        of: q
+            .of
+            .filter(|n| *n as usize > results.rows.len())
+            .map(fmt::thousands),
         results,
         keep_days: KEEP_DAYS,
         lite: plan_links(Plan::Lite),

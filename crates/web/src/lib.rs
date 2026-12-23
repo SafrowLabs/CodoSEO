@@ -16,6 +16,7 @@ pub mod fmt;
 pub mod free_audit;
 pub mod health;
 pub mod layout;
+pub mod link_import;
 pub mod live;
 pub mod live_audit;
 pub mod metrics;

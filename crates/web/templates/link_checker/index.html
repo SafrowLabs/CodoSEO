@@ -6,7 +6,7 @@
 {% block title %}Dofollow link checker: are your backlinks still live?{% endblock %}
 {% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
 {% block head %}
-<meta name="description" content="Paste the pages that link to you and see which links are dofollow, nofollow, sponsored or gone, with their anchor text. Free, no sign-up.">
+<meta name="description" content="Paste the pages that link to you, or upload your Search Console export, and see which links are dofollow, nofollow or gone. Free, no sign-up.">
 {% call seo::social(base, "/dofollow-link-checker", "Dofollow link checker", "See which of your backlinks are live and dofollow, and which are nofollow or gone. Free, no sign-up.") %}{% endcall %}
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/dofollow-link-checker","url":"{{ base }}/dofollow-link-checker","name":"Dofollow link checker","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"},"about":{"@id":"{{ base }}/#app"}}
@@ -24,15 +24,25 @@
   <div class="prose sv-intro">
     <p class="l-eyebrow">Free backlink tool</p>
     <h1 class="q-title">Dofollow link checker</h1>
-    <p>Paste the pages that should link to you. We open each one and tell you if the link is there, if it is dofollow or nofollow, and what its anchor text says.</p>
+    <p>Paste the pages that should link to you, or upload the list Google Search Console has of them. We open each one and tell you if the link is there, if it is dofollow or nofollow, and what its anchor text says.</p>
   </div>
 
-  <form class="card lc-form bl-form" id="check" method="post" action="/dofollow-link-checker">
+  <form class="card lc-form bl-form" id="check" method="post" action="/dofollow-link-checker" enctype="multipart/form-data">
     {% if let Some(e) = form.error %}<div class="lc-alert" role="alert">{{ e }}{% if !form.left_out.is_empty() %}<ul class="bl-left">{% for l in form.left_out %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
     <label class="lc-label" for="bl-site">Your site</label>
     <input class="input" id="bl-site" name="site" type="text" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false" required placeholder="example.com" value="{{ form.site }}">
     <label class="lc-label" for="bl-pages">Pages that link to you, one per line</label>
-    <textarea class="input mono lc-textarea bl-textarea" id="bl-pages" name="pages" rows="7" required spellcheck="false" autocomplete="off" placeholder="https://blog.example.org/best-tools&#10;https://news.example.net/interview">{{ form.pages }}</textarea>
+    <textarea class="input mono lc-textarea bl-textarea" id="bl-pages" name="pages" rows="5" spellcheck="false" autocomplete="off" placeholder="https://blog.example.org/best-tools&#10;https://news.example.net/interview">{{ form.pages }}</textarea>
+    <div class="lc-or"><span>or</span></div>
+    <details class="bl-gsc"{% if form.pages.is_empty() %} open{% endif %}>
+      <summary>Don't know who links to you? Use your Google Search Console list</summary>
+      <div class="bl-gsc-body">
+      {% include "partials/search_console_steps.html" %}
+      <label class="lc-label" for="bl-file">The file you downloaded</label>
+      <input class="lc-file" id="bl-file" name="file" type="file" accept=".csv,.zip,.txt,.tsv,text/csv,text/plain,application/zip">
+      <p class="lc-hint">We check {{ max }} pages from it, one from each site first. Up to {{ max_mb }} MB. The file itself is not kept.</p>
+      </div>
+    </details>
     {% if let Some(key) = turnstile_site_key %}{% call ts::widget(key, "backlinks") %}{% endcall %}{% endif %}
     <div class="lc-actions"><button class="btn btn-primary" type="submit">Check the links</button><span class="lc-hint">Up to {{ max }} pages. No sign-up.</span></div>
   </form>
@@ -59,7 +69,7 @@
   <section class="sv-section prose" aria-labelledby="questions">
     <h2 id="questions">Questions</h2>
     <h3>Does it find all my backlinks?</h3>
-    <p>No. It checks pages you already know about. For a list to start from, open Google Search Console, go to Links and export your latest links. It is free for your own site.</p>
+    <p>It checks the pages you give it. If you don't know them, Google does: Search Console lists the pages that link to your site, free for the site's owner. <a href="#check">Export that list</a> and upload it here. Google calls it a sample, not every link, and some of the links in it may be gone by now. That is what this checker finds out.</p>
     <h3>How do I make sure a link is dofollow?</h3>
     <p>There is no dofollow tag. A link is dofollow when its <code>rel</code> attribute has none of <code>nofollow</code>, <code>sponsored</code> or <code>ugc</code>, and the page's robots tag doesn't say <code>nofollow</code>. This checker reads both.</p>
     <h3>Is a nofollow link worthless?</h3>

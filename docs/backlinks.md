@@ -2,9 +2,23 @@
 
 List the pages on other sites that link to yours, and CodoSEO opens each one on a schedule to see whether the link is still there and still dofollow. When a link goes away or gets weaker, your alert channels hear about it.
 
-It checks the pages you list. It does not search the web for links you don't know about. A good list to start from is Google Search Console's: open **Links**, then **Export external links**, **Latest links**, and upload the `.csv` file as it is.
+It checks the pages you give it. It does not search the web for links you don't know about, but Google does: see [importing them](#importing-from-google-search-console).
 
 Open **Backlinks** in a site's sidebar (<kbd>G</kbd> <kbd>B</kbd>).
+
+## Importing from Google Search Console
+
+Search Console lists the pages that link to your site, free for its owner.
+
+1. Open the [Links report](https://search.google.com/search-console/links) and pick your site.
+2. Click **Export external links**, then **Latest links**.
+3. Choose **Download CSV** and upload the file under **Backlinks**. If you exported to Google Sheets, use **File**, **Download**, **Comma-separated values** there first.
+
+A `.csv`, or a `.zip` holding one, of up to 20 MB is read, which covers the 100,000 rows Search Console exports. Any other table with a linking page's address in each row works too. The file itself is not kept.
+
+When the file has more pages than your plan watches, one page is taken from each linking site first, in the file's order (Latest links puts the newest first), then a second from each, and so on. Pages already on your list, your own pages and private addresses are passed over. Upload a fresh export later and sites that are not on your list yet come first.
+
+Google calls the report a sample, not every link, and says some of the links in it may have been removed since. The first check shows which.
 
 ## What is checked
 
@@ -51,4 +65,4 @@ Every listed page is on someone else's site. The checker reads that site's robot
 
 ## The public checker
 
-The cloud also has a free page, `/dofollow-link-checker`, that runs the same check once for up to 20 pages without an account. Results are kept for 7 days.
+The cloud also has a free page, `/dofollow-link-checker`, that runs the same check once for up to 20 pages without an account, pasted or taken from a Search Console export the same way. Results are kept for 7 days.

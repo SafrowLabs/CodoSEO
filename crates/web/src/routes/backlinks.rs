@@ -4,16 +4,17 @@
 //!
 //! - `GET /s/{site}/backlinks`: the list, `?show=` one kind of link, `?page=` further down. While
 //!   links are being checked the list polls itself.
-//! - `POST /s/{site}/backlinks`: adds pages, pasted or from a .txt or .csv file (a Search Console
-//!   links export works as it is).
+//! - `POST /s/{site}/backlinks/import`: adds pages from a file, meant for Google Search Console's
+//!   links export ([`crate::link_import`]): one page from each linking site first.
+//! - `POST /s/{site}/backlinks`: adds the pages pasted, one a line.
 //! - `POST /s/{site}/backlinks/check`: makes the links due now.
 //! - `POST /s/{site}/backlinks/{id}/remove`: takes one off the list.
 
 use askama::Template;
-use axum::Router;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use axum::{Form, Router};
 use codoseo_core::backlink::{FoundLink, LinkState};
 use codoseo_core::plan::{Plan, PlanLimits, Schedule};
 use codoseo_crawler::backlinks::site_scope;
@@ -29,9 +30,10 @@ use crate::config::Mode;
 use crate::error::AppError;
 use crate::fmt;
 use crate::layout::{Screen, Shell};
+use crate::link_import::{self, MAX_FILE_BYTES};
 use crate::render::{Hx, html};
 use crate::routes::audit::site_id;
-use crate::routes::list_checks::{MAX_BODY_BYTES, MAX_INPUT_BYTES, read_input};
+use crate::routes::list_checks::{MAX_BODY_BYTES, reading_slot};
 use crate::routes::sites::check_public_target;
 use crate::state::AppState;
 
@@ -48,7 +50,13 @@ pub fn routes() -> Router<AppState> {
                 .post(add)
                 .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
-        .route("/s/{site}/backlinks/check", post(check))
+        .route(
+            "/s/{site}/backlinks/import",
+            post(import)
+                .get(to_list)
+                .layer(DefaultBodyLimit::max(MAX_FILE_BYTES + 64 * 1024)),
+        )
+        .route("/s/{site}/backlinks/check", post(check).get(to_list))
         .route("/s/{site}/backlinks/{id}/remove", post(remove))
 }
 
@@ -216,7 +224,8 @@ pub struct BacklinksPage {
     pub notice: Option<Notice>,
     pub error: Option<String>,
     pub text: String,
-    pub max_kb: usize,
+    /// The largest file the import reads, in MB.
+    pub max_mb: usize,
 }
 
 #[derive(Deserialize, Default)]
@@ -360,7 +369,7 @@ async fn render_index(
         notice: extra.notice,
         error: extra.error,
         text: extra.text,
-        max_kb: MAX_INPUT_BYTES / 1024,
+        max_mb: MAX_FILE_BYTES / 1024 / 1024,
         base: format!("/s/{}", site.id),
     })?
     .into_response())
@@ -389,10 +398,10 @@ pub struct Pages {
 
 /// Reads a list of linking pages: any site's but `site`'s own. In the cloud private addresses are
 /// left out too, as the checker would refuse them.
-pub fn linking_pages(text: &str, kind: InputKind, site: &Url, max: usize, mode: Mode) -> Pages {
+pub fn linking_pages(text: &str, site: &Url, max: usize, mode: Mode) -> Pages {
     let parsed: ParsedList = parse_list(
         text,
-        kind,
+        InputKind::Lines,
         &ListRules {
             base: None,
             scope: None,
@@ -406,8 +415,6 @@ pub fn linking_pages(text: &str, kind: InputKind, site: &Url, max: usize, mode: 
         match r.why {
             // Said once, below; a repeated line is nothing to fix.
             Rejection::OverTheLimit | Rejection::Duplicate => {}
-            // The heading of an exported table.
-            _ if kind == InputKind::Csv && r.line == 1 => {}
             _ if named < NAMED_LINES => {
                 named += 1;
                 left_out.push(format!("Line {} is not a web address: {}", r.line, r.text));
@@ -492,64 +499,48 @@ fn added_text(a: Added, limit: u32) -> String {
     out
 }
 
+/// The address of a form's answer, opened again (after signing in, say): the list.
+async fn to_list(Path(site): Path<String>) -> Result<Response, AppError> {
+    Ok(Redirect::to(&format!("/s/{}/backlinks", site_id(&site)?)).into_response())
+}
+
+/// What a plan without backlinks answers to an add.
+fn not_in_plan() -> AppError {
+    AppError::Limit("Watching backlinks is part of the Lite and Pro plans.".to_owned())
+}
+
+#[derive(Deserialize)]
+struct AddForm {
+    #[serde(default)]
+    urls: String,
+}
+
 async fn add(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(site): Path<String>,
-    multipart: Multipart,
+    Form(form): Form<AddForm>,
 ) -> Result<Response, AppError> {
     let site = load_site(&state, &user, site_id(&site)?).await?;
     let limit = limit_of(user.account.plan);
     if limit == 0 {
-        return Err(AppError::Limit(
-            "Watching backlinks is part of the Lite and Pro plans.".to_owned(),
-        ));
+        return Err(not_in_plan());
     }
-    let q = ListQuery::default();
-    let refuse = |error: &str, text: String| Extra {
-        error: Some(error.to_owned()),
-        text,
-        notice: None,
-    };
-    let input = match read_input(multipart).await {
-        Ok(input) => input,
-        Err(e) => {
-            return render_index(&state, &user, &site, &q, refuse(&e, String::new())).await;
-        }
-    };
-    let pasted = !input.text.trim().is_empty();
-    let (text, kind) = match (pasted, input.file) {
-        (true, Some(_)) => {
-            let extra = refuse(
-                "Paste a list or upload a file, not both. Nothing was added.",
-                input.text,
-            );
-            return render_index(&state, &user, &site, &q, extra).await;
-        }
-        (_, Some(file)) => file,
-        (true, None) => (input.text, InputKind::Lines),
-        (false, None) => {
-            let extra = refuse(
-                "Paste the pages that link to you, or choose a file first.",
-                String::new(),
-            );
-            return render_index(&state, &user, &site, &q, extra).await;
-        }
-    };
     let start = Url::parse(&site.start_url).map_err(AppError::internal)?;
-    let pages = linking_pages(&text, kind, &start, limit as usize, state.config.mode);
-    let extra = if pages.urls.is_empty() {
+    let pages = linking_pages(&form.urls, &start, limit as usize, state.config.mode);
+    let extra = if form.urls.trim().is_empty() {
+        Extra {
+            error: Some("Paste the pages that link to you first.".to_owned()),
+            ..Extra::default()
+        }
+    } else if pages.urls.is_empty() {
         Extra {
             error: Some("No page to add in that list.".to_owned()),
             notice: (!pages.left_out.is_empty()).then(|| Notice {
                 text: String::new(),
                 left_out: pages.left_out,
             }),
-            text: if kind == InputKind::Lines {
-                text
-            } else {
-                String::new()
-            },
+            text: form.urls,
         }
     } else {
         let added = backlinks::add(&state.pool, site.id, &pages.urls, limit).await?;
@@ -561,7 +552,108 @@ async fn add(
             ..Extra::default()
         }
     };
-    render_index(&state, &user, &site, &q, extra).await
+    render_index(&state, &user, &site, &ListQuery::default(), extra).await
+}
+
+async fn import(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(site): Path<String>,
+    multipart: Multipart,
+) -> Result<Response, AppError> {
+    let site = load_site(&state, &user, site_id(&site)?).await?;
+    let limit = limit_of(user.account.plan);
+    if limit == 0 {
+        return Err(not_in_plan());
+    }
+    let extra = match import_file(&state, &user, &site, limit, multipart).await? {
+        Ok(text) => Extra {
+            notice: Some(Notice {
+                text,
+                left_out: Vec::new(),
+            }),
+            ..Extra::default()
+        },
+        Err(error) => Extra {
+            error: Some(error),
+            ..Extra::default()
+        },
+    };
+    render_index(&state, &user, &site, &ListQuery::default(), extra).await
+}
+
+/// Reads the file and adds what [`link_import::pick`] chooses. What it did, or why it couldn't, in
+/// a sentence.
+async fn import_file(
+    state: &AppState,
+    user: &CurrentUser,
+    site: &Site,
+    limit: u32,
+    mut multipart: Multipart,
+) -> Result<Result<String, String>, AppError> {
+    let start = Url::parse(&site.start_url).map_err(AppError::internal)?;
+    let known: Vec<Url> = backlinks::urls(&state.pool, site.id)
+        .await?
+        .iter()
+        .filter_map(|u| Url::parse(u).ok())
+        .collect();
+    let room = (limit as usize).saturating_sub(known.len());
+    if room == 0 {
+        return Ok(Err(format!(
+            "Your list is full: your plan watches {} links a site. Remove some first.",
+            fmt::thousands(limit)
+        )));
+    }
+    let Some(_slot) = reading_slot(user.id()) else {
+        return Ok(Err(
+            "Another file is being read for your account. Try again in a moment.".to_owned(),
+        ));
+    };
+    let mut links = None;
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(e) => return Ok(Err(link_import::upload_error(&e))),
+        };
+        if field.name() == Some("file") && field.file_name().is_some_and(|n| !n.is_empty()) {
+            match link_import::read(&mut field, Some(&start)).await {
+                Ok(read) => links = Some(read),
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+    }
+    let Some(links) = links else {
+        return Ok(Err(
+            "Choose the file you downloaded from Search Console first.".to_owned(),
+        ));
+    };
+    let pick = link_import::pick(&links, &start, &known, room, state.config.mode);
+    if pick.urls.is_empty() {
+        return Ok(Err(link_import::nothing_usable(&links, &start)));
+    }
+    let added = backlinks::add(&state.pool, site.id, &pick.urls, limit).await?;
+    let count = |n: usize, one: &str, many: &str| {
+        format!(
+            "{} {}",
+            fmt::thousands(n as i64),
+            if n == 1 { one } else { many }
+        )
+    };
+    let mut text = format!(
+        "Your file lists {}. Added {} from {}. We are opening {} now.",
+        count(links.listed, "page", "pages"),
+        count(added.added as usize, "page", "pages"),
+        count(pick.sites, "site", "sites"),
+        if added.added == 1 { "it" } else { "them" }
+    );
+    if pick.usable > pick.urls.len() {
+        text.push_str(&format!(
+            " Your plan watches {} links a site, so we took one page from each site first.",
+            fmt::thousands(limit)
+        ));
+    }
+    Ok(Ok(text))
 }
 
 async fn check(

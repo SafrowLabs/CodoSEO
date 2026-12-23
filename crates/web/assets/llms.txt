@@ -89,7 +89,7 @@ Prices exclude taxes. Support is not included (GitHub issues, best effort); paid
 - [Sign in](https://codoseo.com/login): the hosted web app
 - [Live demo](https://codoseo.com/demo): a sample site audit
 - [SEO checks](https://codoseo.com/Seo): every SEO check CodoSEO runs, and why it matters
-- [Dofollow link checker](https://codoseo.com/dofollow-link-checker): free, no sign-up. Checks up to 20 pages for a link to your site: live, dofollow, nofollow, sponsored, UGC or gone, with the anchor text
+- [Dofollow link checker](https://codoseo.com/dofollow-link-checker): free, no sign-up. Checks up to 20 pages, pasted or from a Google Search Console export, for a link to your site: live, dofollow, nofollow, sponsored, UGC or gone, with the anchor text
 - [SVSS](https://codoseo.com/svss): the 0 to 10 severity score of every check, with the formula
 - [Connect to AI assistants](https://codoseo.com/connect): add the CodoSEO MCP server to Claude and other assistants
 - [AI bot registry](https://codoseo.com/ai-bots): the AI crawlers and agents CodoSEO knows about
