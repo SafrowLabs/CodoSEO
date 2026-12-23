@@ -47,6 +47,7 @@ pub mod settings_alerts;
 pub mod settings_keys;
 pub mod sites;
 pub mod svss;
+pub mod telemetry;
 
 use axum::Router;
 use axum::extract::{OptionalFromRequestParts, State};
@@ -94,6 +95,7 @@ pub fn router() -> Router<AppState> {
         .merge(demo::routes())
         .merge(email::routes())
         .merge(ses_hook::routes())
+        .merge(telemetry::routes())
         .merge(interest::routes())
         .route("/bot", get(bot::page))
         .route("/svss", get(svss::page))

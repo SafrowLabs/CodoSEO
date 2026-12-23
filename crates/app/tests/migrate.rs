@@ -45,9 +45,9 @@ async fn migrate_creates_every_table() {
     // site_access and site_verify_checks from 0033, list_checks, list_check_urls and
     // list_check_starts from 0034, structured_items from 0035, render_samples, render_pages and
     // render_accounts from 0036, audit_records from 0037, crawl_detail_prunes from 0039,
-    // psi_runs, psi_results and psi_usage from 0044, and sqlx's own _sqlx_migrations
+    // psi_runs, psi_results and psi_usage from 0044, telemetry_installs from 0045, and sqlx's own _sqlx_migrations
     // bookkeeping table.
-    assert_eq!(count, 45);
+    assert_eq!(count, 46);
 
     // 0044: the crawl's speed score, nullable with no default (catalog-only), and the page
     // speed change kinds.

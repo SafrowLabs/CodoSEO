@@ -6,7 +6,7 @@ How to watch, back up and upgrade a CodoSEO deployment. Settings named here are 
 
 The `web`, `worker`, `all` and `migrate` roles log through `tracing` to **stderr**. The format is JSON lines in cloud mode and plain text otherwise; set `CODOSEO_LOG_FORMAT=json` or `text` to choose. The default filter is `info,sqlx=warn`; set `RUST_LOG` to change it (for example `RUST_LOG=debug`). Crawl log lines carry the crawl and site ids. Emails, keys and tokens are not logged. The one exception is an install without `SMTP_URL`, which prints each email (so you can copy the sign-in link) to stdout.
 
-Set `SENTRY_DSN` to report panics and errors to Sentry. Nothing leaves the process without it. Use `SENTRY_ENVIRONMENT` to name the environment.
+Set `SENTRY_DSN` to report panics and errors to Sentry. No errors are sent without it. Use `SENTRY_ENVIRONMENT` to name the environment.
 
 ## Health endpoints
 

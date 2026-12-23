@@ -40,6 +40,10 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       RETENTION_DAYS_SELFHOST: ${RETENTION_DAYS_SELFHOST:-}
       CRAWLER_USER_AGENT: ${CRAWLER_USER_AGENT:-}
+      # Anonymous usage data, once a day (docs/telemetry.md). Either variable turns it off:
+      # CODOSEO_TELEMETRY=off or DO_NOT_TRACK=1 in .env.
+      CODOSEO_TELEMETRY: ${CODOSEO_TELEMETRY:-}
+      DO_NOT_TRACK: ${DO_NOT_TRACK:-}
       # Optional: page speed of each crawl's main pages with Google PageSpeed Insights.
       CODOSEO_PSI_KEY: ${CODOSEO_PSI_KEY:-}
       CODOSEO_PSI_PAGES: ${CODOSEO_PSI_PAGES:-}

@@ -15,8 +15,8 @@ use crate::state::AppState;
 
 /// Shown at the top of each page, as words and as the `datetime`. Change both whenever the
 /// wording does.
-pub const LAST_UPDATED: &str = "19 December 2026";
-pub const LAST_UPDATED_ISO: &str = "2026-12-19";
+pub const LAST_UPDATED: &str = "23 December 2026";
+pub const LAST_UPDATED_ISO: &str = "2026-12-23";
 
 /// Where support, legal notices, privacy requests and crawl complaints go.
 pub const CONTACT: &str = "contact@codoseo.com";
