@@ -16,9 +16,9 @@ use crate::dbenum::enum_slug;
 /// the sitemap losing 10% or more, the site moving, and the AI access incidents that cost
 /// visibility: AI bots blocked (by robots.txt or, in a synthetic fetch, by the server), AI answers
 /// restricted, content missing from the HTML as served, one of those resolving, and a page the
-/// site policy says must always work failing, and a Core Web Vital of a main page failing on two
-/// page speed tests in a row.
-pub const DEFAULT_INSTANT: [ChangeKind; 13] = [
+/// site policy says must always work failing, a Core Web Vital of a main page failing on two
+/// page speed tests in a row, and a listed backlink going away or turning nofollow.
+pub const DEFAULT_INSTANT: [ChangeKind; 15] = [
     ChangeKind::BecameNoindex,
     ChangeKind::BrokenLink,
     ChangeKind::ErrorSpike,
@@ -32,10 +32,12 @@ pub const DEFAULT_INSTANT: [ChangeKind; 13] = [
     ChangeKind::AiContentMissing,
     ChangeKind::MustWorkFailed,
     ChangeKind::SpeedVitalFailed,
+    ChangeKind::BacklinkLost,
+    ChangeKind::BacklinkWeakened,
 ];
 
 /// Every change kind, in the order the settings grid lists them.
-pub const ALL_KINDS: [ChangeKind; 27] = [
+pub const ALL_KINDS: [ChangeKind; 30] = [
     ChangeKind::MustWorkFailed,
     ChangeKind::BecameNoindex,
     ChangeKind::BrokenLink,
@@ -51,6 +53,9 @@ pub const ALL_KINDS: [ChangeKind; 27] = [
     ChangeKind::AiIssueResolved,
     ChangeKind::SpeedVitalFailed,
     ChangeKind::SpeedPerformanceDropped,
+    ChangeKind::BacklinkLost,
+    ChangeKind::BacklinkWeakened,
+    ChangeKind::BacklinkFound,
     ChangeKind::StatusChanged,
     ChangeKind::RemovedUrl,
     ChangeKind::NewUrl,

@@ -65,6 +65,8 @@ pub async fn run(args: AllArgs) -> Outcome {
     let worker_settings =
         WorkerSettings::from_env(&state.config.secret_key).with_psi_key(args.psi_key.as_deref());
     let psi = crate::worker::pagespeed::spawn(&pool, &worker_id, &worker_settings, &shutdown);
+    let backlinks =
+        crate::worker::backlinks::spawn(&pool, &worker_id, address_policy_from_env(), &shutdown);
     let render = crate::worker::render::spawn(
         &pool,
         &worker_id,
@@ -97,7 +99,7 @@ pub async fn run(args: AllArgs) -> Outcome {
         let _ = scheduler.await;
     }
     let _ = worker.await;
-    for task in render.into_iter().chain(psi) {
+    for task in render.into_iter().chain(psi).chain(backlinks) {
         let _ = task.await;
     }
     let _ = job_runner.await;

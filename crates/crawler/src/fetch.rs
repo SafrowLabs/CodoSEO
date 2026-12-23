@@ -11,8 +11,8 @@ use bytes::Bytes;
 use codoseo_core::access::{Access, AccessScope};
 use codoseo_core::crawl::{AddressPolicy, CrawlLimits, USER_AGENT};
 use reqwest::header::{
-    AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, LOCATION,
-    USER_AGENT as USER_AGENT_HEADER,
+    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue,
+    LOCATION, USER_AGENT as USER_AGENT_HEADER,
 };
 use reqwest::redirect::Policy;
 use url::Url;
@@ -187,6 +187,9 @@ impl FetcherConfig {
         }
     }
 }
+
+/// The `Accept` header of [`Fetcher::fetch_page_once`]: HTML first, anything else too.
+const ACCEPT_HTML: &str = "text/html,application/xhtml+xml,*/*;q=0.8";
 
 /// One redirect hop: the status returned and the URL that returned it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,6 +401,19 @@ impl Fetcher {
         max_bytes: usize,
     ) -> Result<FetchResult, FetchError> {
         self.run(url, BodyMode::Any(max_bytes), None, false).await
+    }
+
+    /// Like [`Fetcher::fetch_raw_once`] for a web page: it asks for HTML, which some sites need
+    /// to answer with their page at all (they send a 404 otherwise).
+    pub async fn fetch_page_once(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<FetchResult, FetchError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_HTML));
+        self.run(url, BodyMode::Any(max_bytes), Some(&headers), false)
+            .await
     }
 
     /// Like [`Fetcher::fetch_raw`], sending `headers` on every request of the redirect chain.

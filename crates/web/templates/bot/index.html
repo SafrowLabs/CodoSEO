@@ -48,11 +48,12 @@
     <li><strong>Your pages</strong>, starting at the site's address and following links within your site, up to the page limit of the audit (100 pages for a free audit). It reads HTML up to 5 MB per page and does not download images, scripts or styles. It keeps what an audit needs, such as titles, headings, links and status codes, and does not store your pages' HTML.</li>
     <li><strong>robots.txt</strong>, before anything else, and <strong>your XML sitemaps</strong>, to find pages and compare them with what your links reach.</li>
     <li><strong>A light check of links to other sites</strong>, to report the ones that are broken. Each of those sites has its own robots.txt read first, and its rules and <code>Crawl-delay</code> are kept.</li>
+    <li><strong>Pages that a user says link to their site</strong>, to see whether the link is still there: from the <a href="/dofollow-link-checker">link checker</a> once, or on a schedule for a user's list of backlinks. Only the listed page is opened, at most once a day for each list it is on, unless the user asks for a check (once an hour at most) or a missing link needs a second look, and over one connection. Its links are not followed, and its site's robots.txt and <code>Crawl-delay</code> are kept.</li>
     <li><strong><code>/llms.txt</code></strong>, when robots.txt allows it, and a few of the same-site links in it that the crawl did not already fetch (at most 5 on a free account, 20 otherwise), and your home page once more asking for a Markdown version. Only after a crawl of a monitored site, never for instant audits, and never part of a score.</li>
     <li><strong>An ownership check</strong>: when an account wants to prove a site is theirs, CodoSEO fetches the verification file or meta tag they put on it.</li>
     <li><strong>A rendered sample</strong>, only for monitored sites where it is switched on: a few key pages fetched once more as CodoSEObot and then opened in a headless Chrome browser on CodoSEO's servers, to see what JavaScript changes. The browser has a name of its own (<a href="#other-agents">below</a>).</li>
   </ul>
-  <p>CodoSEObot does not crawl the web at large: it only visits the sites and URL lists CodoSEO users audit, and the links it checks.</p>
+  <p>CodoSEObot does not crawl the web at large: it only visits the sites and URL lists CodoSEO users audit, the links it checks, and the pages users list as linking to them.</p>
 
   <h2 id="ua">Its user agents</h2>
   <p>CodoSEObot's requests carry one of these two user agents. The second is used only when a site's owner asks for their own site to be audited as a phone sees it.</p>
@@ -73,7 +74,7 @@ Signature: sig1=:…:</pre>
   <ul>
     <li>The signature is Ed25519 and covers the host the request was sent to and the <code>Signature-Agent</code> header. It is valid for one minute after <code>created</code>.</li>
     <li>The public keys are published as a JSON Web Key Set at <a href="{{ dir }}"><code>{{ dir }}</code></a>, with a signature from each key over the response. The key set is served with <code>Cache-Control: no-store</code>, so a verifier always checks against the keys in use. <code>keyid</code> is the key's JWK thumbprint{% if let Some(current) = keyids.first() %}; the current one is <code>{{ current }}</code>{% endif %}.</li>
-    <li>Signed: every request with a CodoSEObot user agent, whether over https or plain http: crawls, robots.txt and sitemaps, link checks, <code>/llms.txt</code>, list checks, AI access rechecks, ownership checks and the rendered sample's first fetch.</li>
+    <li>Signed: every request with a CodoSEObot user agent, whether over https or plain http: crawls, robots.txt and sitemaps, link checks, backlink checks, <code>/llms.txt</code>, list checks, AI access rechecks, ownership checks and the rendered sample's first fetch.</li>
     <li>Many CDNs and bot managers check these signatures for you.{% if cloudflare_verified %} Cloudflare does: it lists CodoSEObot as a <a href="{{ crate::config::CLOUDFLARE_RADAR_BOT_URL }}">verified bot</a> and recognises its signed requests.{% endif %} To check one yourself, any RFC 9421 library with Ed25519 works: fetch the key set, take the key whose thumbprint is the <code>keyid</code>, rebuild the signature base and verify it.</li>
   </ul>
   <p>So a request that says CodoSEObot but carries no valid signature is not from CodoSEO. Requests CodoSEO can't sign go out under the other names listed <a href="#other-agents">below</a>, never as CodoSEObot.</p>

@@ -13,6 +13,7 @@ pub mod audit_a11y;
 pub mod audit_ai;
 pub mod audit_fix;
 pub mod audit_trend;
+pub mod backlinks;
 pub mod billing;
 pub mod bot;
 pub mod changes;
@@ -30,6 +31,7 @@ pub mod interest;
 pub mod landing;
 pub mod legal;
 pub mod license;
+pub mod link_checker;
 pub mod list_checks;
 pub mod mcp;
 pub mod monitoring;
@@ -68,6 +70,8 @@ pub fn router() -> Router<AppState> {
         .merge(sites::routes())
         .merge(crawls::routes())
         .merge(list_checks::routes())
+        .merge(backlinks::routes())
+        .merge(link_checker::routes())
         .merge(explorer::routes())
         .merge(graph::routes())
         .merge(audit::routes())

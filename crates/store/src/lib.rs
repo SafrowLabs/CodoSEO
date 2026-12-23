@@ -5,6 +5,8 @@ pub mod accounts;
 pub mod alert_rules;
 pub mod api_keys;
 pub mod auth;
+pub mod backlink_lookups;
+pub mod backlinks;
 pub mod billing;
 pub mod channels;
 pub mod crawl_queue;

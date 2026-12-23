@@ -1,0 +1,27 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{% block title %}Links to {{ domain }} · CodoSEO{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a class="btn btn-sm" href="/dofollow-link-checker">New check</a></nav>
+</header>
+<main class="l-wrap sv-page bl-solo">
+  <div class="sv-intro">
+    <p class="l-eyebrow">Dofollow link checker</p>
+    <h1 class="q-title">Links to {{ domain }}</h1>
+  </div>
+  {% include "link_checker/_results.html" %}
+  <section class="card bl-up" aria-labelledby="bl-keep">
+    <h2 class="card-title" id="bl-keep">Hear about it when one of these goes away</h2>
+    <p>This was one look. With an account, CodoSEO opens your list every day and alerts you when a link is removed, turns nofollow, or its page goes away: {{ lite }} links a site on Lite, {{ pro }} on Pro.</p>
+    <div class="lc-actions"><a class="btn btn-primary" href="/login">Watch your backlinks</a><a class="btn" href="/#pricing">See plans</a></div>
+  </section>
+  <p class="lc-hint">We read each page's HTML once and keep to its robots.txt. A link that a page adds with JavaScript is not seen. This page is kept for {{ keep_days }} days for anyone with its address.</p>
+</main>
+{% include "partials/legal_foot.html" %}
+{% endblock %}

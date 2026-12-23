@@ -99,8 +99,8 @@ pub struct ChangeView {
     pub after: String,
     /// ` critical`, ` warning`, ` resolved` or empty, appended to the `.after` class.
     pub after_class: &'static str,
-    /// AI access changes link to that screen, policy changes to its history, instead of the
-    /// explorer.
+    /// AI access and backlink changes link to their screens, policy changes to its history,
+    /// instead of the explorer.
     pub ai_href: Option<String>,
     /// The label of `ai_href`'s link.
     pub link_label: &'static str,
@@ -395,6 +395,9 @@ fn title(c: &ChangeRow) -> String {
         ChangeKind::AddedToSitemap => "Added to sitemap".to_owned(),
         ChangeKind::SpeedVitalFailed => "Core Web Vital failing".to_owned(),
         ChangeKind::SpeedPerformanceDropped => "Performance score dropped".to_owned(),
+        ChangeKind::BacklinkLost => "Backlink lost".to_owned(),
+        ChangeKind::BacklinkWeakened => "Backlink weakened".to_owned(),
+        ChangeKind::BacklinkFound => "Backlink found".to_owned(),
     }
 }
 
@@ -471,7 +474,10 @@ fn change_view(
 ) -> ChangeView {
     let (severity, severity_label) = severity_label(c.severity);
     let parsed = c.url.as_deref().and_then(|u| Url::parse(u).ok());
+    let backlink = c.kind.is_backlink();
     let path = match (&parsed, &c.url) {
+        // A page on another site: with its host.
+        (Some(u), _) if backlink => Some(crate::fmt::bare_url(u.as_str()).to_owned()),
         (Some(u), _) => Some(match u.query() {
             Some(q) => format!("{}?{q}", u.path()),
             None => u.path().to_owned(),
@@ -514,9 +520,13 @@ fn change_view(
             Severity::Warning => " warning",
             Severity::Notice => "",
         },
-        ai_href: ai.then(|| format!("{base}/ai-access")),
-        link_label: "AI access",
-        wrap: ai,
+        ai_href: if ai {
+            Some(format!("{base}/ai-access"))
+        } else {
+            backlink.then(|| format!("{base}/backlinks"))
+        },
+        link_label: if backlink { "Backlinks" } else { "AI access" },
+        wrap: ai || backlink,
     }
 }
 
@@ -612,6 +622,7 @@ fn rules() -> Vec<Rule> {
         instant("Sitemap loses 10%+ URLs"),
         instant("AI bots blocked or answers restricted"),
         instant("AI issue resolved"),
+        instant("Backlink lost or weakened"),
         Rule {
             label: "Everything else",
             mode: "Monday digest",

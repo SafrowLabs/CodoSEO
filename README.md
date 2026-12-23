@@ -640,6 +640,7 @@ Self-hosting has no plan caps (the limits are settings you can raise). The hoste
 | History | 30 days | 1 year | 1 year |
 | API and MCP calls a day | 100 | 1,000 | 5,000 |
 | AI incident rechecks a day | 3 | 20 | 60 |
+| Backlinks watched per site | none | 100 | 500 |
 
 Need more than Pro? Write to [contact@codoseo.com](mailto:contact@codoseo.com).
 
@@ -660,6 +661,7 @@ DATABASE_URL=postgres://localhost/codoseo codoseo all
 - [docs/structured-data.md](docs/structured-data.md): structured data (JSON-LD, Microdata, RDFa), the Schema.org checks and the Google rich result rules, with their sources
 - [docs/ai-access.md](docs/ai-access.md): AI access monitoring, the synthetic fetch checks, content in raw HTML, llms.txt, fixing and rechecking incidents, the intent model and the public AI bot registry
 - [docs/pagespeed.md](docs/pagespeed.md): page speed and Core Web Vitals of each crawl's main pages with Google PageSpeed Insights (needs an API key): what is tested per plan, field and lab data, quota, alerts
+- [docs/backlinks.md](docs/backlinks.md): the backlink monitor: which pages are opened and how often, what each result means, when a link counts as lost, alerts
 - [docs/web-bot-auth.md](docs/web-bot-auth.md): signed crawler requests (Web Bot Auth): the key variable, making and rotating a key, the key directory, testing
 - [RELEASING.md](RELEASING.md): how releases are cut
 

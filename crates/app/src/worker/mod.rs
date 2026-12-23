@@ -2,6 +2,7 @@
 //! → site policy → diff → synthetic probes → finalize), and drains in-flight work on shutdown.
 
 pub mod access;
+pub mod backlinks;
 pub mod budget;
 pub mod list;
 pub mod live;

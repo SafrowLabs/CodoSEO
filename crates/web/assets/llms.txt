@@ -51,8 +51,8 @@ Table (default), JSON, Markdown, CSV. Use `--format json -o audit.json` to save 
 ## Pricing
 
 - **Free** (hosted): 1 monitored site, up to 500 pages per crawl, crawls of up to 10 minutes, a scheduled crawl every week, 1 manual crawl a week, 30 days of history, email alerts, 100 API calls a day, 3 AI incident rechecks a day, page speed and Core Web Vitals of the home page on mobile (Google PageSpeed Insights)
-- **Lite** (hosted, $9 a month): 5 monitored sites, up to 5,000 pages per crawl, crawls of up to 1 hour, a scheduled crawl every day, 5 manual crawls a day, a year of history, email, Slack, Discord and webhook alerts, 1,000 API calls a day, 20 AI incident rechecks a day, page speed and Core Web Vitals of 5 main pages on mobile
-- **Pro** (hosted, $19 a month): 10 monitored sites, up to 10,000 pages per crawl, crawls of up to 2 hours, a scheduled crawl every day, unlimited manual crawls (1 running per site), a year of history, email, Slack, Discord and webhook alerts, 5,000 API calls a day, 60 AI incident rechecks a day, page speed and Core Web Vitals of 10 main pages on mobile and desktop
+- **Lite** (hosted, $9 a month): 5 monitored sites, up to 5,000 pages per crawl, crawls of up to 1 hour, a scheduled crawl every day, 5 manual crawls a day, a year of history, email, Slack, Discord and webhook alerts, 1,000 API calls a day, 20 AI incident rechecks a day, page speed and Core Web Vitals of 5 main pages on mobile, a backlink monitor of 100 links a site
+- **Pro** (hosted, $19 a month): 10 monitored sites, up to 10,000 pages per crawl, crawls of up to 2 hours, a scheduled crawl every day, unlimited manual crawls (1 running per site), a year of history, email, Slack, Discord and webhook alerts, 5,000 API calls a day, 60 AI incident rechecks a day, page speed and Core Web Vitals of 10 main pages on mobile and desktop, a backlink monitor of 500 links a site
 - **Enterprise**: more than Pro, contact [contact@codoseo.com](mailto:contact@codoseo.com)
 - **Self-hosted**: free and open source (AGPL-3.0), unlimited sites
 - **White-label commercial licence**: from USD 1,500 one-time, see [codoseo.com/license](https://codoseo.com/license)
@@ -89,6 +89,7 @@ Prices exclude taxes. Support is not included (GitHub issues, best effort); paid
 - [Sign in](https://codoseo.com/login): the hosted web app
 - [Live demo](https://codoseo.com/demo): a sample site audit
 - [SEO checks](https://codoseo.com/Seo): every SEO check CodoSEO runs, and why it matters
+- [Dofollow link checker](https://codoseo.com/dofollow-link-checker): free, no sign-up. Checks up to 20 pages for a link to your site: live, dofollow, nofollow, sponsored, UGC or gone, with the anchor text
 - [SVSS](https://codoseo.com/svss): the 0 to 10 severity score of every check, with the formula
 - [Connect to AI assistants](https://codoseo.com/connect): add the CodoSEO MCP server to Claude and other assistants
 - [AI bot registry](https://codoseo.com/ai-bots): the AI crawlers and agents CodoSEO knows about

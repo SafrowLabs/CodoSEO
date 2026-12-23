@@ -578,6 +578,7 @@
         { label: "Site graph", href: `${base}/graph`, keys: "G G", icon: "i-graph" },
         { label: "AI access", href: `${base}/ai-access`, keys: "G I", icon: "i-ai" },
         { label: "Changes", href: `${base}/changes`, keys: "G C", icon: "i-changes" },
+        { label: "Backlinks", href: `${base}/backlinks`, keys: "G B", icon: "i-link" },
         { label: "Crawl history", href: `${base}/crawls`, keys: "G H", icon: "i-crawls" },
         { label: "Site policy", href: `${base}/policy`, keys: "G P", icon: "i-policy" },
         { label: "Run crawl", run: () => $("#run-crawl") && $("#run-crawl").click(), icon: "i-play" },
@@ -712,7 +713,7 @@
       pendingG = false;
       keyHint(false);
       const base = siteBase();
-      const map = { e: "explorer", g: "graph", a: "audit", c: "changes", i: "ai-access", h: "crawls", p: "policy", x: "exports" };
+      const map = { e: "explorer", g: "graph", a: "audit", c: "changes", b: "backlinks", i: "ai-access", h: "crawls", p: "policy", x: "exports" };
       const k = e.key.toLowerCase();
       if (map[k] && base) { e.preventDefault(); go(`${base}/${map[k]}`); }
       else if (k === "s") { e.preventDefault(); go("/account"); }

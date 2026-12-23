@@ -268,6 +268,12 @@ pub fn plan_features(plan: Plan) -> Vec<String> {
         ),
         None => "Unlimited AI incident rechecks".to_owned(),
     });
+    if l.backlinks > 0 {
+        out.push(format!(
+            "Backlink monitor: {} links a site",
+            fmt::thousands(l.backlinks)
+        ));
+    }
     out
 }
 
@@ -686,6 +692,7 @@ mod tests {
                 "Email, Slack, Discord and webhook alerts",
                 "1,000 API calls a day",
                 "20 AI incident rechecks a day",
+                "Backlink monitor: 100 links a site",
             ]
         );
         assert_eq!(
@@ -700,6 +707,7 @@ mod tests {
                 "Email, Slack, Discord and webhook alerts",
                 "5,000 API calls a day",
                 "60 AI incident rechecks a day",
+                "Backlink monitor: 500 links a site",
             ]
         );
         assert_eq!(monthly_price(Plan::Free), Some(0));

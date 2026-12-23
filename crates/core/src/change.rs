@@ -56,6 +56,14 @@ pub enum ChangeKind {
     /// A main page's Lighthouse Performance score dropped by 10 points or more, on two page
     /// speed tests in a row.
     SpeedPerformanceDropped,
+    /// A page the owner listed as linking to the site no longer does (the link was removed or the
+    /// page is gone), on two checks in a row (`codoseo_core::backlink`).
+    BacklinkLost,
+    /// A listed backlink still exists but counts for less: it turned nofollow, sponsored or UGC,
+    /// or its page is now noindex.
+    BacklinkWeakened,
+    /// A listed page that had no link to the site has one now.
+    BacklinkFound,
 }
 
 impl ChangeKind {
@@ -89,6 +97,9 @@ impl ChangeKind {
             ChangeKind::AddedToSitemap => "added_to_sitemap",
             ChangeKind::SpeedVitalFailed => "speed_vital_failed",
             ChangeKind::SpeedPerformanceDropped => "speed_performance_dropped",
+            ChangeKind::BacklinkLost => "backlink_lost",
+            ChangeKind::BacklinkWeakened => "backlink_weakened",
+            ChangeKind::BacklinkFound => "backlink_found",
         }
     }
 
@@ -122,6 +133,9 @@ impl ChangeKind {
             ChangeKind::AddedToSitemap => "Added to sitemap",
             ChangeKind::SpeedVitalFailed => "Core Web Vital failing",
             ChangeKind::SpeedPerformanceDropped => "Performance score dropped",
+            ChangeKind::BacklinkLost => "Backlink lost",
+            ChangeKind::BacklinkWeakened => "Backlink weakened",
+            ChangeKind::BacklinkFound => "Backlink found",
         }
     }
 
@@ -131,6 +145,15 @@ impl ChangeKind {
         matches!(
             self,
             ChangeKind::SpeedVitalFailed | ChangeKind::SpeedPerformanceDropped
+        )
+    }
+
+    /// The backlink kinds: `url` is the page on the other site, and they live on the Backlinks
+    /// screen, not on a page of the crawl.
+    pub fn is_backlink(self) -> bool {
+        matches!(
+            self,
+            ChangeKind::BacklinkLost | ChangeKind::BacklinkWeakened | ChangeKind::BacklinkFound
         )
     }
 
@@ -194,6 +217,9 @@ mod tests {
             ChangeKind::AddedToSitemap,
             ChangeKind::SpeedVitalFailed,
             ChangeKind::SpeedPerformanceDropped,
+            ChangeKind::BacklinkLost,
+            ChangeKind::BacklinkWeakened,
+            ChangeKind::BacklinkFound,
         ];
         for kind in all {
             assert_eq!(
@@ -206,6 +232,11 @@ mod tests {
         // The AI kinds are the `ai_` ones.
         for kind in all {
             assert_eq!(kind.is_ai(), kind.slug().starts_with("ai_"), "{kind:?}");
+            assert_eq!(
+                kind.is_backlink(),
+                kind.slug().starts_with("backlink_"),
+                "{kind:?}"
+            );
         }
     }
 }

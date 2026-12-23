@@ -3,6 +3,7 @@
 pub use codoseo_core::output::*;
 
 pub(crate) mod a11y;
+pub mod backlinks;
 pub mod botauth;
 pub mod crawl;
 pub mod extract;
@@ -14,6 +15,7 @@ pub mod icon;
 pub mod list;
 pub mod llms;
 pub mod markdown;
+pub(crate) mod other_host;
 pub(crate) mod outbound;
 pub mod politeness;
 pub mod preflight;

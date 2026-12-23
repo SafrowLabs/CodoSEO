@@ -246,6 +246,13 @@ fn note(kind: ChangeKind) -> &'static str {
         ChangeKind::SpeedPerformanceDropped => {
             "a main page's Performance score fell 10 points or more, on two speed tests in a row"
         }
+        ChangeKind::BacklinkLost => {
+            "a page you watch no longer links to you, on two checks in a row"
+        }
+        ChangeKind::BacklinkWeakened => {
+            "a link you watch turned nofollow, sponsored or UGC, or its page is now noindex"
+        }
+        ChangeKind::BacklinkFound => "a page you watch links to you again, or for the first time",
         _ => "",
     }
 }

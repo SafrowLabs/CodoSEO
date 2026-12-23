@@ -25,13 +25,12 @@ use codoseo_core::output::{BrokenTarget, OutboundKind, OutboundReport};
 use codoseo_core::url::url_hash;
 use futures_util::StreamExt;
 use futures_util::stream;
-use tokio::sync::{OnceCell, Semaphore};
 use tokio::time::{Instant, timeout_at};
 use url::Url;
 
 use crate::fetch::{FetchError, Fetcher};
-use crate::politeness::{Limiter, unsupported_delay};
-use crate::robots::{RobotsRules, fetch_robots};
+use crate::other_host::OtherHost;
+use crate::politeness::Limiter;
 use crate::scope::SiteScope;
 
 /// Distinct addresses remembered during one crawl; later ones are not tracked at all.
@@ -101,51 +100,6 @@ pub(crate) struct Check<'a> {
     pub politeness: &'a Politeness,
 }
 
-/// Another site's host: its robots.txt, read on first use, and its own pacing.
-struct OtherHost {
-    /// `None`: nothing on the host may be requested.
-    rules: OnceCell<Option<(RobotsRules, Limiter)>>,
-}
-
-impl OtherHost {
-    async fn gate(
-        &self,
-        fetcher: &Fetcher,
-        url: &Url,
-        politeness: &Politeness,
-        until: Instant,
-    ) -> Option<&(RobotsRules, Limiter)> {
-        self.rules
-            .get_or_init(|| async {
-                let fetched = timeout_at(until, fetch_robots(fetcher, url)).await;
-                let rules = match fetched {
-                    Ok(Ok((_, file))) if file.status == 429 || file.status >= 500 => return None,
-                    Ok(Ok((rules, _))) => rules,
-                    // No answer at all allows everything, as on the crawled site.
-                    Ok(Err(FetchError::Timeout | FetchError::Connect(_))) => {
-                        RobotsRules::from_status(404)
-                    }
-                    _ => return None,
-                };
-                if unsupported_delay(politeness, rules.crawl_delay()).is_some() {
-                    return None;
-                }
-                let pace = Politeness {
-                    per_site_connections: PER_HOST as u32,
-                    ..politeness.clone()
-                };
-                let limiter = Limiter::new(
-                    &pace,
-                    rules.crawl_delay(),
-                    Arc::new(Semaphore::new(PER_HOST)),
-                );
-                Some((rules, limiter))
-            })
-            .await
-            .as_ref()
-    }
-}
-
 /// Whether `status` from a host means the address is gone. `own` is the crawled site's host.
 fn is_dead(status: u16, own: bool) -> bool {
     match status {
@@ -200,11 +154,11 @@ pub(crate) async fn check(targets: Targets, c: Check<'_>) -> OutboundReport {
         }
         let gate = (!own).then(|| {
             let host = crate::botauth::authority(&t.url).unwrap_or_default();
-            Arc::clone(hosts.entry(host).or_insert_with(|| {
-                Arc::new(OtherHost {
-                    rules: OnceCell::new(),
-                })
-            }))
+            Arc::clone(
+                hosts
+                    .entry(host)
+                    .or_insert_with(|| Arc::new(OtherHost::new(PER_HOST))),
+            )
         });
         jobs.push((t, own, gate));
     }
@@ -224,8 +178,7 @@ pub(crate) async fn check(targets: Targets, c: Check<'_>) -> OutboundReport {
             }
             // Another site: its own robots.txt and pace, read once per host.
             Some(host) => {
-                let Some((rules, pace)) = host.gate(fetcher, &t.url, politeness, until).await
-                else {
+                let Ok((rules, pace)) = host.gate(fetcher, &t.url, politeness, until).await else {
                     return (t, None, false);
                 };
                 if !rules.allowed(t.url.as_str()) {

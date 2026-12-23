@@ -66,7 +66,7 @@ pub async fn llms(State(state): State<AppState>) -> Result<Response, AppError> {
         .into_response())
 }
 
-/// The public pages: the landing page, the blog, the bot page, the licensing pages, the AI bot
+/// The public pages: the landing page, the link checker, the blog, the bot page, the licensing pages, the AI bot
 /// registry and the legal pages.
 /// Audits and accounts are private.
 pub async fn sitemap(State(state): State<AppState>) -> Result<Response, AppError> {
@@ -78,6 +78,7 @@ pub async fn sitemap(State(state): State<AppState>) -> Result<Response, AppError
          \x20 <url><loc>{origin}/</loc></url>\n\
          \x20 <url><loc>{origin}/demo</loc></url>\n\
          \x20 <url><loc>{origin}/Seo</loc></url>\n\
+         \x20 <url><loc>{origin}/dofollow-link-checker</loc></url>\n\
          \x20 <url><loc>{origin}/blog</loc></url>\n\
          \x20 <url><loc>{origin}/bot</loc></url>\n\
          \x20 <url><loc>{origin}/svss</loc></url>\n\

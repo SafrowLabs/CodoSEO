@@ -211,7 +211,19 @@ pub struct EmailOptions<'a> {
 pub fn email(msg: &AlertMessage, to: &str, opts: &EmailOptions<'_>) -> Email {
     let subject = format!("CodoSEO: {}", one_line(&msg.headline));
     let critical = msg.items.iter().any(|i| i.severity == Severity::Critical);
+    let backlinks =
+        !msg.items.is_empty() && msg.items.iter().all(|i| i.kind.starts_with("backlink_"));
     let (mood, eyebrow, intro, button_label) = match msg.kind {
+        AlertKind::Changes if backlinks => (
+            Mood::Warning,
+            format!("Backlink alert · {}", msg.site_domain),
+            vec![
+                "Found when we last opened the pages that link to you, compared with the time \
+                 before."
+                    .to_owned(),
+            ],
+            "See your backlinks",
+        ),
         AlertKind::Changes => (
             if critical { Mood::Error } else { Mood::Warning },
             format!("Instant alert · {}", msg.site_domain),

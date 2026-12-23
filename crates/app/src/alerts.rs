@@ -206,16 +206,18 @@ fn item(change: &StoredChange) -> AlertItem {
     }
 }
 
-/// Where a message about `changes` links: the AI access screen when they are all AI access
-/// changes, or when the crawl didn't finish (a failing robots.txt is recorded on a failed crawl,
+/// Where a message about `changes` links: the Backlinks screen when they are all backlink changes;
+/// the AI access screen when they are all AI access changes, or when the crawl didn't finish (a failing robots.txt is recorded on a failed crawl,
 /// and the changes screen lists only the latest finished crawl's); the changes screen otherwise.
 fn changes_path(crawl: &AlertCrawl, changes: &[StoredChange]) -> String {
-    let ai = !crawl.done || changes.iter().all(|c| c.kind.is_ai());
-    format!(
-        "s/{}/{}",
-        crawl.site_id,
-        if ai { "ai-access" } else { "changes" }
-    )
+    let screen = if changes.iter().all(|c| c.kind.is_backlink()) {
+        "backlinks"
+    } else if !crawl.done || changes.iter().all(|c| c.kind.is_ai()) {
+        "ai-access"
+    } else {
+        "changes"
+    };
+    format!("s/{}/{screen}", crawl.site_id)
 }
 
 fn channel_name(kind: ChannelKind) -> &'static str {
@@ -286,14 +288,15 @@ pub async fn deliver_alert(
         if changes.is_empty() {
             return Ok(());
         }
+        let what = if changes.iter().all(|c| c.kind.is_backlink()) {
+            "backlink change"
+        } else {
+            "change"
+        };
         let headline = format!(
-            "{} {} on {}",
+            "{} {what}{} on {}",
             changes.len(),
-            if changes.len() == 1 {
-                "change"
-            } else {
-                "changes"
-            },
+            if changes.len() == 1 { "" } else { "s" },
             crawl.domain
         );
         let link = site_url(changes_path(&crawl, &changes))?;

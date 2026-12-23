@@ -64,6 +64,9 @@ pub(crate) fn ordinal(kind: ChangeKind) -> u8 {
         ChangeKind::AddedToSitemap => 24,
         ChangeKind::SpeedVitalFailed => 25,
         ChangeKind::SpeedPerformanceDropped => 26,
+        ChangeKind::BacklinkLost => 27,
+        ChangeKind::BacklinkWeakened => 28,
+        ChangeKind::BacklinkFound => 29,
     }
 }
 

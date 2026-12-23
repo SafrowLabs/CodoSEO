@@ -3,7 +3,7 @@
 //! website and its headline numbers), and clears out expired
 //! tokens/sessions and old failed (30 days) and finished (14 days) jobs, API usage counters past
 //! 35 days and API keys
-//! revoked over 90 days ago, and prunes each AI access incident's finished rechecks to the newest
+//! revoked over 90 days ago, public backlink lookups past 7 days, and prunes each AI access incident's finished rechecks to the newest
 //! 20. Each step is its own statement — these are independent cleanup passes, not one atomic
 //! unit (unlike `finalize`, which must be all-or-nothing).
 
@@ -29,6 +29,7 @@ pub struct RetentionReport {
     pub done_jobs_deleted: u64,
     pub api_usage_deleted: u64,
     pub revoked_keys_deleted: u64,
+    pub backlink_lookups_deleted: u64,
     pub quiet_installs_forgotten: u64,
 }
 
@@ -137,6 +138,7 @@ pub async fn run(
 
     let api_usage_deleted = crate::api_keys::delete_old_usage(pool).await?;
     let revoked_keys_deleted = crate::api_keys::delete_old_revoked(pool).await?;
+    let backlink_lookups_deleted = crate::backlink_lookups::delete_old(pool).await?;
     let quiet_installs_forgotten = crate::telemetry::forget_quiet(pool).await?;
 
     Ok(RetentionReport {
@@ -151,6 +153,7 @@ pub async fn run(
         done_jobs_deleted,
         api_usage_deleted,
         revoked_keys_deleted,
+        backlink_lookups_deleted,
         quiet_installs_forgotten,
     })
 }
