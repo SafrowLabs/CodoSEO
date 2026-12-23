@@ -446,9 +446,9 @@ fn short_summary(s: &ListSummary) -> String {
 }
 
 /// What the form sent: pasted text and an uploaded file, at most one of them.
-pub(crate) struct Input {
-    pub(crate) text: String,
-    pub(crate) file: Option<(String, InputKind)>,
+struct Input {
+    text: String,
+    file: Option<(String, InputKind)>,
 }
 
 /// Why a form could not be read: most often a body past [`MAX_BODY_BYTES`], cut off unread.
@@ -490,7 +490,7 @@ fn as_text(bytes: Vec<u8>, what: &str) -> Result<String, String> {
     Ok(text)
 }
 
-pub(crate) async fn read_input(mut multipart: Multipart) -> Result<Input, String> {
+async fn read_input(mut multipart: Multipart) -> Result<Input, String> {
     let mut input = Input {
         text: String::new(),
         file: None,

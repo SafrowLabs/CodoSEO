@@ -166,6 +166,14 @@ pub async fn remove(pool: &PgPool, site_id: Uuid, id: i64) -> Result<bool, sqlx:
     Ok(done.rows_affected() == 1)
 }
 
+/// Every address on the site's list, in the order listed.
+pub async fn urls(pool: &PgPool, site_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT url FROM backlinks WHERE site_id = $1 ORDER BY id")
+        .bind(site_id)
+        .fetch_all(pool)
+        .await
+}
+
 /// Which links [`list`] returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Show {

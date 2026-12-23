@@ -14,6 +14,7 @@
   <div class="sv-intro">
     <p class="l-eyebrow">Dofollow link checker</p>
     <h1 class="q-title">Links to {{ domain }}</h1>
+    {% if let Some(n) = of %}<p class="lc-help">{{ results.rows.len() }} of the {{ n }} pages in your file, one from each site first. A Lite or Pro account watches more of them, every day.</p>{% endif %}
   </div>
   {% include "link_checker/_results.html" %}
   <section class="card bl-up" aria-labelledby="bl-keep">

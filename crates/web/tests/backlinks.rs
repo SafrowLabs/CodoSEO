@@ -15,32 +15,79 @@ use support::{TestApp, TestResponse, cloud_config, cloud_config_with};
 use uuid::Uuid;
 
 const BOUNDARY: &str = "----codoseo-test-boundary";
+/// A file's name and bytes.
+type Upload<'a> = (&'a str, &'a [u8]);
 const CHECKER: &str = "/dofollow-link-checker";
 
-async fn add(
+/// A `multipart/form-data` POST with text fields and, when named, a file (sent last).
+async fn send(
     app: &TestApp,
-    site: Uuid,
-    cookie: &str,
-    urls: &str,
-    file: Option<(&str, &str)>,
+    path: &str,
+    cookie: Option<&str>,
+    fields: &[(&str, &str)],
+    file: Option<Upload<'_>>,
+    ip: Option<&str>,
 ) -> TestResponse {
-    let (name, text) = file.unwrap_or(("", ""));
-    let body = format!(
-        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"urls\"\r\n\r\n{urls}\r\n\
-         --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
-         Content-Type: application/octet-stream\r\n\r\n{text}\r\n--{BOUNDARY}--\r\n"
-    );
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri(format!("/s/{site}/backlinks"))
-        .header(header::COOKIE, cookie)
-        .header(
-            header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={BOUNDARY}"),
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    // Browsers send the field with an empty name when no file was chosen.
+    let (name, bytes) = file.unwrap_or(("", b""));
+    body.extend_from_slice(
+        format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
         )
-        .body(Body::from(body))
-        .unwrap();
-    app.send(req).await
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    let mut req = Request::builder().method(Method::POST).uri(path).header(
+        header::CONTENT_TYPE,
+        format!("multipart/form-data; boundary={BOUNDARY}"),
+    );
+    if let Some(cookie) = cookie {
+        req = req.header(header::COOKIE, cookie);
+    }
+    if let Some(ip) = ip {
+        req = req.header("CF-Connecting-IP", ip);
+    }
+    app.send(req.body(Body::from(body)).unwrap()).await
+}
+
+/// Pastes pages.
+async fn add(app: &TestApp, site: Uuid, cookie: &str, urls: &str) -> TestResponse {
+    app.post(
+        &format!("/s/{site}/backlinks"),
+        &format!("urls={}", encode(urls)),
+        Some(cookie),
+    )
+    .await
+}
+
+/// Uploads a file of links.
+async fn import(app: &TestApp, site: Uuid, cookie: &str, file: Option<Upload<'_>>) -> TestResponse {
+    let path = format!("/s/{site}/backlinks/import");
+    send(app, &path, Some(cookie), &[], file, None).await
+}
+
+/// The public form.
+async fn submit(app: &TestApp, site: &str, pages: &str, file: Option<Upload<'_>>) -> TestResponse {
+    send(
+        app,
+        CHECKER,
+        None,
+        &[("site", site), ("pages", pages)],
+        file,
+        None,
+    )
+    .await
 }
 
 fn check(reading: Reading) -> BacklinkCheck {
@@ -84,7 +131,7 @@ async fn urls(app: &TestApp, site: Uuid) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn pages_are_added_from_text_or_an_export_and_the_rest_explained() {
+async fn pasted_pages_are_added_and_the_rest_explained() {
     let app = TestApp::with_config(cloud_config()).await;
     let (account, cookie) = app
         .login_with_plan("ana@example.com", Some(Plan::Lite))
@@ -95,7 +142,15 @@ async fn pages_are_added_from_text_or_an_export_and_the_rest_explained() {
         .get(&format!("/s/{}/backlinks", site.id), Some(&cookie))
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert!(page.body.contains("Pages that link to you"));
+    for needle in [
+        "Import your links from Google Search Console",
+        "https://search.google.com/search-console/links",
+        "Export external links",
+        "Latest links",
+        "Or paste the pages yourself",
+    ] {
+        assert!(page.body.contains(needle), "missing {needle:?}");
+    }
     assert!(page.body.contains("0 of 100"));
     assert!(page.body.contains("every day"));
 
@@ -105,7 +160,6 @@ async fn pages_are_added_from_text_or_an_export_and_the_rest_explained() {
         &cookie,
         "https://blog.example.org/post\nnews.example.net/a\nhttps://blog.example.org/post\n\
          hello there\nhttps://www.shop.test/own\nhttp://10.0.0.1/x",
-        None,
     )
     .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
@@ -128,31 +182,21 @@ async fn pages_are_added_from_text_or_an_export_and_the_rest_explained() {
         ]
     );
 
-    // A Search Console export: the heading row is not an error, the date column is ignored.
-    let csv = "Linking page,Last crawled\nhttps://a.example.org/1,2026-12-01\n\
-               https://blog.example.org/post,2026-12-02\n";
-    let res = add(&app, site.id, &cookie, "", Some(("links.csv", csv))).await;
-    assert!(
-        res.body
-            .contains("Added 1 page. We are opening it now. 1 page was already on your list.")
-    );
-    assert!(!res.body.contains("is not a web address"));
-
     // Past the plan's 100.
     let many: String = (0..120)
         .map(|i| format!("https://many.example.org/{i}\n"))
         .collect();
-    let res = add(&app, site.id, &cookie, &many, None).await;
+    let res = add(&app, site.id, &cookie, &many).await;
     assert!(res.body.contains("100 of 100"));
     assert!(res.body.contains("left out"));
     assert_eq!(urls(&app, site.id).await.len(), 100);
 
     // Nothing usable: said, and the text is kept.
-    let res = add(&app, site.id, &cookie, "nothing here", None).await;
+    let res = add(&app, site.id, &cookie, "nothing here").await;
     assert!(res.body.contains("No page to add in that list."));
     assert!(res.body.contains(">nothing here</textarea>"));
-    let res = add(&app, site.id, &cookie, "", None).await;
-    assert!(res.body.contains("or choose a file first"));
+    let res = add(&app, site.id, &cookie, "").await;
+    assert!(res.body.contains("Paste the pages that link to you first."));
 }
 
 #[tokio::test]
@@ -165,7 +209,7 @@ async fn the_list_says_what_each_check_read() {
     let list: String = (1..=5)
         .map(|i| format!("https://p{i}.example.org/\n"))
         .collect();
-    add(&app, site.id, &cookie, &list, None).await;
+    add(&app, site.id, &cookie, &list).await;
     checked(
         &app,
         &[
@@ -235,7 +279,7 @@ async fn rechecking_and_removing_are_the_owners() {
         .await;
     let (_, b) = app.login_with_plan("bo@example.com", Some(Plan::Pro)).await;
     let site = app.site(&ana, "shop.test").await;
-    add(&app, site.id, &a, "https://p.example.org/", None).await;
+    add(&app, site.id, &a, "https://p.example.org/").await;
     checked(&app, &[check(Reading::Missing)]).await;
     let id = backlinks::list(app.pool(), site.id, Show::All, 1, 0)
         .await
@@ -297,18 +341,17 @@ async fn free_sees_what_it_is_and_cannot_add() {
     ] {
         assert!(body.contains(needle), "missing {needle:?}");
     }
-    assert!(!body.contains("name=\"urls\""));
-    let res = add(&app, site.id, &cookie, "https://p.example.org/", None).await;
+    assert!(!body.contains("name=\"urls\"") && !body.contains("name=\"file\""));
+    let res = add(&app, site.id, &cookie, "https://p.example.org/").await;
+    assert!(res.status.is_client_error());
+    let file: Upload = ("links.csv", b"https://p.example.org/\n");
+    let res = import(&app, site.id, &cookie, Some(file)).await;
     assert!(res.status.is_client_error());
     assert!(urls(&app, site.id).await.is_empty());
 }
 
 fn encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
-}
-
-fn form(site: &str, pages: &str) -> String {
-    format!("site={}&pages={}", encode(site), encode(pages))
 }
 
 #[tokio::test]
@@ -331,16 +374,13 @@ async fn the_public_page_is_for_search_engines_and_its_results_are_not() {
     let alias = app.get("/backlink-monitor", None).await;
     assert_eq!(alias.location(), Some(CHECKER));
 
-    let res = app
-        .post(
-            CHECKER,
-            &form(
-                "shop.test",
-                "https://a.example.org/1\nhttps://b.example.org/2",
-            ),
-            None,
-        )
-        .await;
+    let res = submit(
+        &app,
+        "shop.test",
+        "https://a.example.org/1\nhttps://b.example.org/2",
+        None,
+    )
+    .await;
     assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
     let to = res.location().unwrap().to_owned();
     let body = app.get(&to, None).await.body;
@@ -386,12 +426,12 @@ async fn the_public_form_refuses_in_plain_words_and_keeps_what_was_typed() {
     for (site, pages, needle) in [
         ("", "https://a.example.org/", "Enter your site"),
         ("localhost", "https://a.example.org/", "private or internal"),
-        ("shop.test", "", "Add at least one page"),
+        ("shop.test", "", "Upload your Search Console file, or paste"),
         ("shop.test", "https://shop.test/me", "on shop.test itself"),
         ("shop.test", "http://127.0.0.1/", "private or internal"),
         ("shop.test", "just words", "Line 1 is not a web address"),
     ] {
-        let res = app.post(CHECKER, &form(site, pages), None).await;
+        let res = submit(&app, site, pages, None).await;
         assert_eq!(res.status, StatusCode::BAD_REQUEST, "{site} {pages}");
         assert!(res.body.contains(needle), "missing {needle:?}");
         if !pages.is_empty() {
@@ -408,15 +448,15 @@ async fn the_public_form_refuses_in_plain_words_and_keeps_what_was_typed() {
     let many: String = (0..25)
         .map(|i| format!("https://many.example.org/{i}\n"))
         .collect();
-    let ip = [("CF-Connecting-IP", "203.0.113.7")];
-    let post = |body: String| {
+    let post = |pages: String| {
         let app = &app;
-        async move { app.post_with_headers(CHECKER, &body, None, &ip).await }
+        async move {
+            let fields = [("site", "shop.test"), ("pages", pages.as_str())];
+            send(app, CHECKER, None, &fields, None, Some("203.0.113.7")).await
+        }
     };
-    assert_eq!(
-        post(form("shop.test", &many)).await.status,
-        StatusCode::SEE_OTHER
-    );
+    let one = || "https://a.example.org/".to_owned();
+    assert_eq!(post(many).await.status, StatusCode::SEE_OTHER);
     let pages: i32 = sqlx::query_scalar("SELECT cardinality(pages) FROM backlink_lookups")
         .fetch_one(app.pool())
         .await
@@ -424,14 +464,9 @@ async fn the_public_form_refuses_in_plain_words_and_keeps_what_was_typed() {
     assert_eq!(pages, 20);
     // And a visitor's hour runs out.
     for _ in 1..lookups::PER_HOUR {
-        assert_eq!(
-            post(form("shop.test", "https://a.example.org/"))
-                .await
-                .status,
-            StatusCode::SEE_OTHER
-        );
+        assert_eq!(post(one()).await.status, StatusCode::SEE_OTHER);
     }
-    let res = post(form("shop.test", "https://a.example.org/")).await;
+    let res = post(one()).await;
     assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(res.header("retry-after").is_some());
     assert!(res.body.contains("5 checks an hour and 20 a day"));
@@ -446,9 +481,7 @@ async fn the_public_form_needs_the_bot_check_when_there_is_one() {
     .await;
     let page = app.get(CHECKER, None).await.body;
     assert!(page.contains("data-action=\"backlinks\""));
-    let res = app
-        .post(CHECKER, &form("shop.test", "https://a.example.org/"), None)
-        .await;
+    let res = submit(&app, "shop.test", "https://a.example.org/", None).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     assert!(res.body.contains("The bot check didn&#39;t pass") || res.body.contains("bot check"));
 }
@@ -468,4 +501,185 @@ async fn a_self_hosted_copy_has_the_monitor_and_no_public_page() {
         .await
         .body;
     assert!(body.contains("0 of 2,000"));
+}
+
+/// Search Console's "Latest links": newest first, several pages from the busy sites.
+fn export(sites: usize, pages_each: usize) -> String {
+    let mut csv = String::from("Linking page,Last crawled\n");
+    for site in 0..sites {
+        for page in 0..pages_each {
+            csv.push_str(&format!("https://s{site}.example.org/{page},2026-12-01\n"));
+        }
+    }
+    csv
+}
+
+#[tokio::test]
+async fn a_search_console_export_adds_a_page_from_each_site_first() {
+    let app = TestApp::with_config(cloud_config()).await;
+    let (account, cookie) = app
+        .login_with_plan("ana@example.com", Some(Plan::Lite))
+        .await;
+    let site = app.site(&account, "shop.test").await;
+
+    // 60 sites with 50 pages each: far more than Lite's 100.
+    let csv = export(60, 50);
+    let file: Upload = ("shop.test-Latest links.csv", csv.as_bytes());
+    let res = import(&app, site.id, &cookie, Some(file)).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    for needle in [
+        "Your file lists 3,000 pages. Added 100 pages from 60 sites. We are opening them now.",
+        "Your plan watches 100 links a site, so we took one page from each site first.",
+        "100 of 100",
+        "Import new links from Google Search Console",
+    ] {
+        assert!(res.body.contains(needle), "missing {needle:?}");
+    }
+    let listed = urls(&app, site.id).await;
+    assert_eq!(listed[0], "https://s0.example.org/0");
+    assert_eq!(listed[59], "https://s59.example.org/0");
+    assert_eq!(listed[60], "https://s0.example.org/1");
+
+    // The answer's own address leads back to the list.
+    let again = app
+        .get(&format!("/s/{}/backlinks/import", site.id), Some(&cookie))
+        .await;
+    assert_eq!(
+        again.location(),
+        Some(format!("/s/{}/backlinks", site.id).as_str())
+    );
+
+    // Full: said before the file is read.
+    let res = import(&app, site.id, &cookie, Some(file)).await;
+    assert!(res.body.contains("Your list is full"));
+
+    // With room again, a fresh export brings the sites not on the list yet.
+    sqlx::query("DELETE FROM backlinks WHERE url LIKE '%/1'")
+        .execute(app.pool())
+        .await
+        .unwrap();
+    let fresh = format!("{}https://new.example.net/post,2026-12-20\n", export(60, 1));
+    let res = import(
+        &app,
+        site.id,
+        &cookie,
+        Some(("links.csv", fresh.as_bytes())),
+    )
+    .await;
+    assert!(
+        res.body.contains("Added 1 page from 1 site."),
+        "{}",
+        res.body
+    );
+    let listed = urls(&app, site.id).await;
+    assert_eq!(listed.last().unwrap(), "https://new.example.net/post");
+    let res = import(
+        &app,
+        site.id,
+        &cookie,
+        Some(("links.csv", fresh.as_bytes())),
+    )
+    .await;
+    assert!(res.body.contains("already on your list"));
+}
+
+#[tokio::test]
+async fn the_wrong_file_is_answered_with_what_to_do() {
+    let app = TestApp::with_config(cloud_config()).await;
+    let (account, cookie) = app
+        .login_with_plan("ana@example.com", Some(Plan::Pro))
+        .await;
+    let site = app.site(&account, "shop.test").await;
+    let cases: [(Option<Upload>, &str); 5] = [
+        (None, "Choose the file you downloaded"),
+        (
+            Some(("sites.csv", b"Site,Linking pages\ngithub.com,12\n")),
+            "Top linking sites",
+        ),
+        (
+            Some(("pages.csv", b"Target page,Links\nhttps://shop.test/a,12\n")),
+            "Top linked pages",
+        ),
+        (Some(("links.xls", b"\xd0\xcf\x11\xe0\0\0")), "Download CSV"),
+        (
+            Some(("links.zip", b"PK\x03\x04 broken")),
+            "could not be read",
+        ),
+    ];
+    for (file, needle) in cases {
+        let res = import(&app, site.id, &cookie, file).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains(needle), "missing {needle:?}");
+        assert!(urls(&app, site.id).await.is_empty());
+    }
+    let (_, other) = app.login_with_plan("bo@example.com", Some(Plan::Pro)).await;
+    let file: Upload = ("links.csv", b"https://p.example.org/\n");
+    let res = import(&app, site.id, &other, Some(file)).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_large_export_is_read_and_a_larger_file_refused() {
+    let app = TestApp::with_config(cloud_config()).await;
+    let (account, cookie) = app
+        .login_with_plan("ana@example.com", Some(Plan::Pro))
+        .await;
+    let site = app.site(&account, "shop.test").await;
+    // The most Search Console exports.
+    let csv = export(1_000, 100);
+    let file: Upload = ("links.csv", csv.as_bytes());
+    let res = import(&app, site.id, &cookie, Some(file)).await;
+    assert!(
+        res.body
+            .contains("Your file lists 100,000 pages. Added 500 pages from 500 sites."),
+        "{}",
+        res.body
+    );
+    sqlx::query("DELETE FROM backlinks")
+        .execute(app.pool())
+        .await
+        .unwrap();
+    let huge = vec![b'a'; 21 * 1024 * 1024];
+    let res = import(&app, site.id, &cookie, Some(("links.csv", &huge))).await;
+    assert!(res.body.contains("over 20 MB"), "{}", res.status);
+}
+
+#[tokio::test]
+async fn the_public_page_takes_the_export_too() {
+    let app = TestApp::with_config(cloud_config()).await;
+    let page = app.get(CHECKER, None).await.body;
+    for needle in [
+        "Don&#39;t know who links to you?",
+        "https://search.google.com/search-console/links",
+    ] {
+        assert!(
+            page.contains(needle) || page.contains(&needle.replace("&#39;", "'")),
+            "missing {needle:?}"
+        );
+    }
+    let csv = export(30, 2);
+    let res = submit(
+        &app,
+        "shop.test",
+        "https://typed.example.net/post",
+        Some(("links.csv", csv.as_bytes())),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    let to = res.location().unwrap();
+    assert!(to.ends_with("?of=60"), "{to}");
+    let pages: Vec<String> = sqlx::query_scalar("SELECT pages FROM backlink_lookups")
+        .fetch_one(app.pool())
+        .await
+        .unwrap();
+    assert_eq!(pages.len(), lookups::MAX_PAGES);
+    assert_eq!(pages[0], "https://typed.example.net/post");
+    assert_eq!(pages[19], "https://s18.example.org/0", "one from each site");
+    let body = app.get(to, None).await.body;
+    assert!(body.contains("20 of the 60 pages in your file"));
+
+    let sites: Upload = ("sites.csv", b"Site,Linking pages\ngithub.com,12\n");
+    let res = submit(&app, "shop.test", "", Some(sites)).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    assert!(res.body.contains("Top linking sites"));
 }

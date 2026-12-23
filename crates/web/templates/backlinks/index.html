@@ -7,7 +7,7 @@
     <span class="grow"></span>
     {% if on && total > 0 %}<form method="post" action="{{ base }}/backlinks/check" hx-boost="false"><button class="btn" type="submit"><svg class="icon"><use href="#i-refresh"/></svg>Check now</button></form>{% endif %}
   </div>
-  <p class="page-sub">List the pages on other sites that link to {{ domain }}. {% if on %}We open each one {{ every }} and alert you when a link is removed, turns nofollow, or its page goes away.{% else %}We open each one on a schedule and alert you when a link is removed, turns nofollow, or its page goes away.{% endif %}</p>
+  <p class="page-sub">The pages on other sites that link to {{ domain }}. {% if on %}We open each one {{ every }} and alert you when a link is removed, turns nofollow, or its page goes away.{% else %}We open each one on a schedule and alert you when a link is removed, turns nofollow, or its page goes away.{% endif %}</p>
 
   {% if let Some(e) = error %}<div class="lc-alert" role="alert">{{ e }}</div>{% endif %}
   {% if let Some(n) = notice %}
@@ -32,19 +32,25 @@
   {% if total > 0 %}{% include "backlinks/_list.html" %}{% endif %}
 
   {% if on %}
-  <section class="card lc-form-card" aria-labelledby="bl-add-title">
-    <form class="lc-form" method="post" action="{{ base }}/backlinks" enctype="multipart/form-data" hx-boost="false">
-      <h2 class="card-title" id="bl-add-title">{% if total > 0 %}Add more pages{% else %}Pages that link to you{% endif %}</h2>
-      <p class="lc-help">One page address per line: the page the link is on, not your own page. Any link to {{ domain }} or its subdomains counts.</p>
-      <label class="lc-label" for="bl-urls">Paste addresses</label>
-      <textarea class="input mono lc-textarea bl-textarea" id="bl-urls" name="urls" rows="6" spellcheck="false" autocomplete="off" placeholder="https://blog.example.org/best-tools&#10;https://news.example.net/interview">{{ text }}</textarea>
-      <div class="lc-or"><span>or</span></div>
-      <label class="lc-label" for="bl-file">Upload a .txt or .csv file</label>
-      <input class="lc-file" id="bl-file" name="file" type="file" accept=".txt,.csv,text/plain,text/csv">
-      <p class="lc-hint">In a .csv file the first column is read, so the links you export from Google Search Console (Links, Export external links, Latest links) work as they are. Up to {{ max_kb }} KB.</p>
-      <div class="lc-actions"><button class="btn btn-primary" type="submit">Watch these pages</button></div>
+  <section class="card lc-form-card" aria-labelledby="bl-import-title">
+    <form class="lc-form" method="post" action="{{ base }}/backlinks/import" enctype="multipart/form-data" hx-boost="false">
+      <h2 class="card-title" id="bl-import-title">{% if total > 0 %}Import new links from Google Search Console{% else %}Import your links from Google Search Console{% endif %}</h2>
+      <p class="lc-help">Google keeps a list of the pages that link to you, free for your own site. You don't have to know them yourself.</p>
+      {% include "partials/search_console_steps.html" %}
+      <label class="lc-label" for="bl-file">The file you downloaded</label>
+      <input class="lc-file" id="bl-file" name="file" type="file" required accept=".csv,.zip,.txt,.tsv,text/csv,text/plain,application/zip">
+      <div class="lc-actions"><button class="btn btn-primary" type="submit">Import links</button></div>
+      <p class="lc-hint">Up to {{ limit }} pages are watched on your plan. When the file has more, we take one page from each site first. Any other .csv with a page address in each row works too, up to {{ max_mb }} MB. The file itself is not kept.</p>
     </form>
   </section>
+  <details class="card bl-paste"{% if !text.is_empty() %} open{% endif %}>
+    <summary>Or paste the pages yourself</summary>
+    <form class="lc-form" method="post" action="{{ base }}/backlinks" hx-boost="false">
+      <label class="lc-label" for="bl-urls">One page address per line: the page the link is on, not your own page</label>
+      <textarea class="input mono lc-textarea bl-textarea" id="bl-urls" name="urls" rows="6" spellcheck="false" autocomplete="off" placeholder="https://blog.example.org/best-tools&#10;https://news.example.net/interview">{{ text }}</textarea>
+      <div class="lc-actions"><button class="btn" type="submit">Watch these pages</button></div>
+    </form>
+  </details>
   {% endif %}
 
   <p class="lc-hint">We read the page's HTML and keep to its robots.txt. When a site refuses our checker, or builds its links with JavaScript, we say we couldn't check and never call the link lost. A link counts as lost after two checks in a row without it.</p>
