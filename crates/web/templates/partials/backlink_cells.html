@@ -1,0 +1,18 @@
+{#- What a checked backlink says, in two table cells shared by the Backlinks screen
+    (`routes::backlinks::LinkRow`) and the public checker (`routes::link_checker::ResultRow`). -#}
+{% macro page(r) %}<td class="bl-page">
+  <a class="mono bl-url" href="{{ r.url }}" target="_blank" rel="noopener noreferrer nofollow">{{ r.short }}</a>
+  {% if let Some(to) = r.redirected %}<span class="bl-sub">Redirects to <span class="mono">{{ to }}</span></span>{% endif %}
+  {% if let Some(note) = r.note %}<span class="bl-sub">{{ note }}</span>{% endif %}
+</td>
+<td class="bl-verdict"><span class="badge t-{{ r.tone }}">{% if r.label == "Checking" || r.label == "Waiting" %}<i class="dot queued"></i>{% endif %}{{ r.label }}</span>
+  {% if let Some(a) = r.anchor %}{% if a.noindex %}<span class="badge t-warn" title="The page asks search engines not to index it, so its links count for little">Noindex page</span>{% endif %}{% endif %}
+</td>{% endmacro %}
+{% macro link(r) %}<td class="bl-link">
+  {% if let Some(a) = r.anchor %}
+  <span class="bl-anchor{% if a.empty %} faint{% endif %}">{{ a.text }}</span>
+  <span class="bl-sub">to <span class="mono">{{ a.target_short }}</span></span>
+  {% if let Some(more) = a.more %}<span class="bl-sub">{{ more }}</span>{% endif %}
+  {% if a.page_nofollow %}<span class="bl-sub">The page's robots tag makes all its links nofollow</span>{% endif %}
+  {% endif %}
+</td>{% endmacro %}

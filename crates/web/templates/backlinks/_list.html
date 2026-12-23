@@ -1,0 +1,47 @@
+{%- import "partials/backlink_cells.html" as bl -%}
+<div class="bl-list" id="bl-list"{% if let Some(url) = list.poll %} hx-get="{{ url }}" hx-trigger="every 4s" hx-swap="outerHTML" data-quiet{% endif %}>
+  <div class="bl-bar">
+    <nav class="lc-filters" aria-label="Filter by link">
+      {% for c in list.chips %}
+      <a class="lc-filter lc-filter-{{ c.tone }}{% if c.active %} is-on{% endif %}" href="{{ c.href }}"{% if c.active %} aria-current="true"{% endif %}>{{ c.label }}<span class="lc-filter-n">{{ c.count }}</span></a>
+      {% endfor %}
+    </nav>
+    <span class="grow"></span>
+    {% if let Some(c) = list.checking %}<span class="bl-checking" role="status"><i class="dot running"></i>{{ c }}</span>{% endif %}
+  </div>
+  <div class="card lc-results">
+    {% if list.none_here %}
+    <p class="empty-sm">No link here.</p>
+    {% else %}
+    <div class="lc-scroll">
+      <table class="lc-table bl-table">
+        <thead><tr>
+          <th scope="col">Page that links to you</th>
+          <th scope="col">Link</th>
+          <th scope="col">Anchor text</th>
+          <th scope="col">History</th>
+          <th scope="col">Checked</th>
+          <th scope="col"><span class="sr-only">Remove</span></th>
+        </tr></thead>
+        <tbody>
+        {% for r in list.rows %}
+        <tr>
+          {% call bl::page(r) %}{% endcall %}
+          {% call bl::link(r) %}{% endcall %}
+          <td class="bl-when bl-since">{{ r.since }}</td>
+          <td class="bl-when bl-checked"{% if !r.checked_full.is_empty() %} title="{{ r.checked_full }}"{% endif %}>{{ r.checked }}</td>
+          <td class="bl-rm"><form method="post" action="{{ list.base }}/backlinks/{{ r.id }}/remove" hx-boost="false"><button class="icon-btn" type="submit" aria-label="Stop watching {{ r.short }}" title="Stop watching this page"><svg class="icon"><use href="#i-trash"/></svg></button></form></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+  {% if list.newer.is_some() || list.older.is_some() %}
+  <nav class="bl-pages" aria-label="Pages of the list">
+    {% if let Some(h) = list.newer %}<a class="btn btn-sm" href="{{ h }}">Previous</a>{% endif %}
+    {% if let Some(h) = list.older %}<a class="btn btn-sm" href="{{ h }}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>

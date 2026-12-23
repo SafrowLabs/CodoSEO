@@ -45,7 +45,7 @@
   <h3>Sign-in and sessions</h3>
   <p>Sign-in links and session tokens are random values that we store only as a SHA-256 hash, so a copy of our database cannot be used to sign in. A sign-in link works once and expires after 15 minutes; a session lasts 30 days.</p>
   <h3>Sites you add and crawl data</h3>
-  <p>The domains you add, their crawl settings, and what CodoSEObot finds on their <strong>public</strong> pages: addresses, status codes, response times, redirects, titles, meta tags, headings, links, structured data, and files such as robots.txt, sitemaps and llms.txt. We also keep check results, health scores, the changes between crawls, and the AI access (GEO) results for each site. We do not store the full HTML of pages.</p>
+  <p>The domains you add, their crawl settings, the pages on other sites you list as linking to yours, and what CodoSEObot finds on their <strong>public</strong> pages: addresses, status codes, response times, redirects, titles, meta tags, headings, links, structured data, and files such as robots.txt, sitemaps and llms.txt. We also keep check results, health scores, the changes between crawls, and the AI access (GEO) results for each site. We do not store the full HTML of pages.</p>
   <h3>Emails we cannot deliver</h3>
   <p>If an email to an address bounces or the recipient reports it as spam, we keep that address on a do-not-email list so we stop sending to it. Ask us to take an address off the list.</p>
   <h3>Page speed tests</h3>
@@ -56,6 +56,7 @@
   <p>API keys are shown to you once and stored <strong>only as a SHA-256 hash</strong>, with a short prefix so you can tell them apart. We count API and MCP calls per key and per day to apply your plan's limits.</p>
   <h3>Audits without an account</h3>
   <p>When you audit a site from the home page without signing in, we keep the site's address and results, and a cookie that lets you claim the audit later. To limit abuse we keep a hashed form of your IP address, with a salt that changes every day, rather than the address itself.</p>
+  <p>When you use the <a href="/dofollow-link-checker">link checker</a> without signing in, we keep your site's address, the pages you listed and what we found on them, and the same hashed IP address. We set no cookie for it.</p>
   <p>The same applies when an AI assistant connected to our <a href="/connect">hosted connector</a> audits a site for you without an API key: we keep the site's address and results and the same hashed IP address, and set no cookie. We receive only what the assistant sends in its request, such as the address to audit, never your conversation with it.</p>
   <h3>Billing</h3>
   <p>For paid plans we keep your plan, its status and renewal dates, your Dodo Payments customer and subscription IDs, and the notifications Dodo Payments sends us about your subscription. <strong>We never receive or store card numbers</strong>: Dodo Payments collects payment details on its own checkout.</p>
@@ -96,6 +97,7 @@
   <ul>
     <li><strong>Crawl history</strong>: per-page data for each site's latest two crawls. Older crawl results, changes and AI access incidents are deleted automatically after <strong>30 days on the Free plan</strong> and <strong>one year on paid plans</strong>.</li>
     <li><strong>Audits without an account</strong>: the report and its per-page data are deleted after <strong>7 days</strong> if no one claims them by signing in. We keep a short record of the audit: the website's address, when it was audited, its score and how many pages were checked. That record holds nothing about who asked for the audit.</li>
+    <li><strong>Link checks without an account</strong>: deleted after <strong>7 days</strong>.</li>
     <li><strong>Sign-in links and sessions</strong>: deleted once they expire (15 minutes and 30 days).</li>
     <li><strong>API usage counts</strong>: 35 days. <strong>Revoked API keys</strong>: deleted 90 days after you revoke them.</li>
     <li><strong>Queued alerts and emails</strong>: deleted 14 days after they are sent, or 30 days after they fail.</li>

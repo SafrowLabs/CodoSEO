@@ -1,0 +1,19 @@
+{%- import "partials/backlink_cells.html" as bl -%}
+<div class="bl-list" id="bl-results"{% if let Some(url) = results.poll %} hx-get="{{ url }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% if let Some(p) = results.progress %}<p class="bl-checking" role="status"><i class="dot running"></i>{{ p }}</p>{% endif %}
+  {% if results.failed %}<div class="lc-alert" role="alert">This check stopped before the end. Please start it again.</div>{% endif %}
+  <ul class="bl-tallies">
+    {% for t in results.tallies %}<li class="is-{{ t.tone }}"><b class="mono">{{ t.n }}</b><span>{{ t.label }}</span></li>{% endfor %}
+  </ul>
+  <div class="card lc-results">
+    <div class="lc-scroll">
+      <table class="lc-table bl-table bl-table-solo">
+        <thead><tr><th scope="col">Page</th><th scope="col">Link</th><th scope="col">Anchor text</th></tr></thead>
+        <tbody>
+        {% for r in results.rows %}<tr>{% call bl::page(r) %}{% endcall %}{% call bl::link(r) %}{% endcall %}</tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

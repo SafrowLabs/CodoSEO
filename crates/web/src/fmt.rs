@@ -98,6 +98,18 @@ pub fn percent(part: i64, whole: i64) -> String {
     format!("{}%", p.strip_suffix(".0").unwrap_or(&p))
 }
 
+/// `example.com/page`: an address without its scheme, or a lone trailing slash.
+pub fn bare_url(url: &str) -> &str {
+    let bare = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    match bare.strip_suffix('/') {
+        Some(host) if !host.contains('/') => host,
+        _ => bare,
+    }
+}
+
 /// `1 page`, `1,284 pages`.
 pub fn pages(n: u32) -> String {
     format!("{} page{}", thousands(n), if n == 1 { "" } else { "s" })

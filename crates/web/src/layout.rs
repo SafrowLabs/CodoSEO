@@ -28,6 +28,7 @@ pub enum Screen {
     Graph,
     Audit,
     Changes,
+    Backlinks,
     AiAccess,
     Crawls,
     /// The list checks of a site: under Crawls in the sidebar, but not crawls.
@@ -49,6 +50,7 @@ impl Screen {
             Screen::Graph => "Site graph",
             Screen::Audit => "Site audit",
             Screen::Changes => "Changes",
+            Screen::Backlinks => "Backlinks",
             Screen::AiAccess => "AI access",
             Screen::Crawls => "Crawls",
             Screen::ListChecks => "List checks",
@@ -193,6 +195,9 @@ impl Shell {
                 None => (0, false),
             };
             let ai_issues = codoseo_store::geo::open_counts(pool, cur.id).await?;
+            let lost_links = codoseo_store::backlinks::counts(pool, cur.id, limits.backlinks)
+                .await?
+                .lost;
             let summary = latest.as_ref().and_then(Crawl::summary);
             let base = format!("/s/{}", cur.id);
             let icon = icon_url(&icons, cur.id);
@@ -219,8 +224,11 @@ impl Shell {
                 screen,
                 latest.as_ref(),
                 summary.as_ref(),
-                changes,
-                ai_issues,
+                NavCounts {
+                    changes,
+                    ai_issues,
+                    lost_links,
+                },
                 active
                     .as_ref()
                     .is_some_and(|c| c.status == codoseo_store::crawls::CrawlStatus::Running),
@@ -452,6 +460,16 @@ fn user_view(user: &CurrentUser) -> UserView {
     }
 }
 
+/// The numbers beside the site's screens in the sidebar.
+struct NavCounts {
+    /// Changes in the latest crawl, and whether any is critical.
+    changes: (i64, bool),
+    /// Open AI access issues, and the critical ones.
+    ai_issues: (i64, i64),
+    /// Watched pages without a link to the site.
+    lost_links: i64,
+}
+
 /// THIS SITE: the current site's screens, Site audit first. The old REPORTS links live on as
 /// URL explorer filters.
 fn site_group(
@@ -459,10 +477,14 @@ fn site_group(
     screen: Screen,
     latest: Option<&Crawl>,
     summary: Option<&codoseo_store::crawls::StoredSummary>,
-    (changes, critical_change): (i64, bool),
-    (ai_open, ai_critical): (i64, i64),
+    counts: NavCounts,
     crawling: bool,
 ) -> NavGroup {
+    let NavCounts {
+        changes: (changes, critical_change),
+        ai_issues: (ai_open, ai_critical),
+        lost_links,
+    } = counts;
     let critical_checks = summary.map_or(0, |s| {
         s.counts
             .iter()
@@ -543,6 +565,19 @@ fn site_group(
                 screen == Screen::Changes,
                 "G C",
                 "i-changes",
+            ),
+            item(
+                "Backlinks",
+                format!("{base}/backlinks"),
+                if lost_links > 0 {
+                    fmt::thousands(lost_links)
+                } else {
+                    String::new()
+                },
+                lost_links > 0,
+                screen == Screen::Backlinks,
+                "G B",
+                "i-link",
             ),
             item(
                 "Crawls",

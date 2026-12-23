@@ -40,7 +40,7 @@ fn slack(token: &str) -> ChannelTarget {
 }
 
 #[tokio::test]
-async fn defaults_are_the_eight_instant_kinds_and_creating_them_twice_changes_nothing() {
+async fn defaults_are_the_instant_kinds_and_creating_them_twice_changes_nothing() {
     let db = TestDb::new().await;
     let key = ChannelKey::derive("k");
     let acct = account(&db.pool, "a@example.com").await;
@@ -57,8 +57,10 @@ async fn defaults_are_the_eight_instant_kinds_and_creating_them_twice_changes_no
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert_eq!(n, 13);
+    assert_eq!(n, 15);
     for kind in [
+        ChangeKind::BacklinkLost,
+        ChangeKind::BacklinkWeakened,
         ChangeKind::BecameNoindex,
         ChangeKind::BrokenLink,
         ChangeKind::ErrorSpike,

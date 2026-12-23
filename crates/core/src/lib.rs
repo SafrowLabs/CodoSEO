@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod audit;
+pub mod backlink;
 pub mod change;
 pub mod check;
 pub mod crawl;

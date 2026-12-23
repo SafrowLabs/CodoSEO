@@ -95,6 +95,12 @@ pub struct Link {
     pub url: Url,
     pub anchor: String,
     pub nofollow: bool,
+    /// `rel` has `sponsored`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sponsored: bool,
+    /// `rel` has `ugc`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ugc: bool,
 }
 
 /// An image, script or stylesheet the page loads.
@@ -510,7 +516,9 @@ fn build_rewriter(
                 .get_attribute("rel")
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            let nofollow = rel.split_ascii_whitespace().any(|r| r == "nofollow");
+            let has = |value: &str| rel.split_ascii_whitespace().any(|r| r == value);
+            let nofollow = has("nofollow");
+            let (sponsored, ugc) = (has("sponsored"), has("ugc"));
             let new_tab = el
                 .get_attribute("target")
                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("_blank"));
@@ -521,6 +529,8 @@ fn build_rewriter(
                 href,
                 anchor: String::new(),
                 nofollow,
+                sponsored,
+                ugc,
                 blank_with_opener: new_tab && !opener_cut,
             });
             st.anchor_open = true;
@@ -638,6 +648,8 @@ struct RawLink {
     href: String,
     anchor: String,
     nofollow: bool,
+    sponsored: bool,
+    ugc: bool,
     /// `target="_blank"` without `rel="noopener"` or `noreferrer`; a problem only when the link
     /// leads to another origin, which is known once it is resolved.
     blank_with_opener: bool,
@@ -1361,6 +1373,8 @@ impl State {
                     url,
                     anchor: clean(&l.anchor, MAX_ANCHOR_CHARS),
                     nofollow: l.nofollow,
+                    sponsored: l.sponsored,
+                    ugc: l.ugc,
                 })
             })
             .collect();

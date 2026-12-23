@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="page lc-page">
+  <div class="page-head">
+    <h1>Backlinks</h1>
+    {% if on %}<span class="chip" title="Pages you watch, of the {{ limit }} your plan has for each site">{{ used }}</span>{% endif %}
+    <span class="grow"></span>
+    {% if on && total > 0 %}<form method="post" action="{{ base }}/backlinks/check" hx-boost="false"><button class="btn" type="submit"><svg class="icon"><use href="#i-refresh"/></svg>Check now</button></form>{% endif %}
+  </div>
+  <p class="page-sub">List the pages on other sites that link to {{ domain }}. {% if on %}We open each one {{ every }} and alert you when a link is removed, turns nofollow, or its page goes away.{% else %}We open each one on a schedule and alert you when a link is removed, turns nofollow, or its page goes away.{% endif %}</p>
+
+  {% if let Some(e) = error %}<div class="lc-alert" role="alert">{{ e }}</div>{% endif %}
+  {% if let Some(n) = notice %}
+  <div class="lc-notice" role="status">
+    {% if !n.text.is_empty() %}<p>{{ n.text }}</p>{% endif %}
+    {% if !n.left_out.is_empty() %}<ul class="bl-left">{% for l in n.left_out %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  {% endif %}
+  {% if let Some(o) = over %}<div class="lc-notice" role="status">{{ o }}</div>{% endif %}
+
+  {% if !on %}
+  <section class="card bl-up" aria-labelledby="bl-up-title">
+    <h2 class="card-title" id="bl-up-title">Know when you lose a link</h2>
+    <p>Links you earned or paid for can disappear without a word. {% if upgrade %}Lite watches {{ lite }} links for each site and Pro {{ pro }}, both every day, with alerts by email, Slack, Discord or webhook.{% endif %}</p>
+    <div class="lc-actions">
+      {% if upgrade %}<a class="btn btn-primary" href="/billing">See plans</a><a class="btn" href="/dofollow-link-checker" hx-boost="false">Check a few links once, free</a>{% endif %}
+    </div>
+    {% if total > 0 %}<p class="lc-hint">The pages you listed before are kept below. They are not being checked on this plan.</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if total > 0 %}{% include "backlinks/_list.html" %}{% endif %}
+
+  {% if on %}
+  <section class="card lc-form-card" aria-labelledby="bl-add-title">
+    <form class="lc-form" method="post" action="{{ base }}/backlinks" enctype="multipart/form-data" hx-boost="false">
+      <h2 class="card-title" id="bl-add-title">{% if total > 0 %}Add more pages{% else %}Pages that link to you{% endif %}</h2>
+      <p class="lc-help">One page address per line: the page the link is on, not your own page. Any link to {{ domain }} or its subdomains counts.</p>
+      <label class="lc-label" for="bl-urls">Paste addresses</label>
+      <textarea class="input mono lc-textarea bl-textarea" id="bl-urls" name="urls" rows="6" spellcheck="false" autocomplete="off" placeholder="https://blog.example.org/best-tools&#10;https://news.example.net/interview">{{ text }}</textarea>
+      <div class="lc-or"><span>or</span></div>
+      <label class="lc-label" for="bl-file">Upload a .txt or .csv file</label>
+      <input class="lc-file" id="bl-file" name="file" type="file" accept=".txt,.csv,text/plain,text/csv">
+      <p class="lc-hint">In a .csv file the first column is read, so the links you export from Google Search Console (Links, Export external links, Latest links) work as they are. Up to {{ max_kb }} KB.</p>
+      <div class="lc-actions"><button class="btn btn-primary" type="submit">Watch these pages</button></div>
+    </form>
+  </section>
+  {% endif %}
+
+  <p class="lc-hint">We read the page's HTML and keep to its robots.txt. When a site refuses our checker, or builds its links with JavaScript, we say we couldn't check and never call the link lost. A link counts as lost after two checks in a row without it.</p>
+</div>
+{% endblock %}

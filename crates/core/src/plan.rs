@@ -70,6 +70,10 @@ pub struct PlanLimits {
     /// Whether those pages are also tested on desktop (always on mobile).
     #[serde(default)]
     pub psi_desktop: bool,
+    /// Pages on other sites whose links to a site are watched, per site (`codoseo_core::backlink`);
+    /// 0 means the plan has no backlink monitoring.
+    #[serde(default)]
+    pub backlinks: u32,
 }
 
 const HOUR: u64 = 3600;
@@ -96,6 +100,7 @@ impl PlanLimits {
                 render_pages: 0,
                 psi_pages: 1,
                 psi_desktop: false,
+                backlinks: 0,
             },
             Plan::Lite => PlanLimits {
                 max_sites: Some(5),
@@ -116,6 +121,7 @@ impl PlanLimits {
                 render_pages: 10,
                 psi_pages: 5,
                 psi_desktop: false,
+                backlinks: 100,
             },
             Plan::Pro => PlanLimits {
                 max_sites: Some(10),
@@ -136,6 +142,7 @@ impl PlanLimits {
                 render_pages: 20,
                 psi_pages: 10,
                 psi_desktop: true,
+                backlinks: 500,
             },
             // No plan caps, but finite defaults so a calendar or faceted search
             // can't crawl forever. Self-hosters can raise them in config.
@@ -159,6 +166,7 @@ impl PlanLimits {
                 render_pages: 20,
                 psi_pages: 10,
                 psi_desktop: true,
+                backlinks: 2_000,
             },
         }
     }
@@ -188,6 +196,7 @@ impl PlanLimits {
             // A no-signup audit never spends the PageSpeed Insights quota.
             psi_pages: 0,
             psi_desktop: false,
+            backlinks: 0,
         }
     }
 }

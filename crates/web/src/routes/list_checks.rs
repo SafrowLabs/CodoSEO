@@ -58,7 +58,7 @@ pub const HARD_MAX_URLS: u32 = 2_000;
 pub const MAX_INPUT_BYTES: usize = 512 * 1024;
 /// The whole request, both fields and the form's framing: a larger body is refused before it is
 /// read.
-const MAX_BODY_BYTES: usize = 2 * MAX_INPUT_BYTES + 64 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 2 * MAX_INPUT_BYTES + 64 * 1024;
 /// The most text Start takes: what the preview can hand it, [`HARD_MAX_URLS`] normalised
 /// addresses of up to [`MAX_URL_LEN`] characters each, one per line. Percent-encoding can make
 /// that larger than the raw input the preview read.
@@ -446,9 +446,9 @@ fn short_summary(s: &ListSummary) -> String {
 }
 
 /// What the form sent: pasted text and an uploaded file, at most one of them.
-struct Input {
-    text: String,
-    file: Option<(String, InputKind)>,
+pub(crate) struct Input {
+    pub(crate) text: String,
+    pub(crate) file: Option<(String, InputKind)>,
 }
 
 /// Why a form could not be read: most often a body past [`MAX_BODY_BYTES`], cut off unread.
@@ -490,7 +490,7 @@ fn as_text(bytes: Vec<u8>, what: &str) -> Result<String, String> {
     Ok(text)
 }
 
-async fn read_input(mut multipart: Multipart) -> Result<Input, String> {
+pub(crate) async fn read_input(mut multipart: Multipart) -> Result<Input, String> {
     let mut input = Input {
         text: String::new(),
         file: None,

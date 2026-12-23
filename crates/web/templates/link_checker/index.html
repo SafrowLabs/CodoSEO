@@ -1,0 +1,72 @@
+{% extends "solo_base.html" %}
+{%- import "partials/mascot.html" as m -%}
+{%- import "partials/seo.html" as seo -%}
+{%- import "partials/turnstile.html" as ts -%}
+{#- `/dofollow-link-checker`: the public backlink checker. `routes::link_checker::CheckerPage`. -#}
+{% block title %}Dofollow link checker: are your backlinks still live?{% endblock %}
+{% block robots %}<meta name="robots" content="index, follow, max-image-preview:large">{% endblock %}
+{% block head %}
+<meta name="description" content="Paste the pages that link to you and see which links are dofollow, nofollow, sponsored or gone, with their anchor text. Free, no sign-up.">
+{% call seo::social(base, "/dofollow-link-checker", "Dofollow link checker", "See which of your backlinks are live and dofollow, and which are nofollow or gone. Free, no sign-up.") %}{% endcall %}
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","@id":"{{ base }}/dofollow-link-checker","url":"{{ base }}/dofollow-link-checker","name":"Dofollow link checker","inLanguage":"en","isPartOf":{"@id":"{{ base }}/#website"},"about":{"@id":"{{ base }}/#app"}}
+</script>
+<link rel="stylesheet" href="{{ crate::assets::url("landing.css") }}">
+{% if turnstile_site_key.is_some() %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
+{% include "partials/analytics.html" %}
+{% endblock %}
+{% block body %}
+<header class="l-top l-wrap">
+  <a class="brand brand-solo" href="/" aria-label="CodoSEO home">{% call m::eyes() %}{% endcall %}{% call m::wordmark() %}{% endcall %}</a>
+  <nav class="l-nav"><a href="/demo">Demo</a><a class="btn btn-sm" href="/">Audit your site</a></nav>
+</header>
+<main class="l-wrap sv-page bl-solo">
+  <div class="prose sv-intro">
+    <p class="l-eyebrow">Free backlink tool</p>
+    <h1 class="q-title">Dofollow link checker</h1>
+    <p>Paste the pages that should link to you. We open each one and tell you if the link is there, if it is dofollow or nofollow, and what its anchor text says.</p>
+  </div>
+
+  <form class="card lc-form bl-form" id="check" method="post" action="/dofollow-link-checker">
+    {% if let Some(e) = form.error %}<div class="lc-alert" role="alert">{{ e }}{% if !form.left_out.is_empty() %}<ul class="bl-left">{% for l in form.left_out %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
+    <label class="lc-label" for="bl-site">Your site</label>
+    <input class="input" id="bl-site" name="site" type="text" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false" required placeholder="example.com" value="{{ form.site }}">
+    <label class="lc-label" for="bl-pages">Pages that link to you, one per line</label>
+    <textarea class="input mono lc-textarea bl-textarea" id="bl-pages" name="pages" rows="7" required spellcheck="false" autocomplete="off" placeholder="https://blog.example.org/best-tools&#10;https://news.example.net/interview">{{ form.pages }}</textarea>
+    {% if let Some(key) = turnstile_site_key %}{% call ts::widget(key, "backlinks") %}{% endcall %}{% endif %}
+    <div class="lc-actions"><button class="btn btn-primary" type="submit">Check the links</button><span class="lc-hint">Up to {{ max }} pages. No sign-up.</span></div>
+  </form>
+
+  <section class="sv-section prose" aria-labelledby="results">
+    <h2 id="results">What the results mean</h2>
+    <dl class="bl-means">
+      <div><dt><span class="badge t-ok">Dofollow</span></dt><dd>The link is there and nothing tells search engines to ignore it.</dd></div>
+      <div><dt><span class="badge t-warn">Nofollow</span></dt><dd>The link is there with <code>rel="nofollow"</code>, or the page's robots tag makes every link on it nofollow. Search engines may give it little or no weight.</dd></div>
+      <div><dt><span class="badge t-warn">Sponsored</span> <span class="badge t-warn">UGC</span></dt><dd>The link is marked as paid (<code>rel="sponsored"</code>) or as written by a visitor, like a comment (<code>rel="ugc"</code>).</dd></div>
+      <div><dt><span class="badge t-warn">Noindex page</span></dt><dd>The page asks search engines not to index it, so its links are worth little even when they are dofollow.</dd></div>
+      <div><dt><span class="badge t-err">No link found</span></dt><dd>The page opened, and nothing on it links to your site or its subdomains.</dd></div>
+      <div><dt><span class="badge t-err">Page gone</span></dt><dd>The page answers 404 or 410, or no server answers at its address.</dd></div>
+      <div><dt><span class="badge t-muted">Couldn't check</span></dt><dd>The site refused our checker, its robots.txt keeps us out, or the page builds its links with JavaScript. The link may well be there: open the page and look.</dd></div>
+    </dl>
+  </section>
+
+  <section class="sv-section prose" aria-labelledby="monitor">
+    <h2 id="monitor">Backlink monitor: check them every day</h2>
+    <p>Links disappear when a page is rewritten, a site is redesigned or a deal ends, and nobody tells you. Add your list to CodoSEO and it opens every page each day, then alerts you by email, Slack, Discord or webhook when a link is removed, turns nofollow, or its page goes away. A link counts as lost only after two checks in a row, so one bad answer never wakes you up.</p>
+    <p>Lite watches {{ lite }} links for each site and Pro {{ pro }}. <a href="/#pricing">See the plans</a> or <a href="/login">sign in</a>.</p>
+  </section>
+
+  <section class="sv-section prose" aria-labelledby="questions">
+    <h2 id="questions">Questions</h2>
+    <h3>Does it find all my backlinks?</h3>
+    <p>No. It checks pages you already know about. For a list to start from, open Google Search Console, go to Links and export your latest links. It is free for your own site.</p>
+    <h3>How do I make sure a link is dofollow?</h3>
+    <p>There is no dofollow tag. A link is dofollow when its <code>rel</code> attribute has none of <code>nofollow</code>, <code>sponsored</code> or <code>ugc</code>, and the page's robots tag doesn't say <code>nofollow</code>. This checker reads both.</p>
+    <h3>Is a nofollow link worthless?</h3>
+    <p>No. People still click it, and search engines treat nofollow as a hint. A natural set of backlinks has some of each.</p>
+    <h3>How does it open the pages?</h3>
+    <p>As <a href="/bot">CodoSEObot</a>, once per page, keeping to each site's robots.txt and pace.</p>
+  </section>
+</main>
+{% include "partials/legal_foot.html" %}
+{% endblock %}

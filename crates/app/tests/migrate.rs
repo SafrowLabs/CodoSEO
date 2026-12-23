@@ -45,9 +45,19 @@ async fn migrate_creates_every_table() {
     // site_access and site_verify_checks from 0033, list_checks, list_check_urls and
     // list_check_starts from 0034, structured_items from 0035, render_samples, render_pages and
     // render_accounts from 0036, audit_records from 0037, crawl_detail_prunes from 0039,
-    // psi_runs, psi_results and psi_usage from 0044, and sqlx's own _sqlx_migrations
-    // bookkeeping table.
-    assert_eq!(count, 45);
+    // psi_runs, psi_results and psi_usage from 0044, backlinks and backlink_lookups from 0046,
+    // and sqlx's own _sqlx_migrations bookkeeping table.
+    assert_eq!(count, 47);
+
+    // 0046: the backlink change kinds.
+    let backlink_kinds: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM unnest(enum_range(NULL::change_kind)) k \
+         WHERE k::text IN ('backlink_lost', 'backlink_weakened', 'backlink_found')",
+    )
+    .fetch_one(&mut check)
+    .await
+    .expect("count change kinds");
+    assert_eq!(backlink_kinds, 3);
 
     // 0044: the crawl's speed score, nullable with no default (catalog-only), and the page
     // speed change kinds.
